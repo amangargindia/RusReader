@@ -394,10 +394,10 @@
       <div id="pinUnlockCard" class="alert-amber stack-2">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <span id="pinUnlockTitle" class="font-semibold">Encrypted Key Vault Locked</span>
-          <span id="pinUnlockSubtitle" class="text-11">Enter PIN to unlock Gist, OpenAI &amp; Webhook</span>
+          <span id="pinUnlockSubtitle" class="text-11">Enter PIN once on this device to unlock Gist, OpenAI &amp; Webhook</span>
         </div>
         <div class="flex gap-2">
-          <input id="pinUnlockInput" type="password" inputmode="numeric" maxlength="12" placeholder="Enter PIN (e.g. 9479)" class="input" style="background:#fff;" onkeydown="if(event.key==='Enter'||event.keyCode===13) unlockVaultWithPin()">
+          <input id="pinUnlockInput" type="password" inputmode="numeric" maxlength="12" placeholder="Enter PIN" class="input" style="background:#fff;" onkeydown="if(event.key==='Enter'||event.keyCode===13) unlockVaultWithPin()">
           <button type="button" onclick="unlockVaultWithPin()" class="btn btn-sm btn-dark shrink-0">Unlock</button>
         </div>
       </div>
@@ -879,14 +879,8 @@
             <div class="text-xs font-semibold c-700">Encrypted Key Vault (For GitHub Pages &amp; Kindle)</div>
             <span id="vaultKeysStatus" class="text-11 c-500">Checking keys...</span>
           </div>
-          <div class="text-11 c-500">Encrypts your Gist Token, OpenAI API Key, and Webhook URL inside <span class="mono">ENCRYPTED_VAULT</span> so GitHub's scanner never revokes them. Once unlocked on Kindle, future HTML updates auto-load your new keys.</div>
-          <div class="flex gap-2">
-            <input id="cfgExportPin" type="text" inputmode="numeric" value="9479" placeholder="PIN" class="input mono" style="width: 86px; background: #fff;">
-            <button type="button" onclick="exportEncryptedHtmlWithPin()" class="btn btn-sm btn-dark flex-1">Download Encrypted HTML</button>
-            <button type="button" onclick="reunlockVaultFromSetup()" class="btn btn-sm btn-soft shrink-0">Re-Unlock</button>
-            <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft shrink-0">Lock</button>
-          </div>
-          <div id="exportStatusBanner" class="hidden text-11"></div>
+          <div class="text-11 c-500">Your Gist Token, OpenAI API Key and Webhook URL are built into this page in encrypted form. Enter your PIN once per device and they unlock automatically from then on.</div>
+          <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft">Lock Keys on This Device</button>
         </div>
         <button type="button" onclick="runSelfTest()" class="btn btn-soft" style="width: 100%;">
           Run Full Audit Stress Test (Sync, Queue, SM-2, Quality &amp; EPUB)
@@ -976,10 +970,7 @@
       window.Promise.reject = function(e) { return new window.Promise(function(_, rej) { rej(e); }); };
     }
 
-    // Capture untouched pristine HTML source before DOM rendering mutates inputs
-    var PRISTINE_HTML_SOURCE = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
-
-    // ==================== ENCRYPTED KEY VAULT (PIN 9479 — ZERO PLAINTEXT TOKENS) ====================
+    // ==================== ENCRYPTED KEY VAULT (ZERO PLAINTEXT TOKENS) ====================
     // Decrypts {"g": "<gist_token>", "k": "<openai_key>", "w": "<webhook_url>"} when user enters PIN
     var ENCRYPTED_VAULT = "4216501b03165051496b475e0a727850405f606b435f7078555643496f6c604f0e4c7e680a02514e0b584e7c0f0015151b5f15031b475c144946585314660061585f52094a0c7275084461685a58410b565b01617c5c455a417854410906655869776f7c600061737b784f5d6c4e5052405d525f58474177585c475a57564409495658497b51426d0a765b5b52727d0b0e7150584b5b400e566b6677484674780c004161095b5348537143684e465a4352004052410346515f51797566424f6f5d5861750b404f0e0a7841555a7b6d694d42420a587a4f6c78161b1b4e160d1b514043494a0e18165a58584c5d1a565a4d5d415c495d525a5c47195a56591858495d184f081b405c5b5c58565247180d737204760c5a43756170030f53557b71585f05681b49";
 
@@ -1039,19 +1030,6 @@
       var show = inp.type === 'password';
       inp.type = show ? 'text' : 'password';
       if (btn) btn.textContent = show ? 'Hide' : 'Show';
-    }
-
-    function xorHexEncrypt(plainText, pin) {
-      var p = String(pin || '');
-      if (!p) return '';
-      var bytes = utf8EncodeBytes(plainText);
-      var pBytes = utf8EncodeBytes(p);
-      var out = '';
-      for (var i = 0; i < bytes.length; i++) {
-        var b = bytes[i] ^ pBytes[i % pBytes.length];
-        out += pad2(b.toString(16));
-      }
-      return out;
     }
 
     function xorHexDecrypt(hexStr, pin) {
@@ -1501,11 +1479,6 @@
       }
     }
 
-    function reunlockVaultFromSetup() {
-      var pin = getInputVal('cfgExportPin') || '9479';
-      unlockVaultWithPin(pin);
-    }
-
     function lockVaultKeys() {
       cfg.gistToken = '';
       cfg.llmKey = '';
@@ -1550,84 +1523,6 @@
       if (pgid) cfg.promptGistId = pgid;
       var tok = getInputVal('cfgGistToken');
       if (tok) cfg.gistToken = tok;
-    }
-
-    function exportEncryptedHtmlWithPin() {
-      syncAllSettingsInputsToCfg();
-      saveLocal(false);
-
-      var pin = getInputVal('cfgExportPin') || '9479';
-      if (!pin) return showToast('Enter a PIN (e.g. 9479) first');
-
-      var payloadObj = {
-        g: cfg.gistToken || '',
-        k: cfg.llmKey || '',
-        w: cfg.kindleWebhookUrl || ''
-      };
-      var payload = JSON.stringify(payloadObj);
-      var hex = xorHexEncrypt(payload, pin);
-
-      // Verify encryption round-trip before building HTML
-      var verifyDec = xorHexDecrypt(hex, pin);
-      if (verifyDec !== payload) {
-        return showToast('Vault verification failed — please try again');
-      }
-
-      var cleanDefaultCfg = {
-        language: cfg.language || 'Russian',
-        learningCap: cfg.learningCap || 10,
-        gradReps: cfg.gradReps || 3,
-        sortHideMeanings: cfg.sortHideMeanings !== false,
-        einkMode: !!cfg.einkMode,
-        llmEndpoint: cfg.llmEndpoint || 'https://api.openai.com/v1/chat/completions',
-        llmModel: cfg.llmModel || 'gpt-6-luna',
-        llmKey: '',
-        kindleEmail: cfg.kindleEmail || '',
-        brevoSenderEmail: cfg.brevoSenderEmail || '',
-        kindleWebhookUrl: '',
-        gistId: cfg.gistId || '',
-        promptGistId: cfg.promptGistId || '',
-        gistToken: '',
-        stylePrompt: cfg.stylePrompt || DEFAULT_STYLE_PROMPT,
-        lastGistVersion: '',
-        lastSyncedAt: ''
-      };
-
-      var html = PRISTINE_HTML_SOURCE;
-      var vaultMatched = false;
-      html = html.replace(/(?:var|const) ENCRYPTED_VAULT = "[^"]*";/, function() {
-        vaultMatched = true;
-        return 'var ENCRYPTED_VAULT = "' + hex + '";';
-      });
-      var cfgJsonStr = JSON.stringify(cleanDefaultCfg, null, 6).replace(/\n\}$/, '\n    }');
-      html = html.replace(/(?:var|const) DEFAULT_CFG = \{[\s\S]*?\n    \};/, function() {
-        return 'var DEFAULT_CFG = ' + cfgJsonStr + ';';
-      });
-
-      if (!vaultMatched) {
-        return showToast('Export error: could not locate ENCRYPTED_VAULT marker');
-      }
-
-      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'reader_srs.html';
-      a.click();
-
-      var banner = document.getElementById('exportStatusBanner');
-      if (banner) {
-        var missingKeyWarn = !payloadObj.k ? ' — WARNING: OpenAI API Key field was EMPTY!' : '';
-        banner.className = payloadObj.k ? 'alert-emerald text-11' : 'alert-rose text-11';
-        banner.textContent =
-          'Exported verified HTML (PIN ' + pin + '): ' +
-          'Gist ' + (payloadObj.g ? 'OK (' + maskSecret(payloadObj.g) + ')' : 'EMPTY') + ' • ' +
-          'OpenAI ' + (payloadObj.k ? 'OK (' + maskSecret(payloadObj.k) + ')' : 'EMPTY') + ' • ' +
-          'Webhook ' + (payloadObj.w ? 'OK' : 'EMPTY') + missingKeyWarn;
-      }
-
-      showToast(payloadObj.k
-        ? ('Exported HTML (PIN ' + pin + ') with Gist + OpenAI Key verified!')
-        : 'Exported HTML, but OpenAI API Key was EMPTY — paste it in Section 3 first!');
     }
 
     // ==================== GITHUB GIST SYNC (ZERO API-KEY LEAKAGE) ====================
@@ -3935,13 +3830,13 @@
         }
       }
 
-      check('PIN 9479 Encrypted Vault & Pure-JS UTF-8 Codec', function() {
-        var dec = xorHexDecrypt(ENCRYPTED_VAULT, '9479');
-        var obj = JSON.parse(dec || '{}');
-        if (!obj.g || obj.g.indexOf('ghp_') !== 0) throw new Error('Built-in vault decrypt failed');
-        var testRoundTrip = JSON.parse(xorHexDecrypt(xorHexEncrypt('{"g":"ghp_1","k":"sk-proj-test123","w":"https://hook"}', '9479'), '9479'));
-        if (testRoundTrip.k !== 'sk-proj-test123' || testRoundTrip.w !== 'https://hook') throw new Error('Round-trip encryption failed');
-        return 'Vault decrypts cleanly (current HTML vault has: Gist ' + (obj.g ? 'OK' : 'empty') + ', OpenAI ' + (obj.k ? 'OK' : 'empty') + ', Webhook ' + (obj.w ? 'OK' : 'empty') + ')';
+      check('Encrypted Vault & Pure-JS UTF-8 Codec', function() {
+        if (!ENCRYPTED_VAULT || ENCRYPTED_VAULT.length % 2 !== 0) throw new Error('Vault missing or malformed');
+        var pin = safeGet(STORAGE_SAVED_PIN);
+        if (!pin) return 'Vault present (locked on this device — enter PIN to unlock)';
+        var obj = JSON.parse(xorHexDecrypt(ENCRYPTED_VAULT, pin) || '{}');
+        if (!obj.g || obj.g.indexOf('ghp_') !== 0) throw new Error('Vault decrypt with saved PIN failed');
+        return 'Vault decrypts cleanly (Gist ' + (obj.g ? 'OK' : 'empty') + ', OpenAI ' + (obj.k ? 'OK' : 'empty') + ', Webhook ' + (obj.w ? 'OK' : 'empty') + ')';
       });
 
       check('RFC-4180 CSV Multiline & Quotes', function() {
