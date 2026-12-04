@@ -226,12 +226,22 @@ function parseCsvFromTextarea() {
   });
 }
 
+// Dictionary-style headwords carry grammar after the word: "в (во)", "ладонь (f)", "слышать/у- (+a)",
+// "говорить/сказать", "калоша or галоша". The first form is the word the app matches in stories;
+// the full text is kept in `headword` so nothing from the sheet is lost.
+function splitHeadword(raw) {
+  const full = String(raw || '').trim();
+  let word = full.split(/\s*\(|\s*\/|\s+or\s+/)[0].trim();
+  if (!word) word = full;
+  return { word, headword: word === full ? '' : full };
+}
+
 function detectCsvColumns(rows, hasHeader) {
   const maxCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
   const headers = hasHeader ? rows[0].map(c => c.toLowerCase().trim()) : [];
   const dataRows = (hasHeader ? rows.slice(1) : rows).slice(0, 80);
 
-  let wordCol = -1, meaningCol = -1, posCol = -1, rankCol = -1, statusCol = -1, notesCol = -1;
+  let wordCol = -1, meaningCol = -1, posCol = -1, rankCol = -1, statusCol = -1, notesCol = -1, exampleCol = -1;
 
   if (hasHeader) {
     rankCol = headers.findIndex(h => /^(rank|#|no\.?|freq|frequency|order|index|num)$/i.test(h));
@@ -239,7 +249,8 @@ function detectCsvColumns(rows, hasHeader) {
     meaningCol = headers.findIndex((h, i) => i !== wordCol && i !== rankCol && /(meaning|english|translat|definition|gloss|перевод)/i.test(h));
     posCol = headers.findIndex((h, i) => ![wordCol, meaningCol, rankCol].includes(i) && /(^pos$|part[\s_-]*of[\s_-]*speech|category|grammar|word[\s_-]*type|^type$|часть)/i.test(h));
     statusCol = headers.findIndex((h, i) => ![wordCol, meaningCol, rankCol, posCol].includes(i) && /(status|state|known|stage|progress)/i.test(h));
-    notesCol = headers.findIndex((h, i) => ![wordCol, meaningCol, rankCol, posCol, statusCol].includes(i) && /(note|example|context|gender|aspect|hint|comment)/i.test(h));
+    exampleCol = headers.findIndex((h, i) => ![wordCol, meaningCol, rankCol, posCol, statusCol].includes(i) && /(example|sentence|usage|пример)/i.test(h));
+    notesCol = headers.findIndex((h, i) => ![wordCol, meaningCol, rankCol, posCol, statusCol, exampleCol].includes(i) && /(note|context|gender|aspect|hint|comment)/i.test(h));
   }
 
   const posPattern = /^(noun|verb|adj|adjective|adv|adverb|prep|preposition|pron|pronoun|conj|conjunction|part|particle|num|numeral|interj|intj|det|article|phrase|сущ|глаг|прил|нареч|предл|мест|союз)/i;
@@ -253,7 +264,8 @@ function detectCsvColumns(rows, hasHeader) {
     const posRatio = vals.length ? vals.filter(v => posPattern.test(v)).length / vals.length : 0;
     const nonAsciiRatio = vals.length ? vals.filter(v => /[^\x00-\x7F]/.test(v)).length / vals.length : 0;
     const latinRatio = vals.length ? vals.filter(v => /[a-zA-Z]/.test(v) && !/[^\x00-\x7F]/.test(v)).length / vals.length : 0;
-    colStats.push({ c, count: vals.length, unique, uniqRatio, numRatio, boolRatio, posRatio, nonAsciiRatio, latinRatio });
+    const pairRatio = vals.length ? vals.filter(v => /[Ѐ-ӿ][^|]*\|[^|]*[a-zA-Z]/.test(v)).length / vals.length : 0;
+    colStats.push({ c, count: vals.length, unique, uniqRatio, numRatio, boolRatio, posRatio, nonAsciiRatio, latinRatio, pairRatio });
   }
 
   if (rankCol === -1) {
@@ -280,13 +292,20 @@ function detectCsvColumns(rows, hasHeader) {
     const st = colStats.find(s => ![wordCol, meaningCol, rankCol, posCol].includes(s.c) && s.count > 0 && s.boolRatio > 0.6);
     if (st) statusCol = st.c;
   }
-  return { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol };
+  if (exampleCol === -1) {
+    // Usage examples ("Я говорю|I speak"): a sparse Cyrillic column other than the word column
+    const taken = [wordCol, meaningCol, rankCol, posCol, statusCol, notesCol];
+    const ex = colStats.find(s => !taken.includes(s.c) && s.count >= dataRows.length * 0.1 && s.numRatio < 0.5 &&
+      (s.pairRatio > 0.2 || s.nonAsciiRatio > 0.6));
+    if (ex) exampleCol = ex.c;
+  }
+  return { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol, exampleCol };
 }
 
 function refreshCsvMapper() {
   if (!pendingCsvRows.length) return;
   const hasHeader = document.getElementById('chkCsvHeader').checked;
-  const { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol } = detectCsvColumns(pendingCsvRows, hasHeader);
+  const { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol, exampleCol } = detectCsvColumns(pendingCsvRows, hasHeader);
   const dataCount = hasHeader ? Math.max(0, pendingCsvRows.length - 1) : pendingCsvRows.length;
   const fullMap = hasHeader ? getCsvFullBackupMap(pendingCsvRows[0]) : null;
   document.getElementById('csvRowSummary').textContent = `${dataCount.toLocaleString()} rows • ${maxCols} columns detected` +
@@ -312,6 +331,7 @@ function refreshCsvMapper() {
   fillSel('csvColRank', rankCol, true);
   fillSel('csvColStatus', statusCol, true);
   fillSel('csvColNotes', notesCol, true);
+  fillSel('csvColExample', exampleCol, true);
   renderCsvPreview();
 }
 
@@ -338,7 +358,8 @@ function renderCsvPreview() {
   const preview = [];
 
   for (const r of dataRows) {
-    const wordVal = (r[wIdx] || '').trim();
+    const hw = splitHeadword(r[wIdx]);
+    const wordVal = hw.word;
     if (!wordVal) continue;
     const posVal = pIdx >= 0 ? (r[pIdx] || '').trim() : '';
     const key = `${wordVal.toLowerCase()}||${posVal.toLowerCase()}`;
@@ -351,6 +372,7 @@ function renderCsvPreview() {
       preview.push({
         rank: !isNaN(rawRank) ? rawRank : uniqueCount,
         word: wordVal,
+        headword: hw.headword,
         meaning: mIdx >= 0 ? (r[mIdx] || '').trim() : '',
         pos: posVal,
         status: sIdx >= 0 ? normalizeImportedStatus(r[sIdx]) : 'new'
@@ -365,6 +387,7 @@ function renderCsvPreview() {
               <div class="truncate">
                 <span class="c-400" style="margin-right: 4px;">#${p.rank}</span>
                 <strong class="c-900">${escapeHtml(p.word)}</strong>
+                ${p.headword ? `<span class="c-400" style="margin-left: 4px;">${escapeHtml(p.headword)}</span>` : ''}
                 ${p.pos ? `<span class="tag-mini" style="margin-left: 4px;">${escapeHtml(p.pos)}</span>` : ''}
                 ${p.meaning ? ` <span class="c-500">— ${escapeHtml(p.meaning)}</span>` : ''}
               </div>
@@ -384,6 +407,7 @@ function cancelCsvImport() {
 
 function applyCsvImportRows(existingWords, dataRows, opts) {
   const { wIdx, mIdx, pIdx, rIdx, sIdx, nIdx, mode, gradReps, fullMap } = opts;
+  const eIdx = opts.eIdx === undefined ? -1 : opts.eIdx;
   const learningCap = opts.learningCap || Infinity;
   let cappedCount = 0;
   const today = todayStr();
@@ -405,15 +429,27 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
   let learningNow = working.filter(w => !w.deleted && w.status === 'learning').length;
   let addedCount = 0;
   let updatedCount = 0;
-  const seenCsv = new Set();
+  const seenCsv = new Map();   // key -> word created by this import (repeat rows are folded into it)
+  const joinUnique = (a, b, sep) => (!b || a.indexOf(b) >= 0) ? a : (a ? a + sep + b : b);
 
   for (const r of dataRows) {
-    const wordVal = (r[wIdx] || '').trim();
+    const hw = fullMap ? { word: (r[wIdx] || '').trim(), headword: '' } : splitHeadword(r[wIdx]);
+    const wordVal = hw.word;
     if (!wordVal) continue;
     const posVal = pIdx >= 0 ? (r[pIdx] || '').trim() : '';
     const key = `${wordVal.toLowerCase()}||${posVal.toLowerCase()}`;
-    if (seenCsv.has(key)) continue;
-    seenCsv.add(key);
+    const exampleVal = eIdx >= 0 ? (r[eIdx] || '').trim() : '';
+    if (seenCsv.has(key)) {
+      // Same word again (e.g. "ходить/с-" and "ходить/по-"): merge its meaning and forms into the first entry
+      const first = seenCsv.get(key);
+      if (first && !fullMap) {
+        first.meaning = joinUnique(first.meaning || '', mIdx >= 0 ? (r[mIdx] || '').trim() : '', '; ');
+        first.headword = joinUnique(first.headword || '', hw.headword, ' · ');
+        first.exampleSentence = joinUnique(first.exampleSentence || '', exampleVal, '; ');
+      }
+      continue;
+    }
+    seenCsv.set(key, null);
 
     autoRank++;
     const rawRank = rIdx >= 0 ? parseInt(String(r[rIdx] || '').replace(/[^\d-]/g, ''), 10) : NaN;
@@ -458,6 +494,8 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
         if (posVal && posVal !== existing.pos) { existing.pos = posVal; changed = true; }
         if (rIdx >= 0 && !isNaN(rawRank) && rawRank !== existing.rank) { existing.rank = rawRank; changed = true; }
         if (notesVal && notesVal !== existing.notes) { existing.notes = notesVal; changed = true; }
+        if (hw.headword && hw.headword !== existing.headword) { existing.headword = hw.headword; changed = true; }
+        if (exampleVal && exampleVal !== existing.exampleSentence) { existing.exampleSentence = exampleVal; changed = true; }
         if (changed) {
           existing.updatedAt = ts;
           updatedCount++;
@@ -476,6 +514,8 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
       meaning: meaningVal,
       pos: posVal,
       notes: notesVal,
+      headword: hw.headword,
+      exampleSentence: exampleVal,
       status: statusVal,
       source: 'core',
       reps: statusVal === 'known' ? gradReps : 0,
@@ -489,6 +529,7 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
     });
     working.push(newW);
     byKey.set(key, newW);
+    seenCsv.set(key, newW);
     addedCount++;
   }
 
@@ -513,6 +554,7 @@ async function confirmCsvImport() {
     rIdx: parseInt(document.getElementById('csvColRank').value, 10),
     sIdx: parseInt(document.getElementById('csvColStatus').value, 10),
     nIdx: parseInt(document.getElementById('csvColNotes').value, 10),
+    eIdx: parseInt(document.getElementById('csvColExample').value, 10),
     mode,
     gradReps: cfg.gradReps,
     learningCap: cfg.learningCap
@@ -525,6 +567,8 @@ async function confirmCsvImport() {
   }
 
   words = res.words;
+  // A replaced list gets a new version: other devices adopt it on their next sync instead of merging old words back
+  if (mode === 'replace') cfg.vocabVersion = `v${Date.now().toString(36)}`;
   currentSortIndex = 0;
   isSortRevealed = false;
   lastPromptBatch = null;
@@ -540,13 +584,13 @@ async function confirmCsvImport() {
   if (stEl) { stEl.textContent = summary + capNote; stEl.className = 'text-11 c-emerald'; }
   showToast(summary);
 
-  if (cfg.gistId && cfg.gistToken) {
-    await syncWithGist(true, mode === 'replace');
+  if (cloudReady()) {
+    await syncWithCloud(true, mode === 'replace');
   }
 }
 
 function exportCsvBackup() {
-  const live = activeWords();
+  const live = liveWords();
   if (!live.length) return showToast('No words to export');
   const cols = WORD_FIELDS.filter(c => c !== 'deleted');
   const esc = v => {

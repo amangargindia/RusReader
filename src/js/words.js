@@ -77,12 +77,13 @@ function renderSortCard() {
   const w = newWords[currentSortIndex];
   const metaParts = [];
   if (w.rank) metaParts.push(`#${w.rank}`);
+  if (w.headword) metaParts.push(w.headword);
   if (w.pos) metaParts.push(w.pos);
   if (w.source === 'custom') metaParts.push('custom');
   document.getElementById('sortMeta').textContent = metaParts.join(' • ');
   document.getElementById('sortWord').textContent = w.word;
   document.getElementById('sortMeaning').textContent = w.meaning || 'No meaning added';
-  document.getElementById('sortNotes').textContent = w.notes || '';
+  document.getElementById('sortNotes').textContent = [w.notes, formatExamples(w.exampleSentence)].filter(Boolean).join(' • ');
 
   const shouldShow = !cfg.sortHideMeanings || isSortRevealed;
   document.getElementById('sortRevealHint').classList.toggle('hidden', shouldShow);
@@ -139,7 +140,7 @@ function addCustomWord() {
   const statusVal = document.getElementById('customStatus').value;
   if (!wordVal) return showToast('Enter a word first');
 
-  const exists = activeWords().find(w =>
+  const exists = liveWords().find(w =>
     w.word.toLowerCase() === wordVal.toLowerCase() &&
     (w.pos || '').toLowerCase() === posVal.toLowerCase()
   );
@@ -219,7 +220,7 @@ function renderWordList() {
     if (filter === 'leeches' && (w.lapses || 0) < 3) return false;
     if (!['all', 'custom', 'leeches'].includes(filter) && w.status !== filter) return false;
     if (q) {
-      const hay = `${w.word} ${w.meaning || ''} ${w.pos || ''} ${w.notes || ''}`.toLowerCase();
+      const hay = `${w.word} ${w.headword || ''} ${w.meaning || ''} ${w.pos || ''} ${w.notes || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -303,7 +304,7 @@ function confirmDeleteWord() {
   saveLocal(true);
   closeWordEditor();
   renderAllViews();
-  showToast(`Deleted "${w.word}" (tombstoned for Gist sync)`);
+  showToast(`Deleted "${w.word}" (tombstoned for cloud sync)`);
 }
 
 function saveWordEdit() {

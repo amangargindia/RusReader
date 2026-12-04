@@ -1,8 +1,11 @@
-// LexiMeter: GitHub Gist cloud sync for words, rules, prompt and daily-delivery state.
+// LexiMeter: Supabase cloud sync for words, rules, prompt and daily-delivery state.
+// Talks to the leximeter-sync edge function (supabase/functions/leximeter-sync). The GitHub token from the
+// key vault is the sync key: the function checks it with GitHub, so no extra secret is needed.
+// Writes are compare-and-set: if another device saved since we read, we re-read, merge and try again.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
-function showGistFeedback(msg, isError = false) {
-  const box = document.getElementById('gistFeedbackBox');
+function showCloudFeedback(msg, isError = false) {
+  const box = document.getElementById('cloudFeedbackBox');
   if (!box) return;
   if (!msg) {
     box.classList.add('hidden');
@@ -12,27 +15,45 @@ function showGistFeedback(msg, isError = false) {
   box.textContent = msg;
 }
 
-async function formatGithubError(res) {
-  let detail = '';
-  try {
-    const errJson = await res.json();
-    detail = errJson && errJson.message ? errJson.message : '';
-  } catch (_) {}
-
-  if (res.status === 401) return `HTTP 401 (${detail || 'Bad credentials'}): Check GitHub token.`;
-  if (res.status === 403) return `HTTP 403 (${detail || 'Forbidden'}): Token missing "gist" scope.`;
-  if (res.status === 404) return `HTTP 404 (${detail || 'Not Found'}): Check Gist ID.`;
-  return `GitHub HTTP ${res.status}${detail ? ': ' + detail : ''}`;
+function cloudReady() {
+  return !!(cfg.cloudUrl && cfg.gistToken);
 }
 
-function requestPullFromGist() {
-  if (!cfg.gistId || !cfg.gistToken) return showToast('Enter Gist ID & Token in Setup first');
+async function cloudRequest(method, doc, body) {
+  const url = method === 'GET' ? `${cfg.cloudUrl}?doc=${encodeURIComponent(doc)}` : cfg.cloudUrl;
+  const headers = { 'x-lexi-token': cfg.gistToken };
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  let parsed = null;
+  try { parsed = await res.json(); } catch (_) { parsed = null; }
+  if (res.status === 409) {
+    const err = new Error('Another device saved at the same moment');
+    err.conflict = true;
+    throw err;
+  }
+  if (!res.ok) throw new Error(`Cloud sync HTTP ${res.status}${parsed && parsed.error ? ': ' + parsed.error : ''}`);
+  return parsed || {};
+}
+
+async function fetchRemoteData() {
+  const r = await cloudRequest('GET', 'data');
+  cloudDataStamp = r.updatedAt || '';
+  return r.content || null;
+}
+
+async function pushRemoteData(payload) {
+  const r = await cloudRequest('POST', 'data', { doc: 'data', content: payload, baseUpdatedAt: cloudDataStamp || null });
+  cloudDataStamp = r.updatedAt || '';
+}
+
+function requestPullFromCloud() {
+  if (!cloudReady()) return showToast('Unlock your keys (PIN) first');
   if (hasUnsyncedCloud || hasUnsyncedPrompt) {
     document.getElementById('pullConfirmText').textContent = 'Unsynced local edits detected. Smart Merge combines both devices safely.';
     document.getElementById('pullConfirmBar').classList.remove('hidden');
     return;
   }
-  pullFromGist(true, false, false, false);
+  pullFromCloud(true, false, false, false);
 }
 
 function closePullConfirm() {
@@ -41,231 +62,240 @@ function closePullConfirm() {
 
 async function syncThenPull() {
   closePullConfirm();
-  await syncWithGist(false, false);
+  await syncWithCloud(false, false);
 }
 
 async function manualCloudSync() {
-  if (!cfg.gistId || !cfg.gistToken) {
+  if (!cloudReady()) {
     switchTab('setup');
-    return showToast('Configure GitHub Gist in Setup first');
+    return showToast('Unlock your keys (PIN) to enable cloud sync');
   }
   if (isSyncing) return;
-  await syncWithGist(false, false);
+  await syncWithCloud(false, false);
 }
 
 async function startupAutoSync() {
-  if (!cfg.gistId || !cfg.gistToken) return;
-  await syncWithGist(true, false);
+  if (!cloudReady()) return;
+  await syncWithCloud(true, false);
 }
 
-async function fetchRemoteDataGist() {
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`, {
-    headers: {
-      Authorization: `Bearer ${cfg.gistToken}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28'
-    }
-  });
-  if (!res.ok) throw new Error(await formatGithubError(res));
-  const gist = await res.json();
-  const files = gist.files || {};
-  // v5 data lives in its own file, so an old cached copy of the app (which writes leximeter_data.json)
-  // can never overwrite it. The legacy file is still read and merged in.
-  const v5Raw = await readGistFileContent(files[GIST_DATA_FILE]);
-  const legacyRaw = await readGistFileContent(files[GIST_LEGACY_DATA_FILE]);
-  let legacy = null;
-  try { legacy = legacyRaw ? JSON.parse(legacyRaw) : null; } catch (_) { legacy = null; }
-  remoteLegacyData = legacy;
-  if (v5Raw) return JSON.parse(v5Raw);
-  return legacy;   // first run after upgrading: migrate from the legacy file
-}
-
-async function readGistFileContent(fileObj) {
-  if (!fileObj) return '';
-  let rawContent = fileObj.content || '';
-  if (fileObj.truncated && fileObj.raw_url) {
-    const rawRes = await fetch(fileObj.raw_url);
-    if (!rawRes.ok) throw new Error(`Could not fetch full Gist file (HTTP ${rawRes.status})`);
-    rawContent = await rawRes.text();
-  }
-  return rawContent;
-}
-
-async function pushPromptToGist(silent = false) {
-  if (!cfg.promptGistId || !cfg.gistToken) return false;
+function buildPromptPayload() {
   const targetPct = Math.min(30, Math.max(1, parseInt((document.getElementById('inpTargetPct') || {}).value, 10) || 7));
   const storyLen = getStoryLengthWords();
   const knownCount = activeWords().filter(w => w.status === 'known').length;
   const ts = cfg.promptUpdatedAt || nowIso();
   cfg.promptUpdatedAt = ts;
-  const payload = {
+  return {
     schemaVersion: 4,
     language: cfg.language,
     updatedAt: ts,
     editableStylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,
-    stylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,   // field name used by the earlier repo version
     fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen)
   };
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.promptGistId)}`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${cfg.gistToken}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-      'X-GitHub-Api-Version': '2022-11-28'
-    },
-    body: JSON.stringify({
-      files: {
-        'leximeter_prompt.json': { content: JSON.stringify(payload, null, 2) }
-      }
-    })
-  });
-  if (!res.ok) throw new Error(`Prompt Gist: ${await formatGithubError(res)}`);
+}
+
+async function pushPromptToCloud(silent = false) {
+  if (!cloudReady()) return false;
+  const send = () => cloudRequest('POST', 'prompt', { doc: 'prompt', content: buildPromptPayload(), baseUpdatedAt: cloudPromptStamp || null });
+  let r;
+  try {
+    r = await send();
+  } catch (err) {
+    if (!err.conflict) throw err;
+    const cur = await cloudRequest('GET', 'prompt');   // refresh the base, then write ours (it is the newer edit)
+    cloudPromptStamp = cur.updatedAt || '';
+    r = await send();
+  }
+  cloudPromptStamp = r.updatedAt || '';
   hasUnsyncedPrompt = false;
   saveLocal(false);
   updatePromptSyncPill();
-  if (!silent) showToast('Prompt synced to GitHub Gist');
+  if (!silent) showToast('Prompt synced to the cloud');
   return true;
 }
 
-async function syncPromptGist(silent = false) {
-  if (!cfg.promptGistId || !cfg.gistToken) return false;
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.promptGistId)}`, {
-    headers: {
-      Authorization: `Bearer ${cfg.gistToken}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28'
-    }
-  });
-  if (!res.ok) throw new Error(`Prompt Gist: ${await formatGithubError(res)}`);
-  const gist = await res.json();
-  const fileObj = gist.files && gist.files['leximeter_prompt.json'];
-  if (!fileObj || !fileObj.content) {
-    return await pushPromptToGist(silent);
+async function syncPromptCloud(silent = false) {
+  if (!cloudReady()) return false;
+  const r = await cloudRequest('GET', 'prompt');
+  cloudPromptStamp = r.updatedAt || '';
+  const parsed = r.content;
+  if (!parsed || !String(parsed.editableStylePrompt || '').trim()) {
+    return await pushPromptToCloud(silent);
   }
-  const parsed = JSON.parse(fileObj.content);
   const remoteTs = Date.parse(parsed.updatedAt || '') || 0;
   const localTs = Date.parse(cfg.promptUpdatedAt || '') || 0;
 
   if (hasUnsyncedPrompt && localTs >= remoteTs) {
-    return await pushPromptToGist(silent);
-  } else if (parsed && String(parsed.editableStylePrompt || parsed.stylePrompt || '').trim()) {
-    cfg.customStylePrompt = String(parsed.editableStylePrompt || parsed.stylePrompt).trim();
-    cfg.promptUpdatedAt = parsed.updatedAt || nowIso();
-    hasUnsyncedPrompt = false;
-    const inp = document.getElementById('editablePromptInput');
-    if (inp) inp.value = cfg.customStylePrompt;
-    refreshFixedPromptPreview();
-    updatePromptSyncPill();
+    return await pushPromptToCloud(silent);
   }
+  cfg.customStylePrompt = String(parsed.editableStylePrompt).trim();
+  cfg.promptUpdatedAt = parsed.updatedAt || nowIso();
+  hasUnsyncedPrompt = false;
+  const inp = document.getElementById('editablePromptInput');
+  if (inp) inp.value = cfg.customStylePrompt;
+  refreshFixedPromptPreview();
+  updatePromptSyncPill();
   return true;
 }
 
-async function syncWithGist(silent = false, forceReplaceRemote = false) {
-  if (!cfg.gistId || !cfg.gistToken) {
-    if (!silent) showToast('Enter Gist ID & Token in Setup first');
+// ---- Bundled vocab sheet (data/russian_10000.csv) ------------------------------------------
+async function loadBundledVocabText() {
+  const res = await fetch(BUNDLED_VOCAB_URL, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`Vocab sheet HTTP ${res.status}`);
+  return await res.text();
+}
+
+function buildWordsFromVocabCsv(text) {
+  const rows = parseCsvText(text);
+  const hasHeader = looksLikeHeaderRow(rows);
+  const c = detectCsvColumns(rows, hasHeader);
+  return applyCsvImportRows([], hasHeader ? rows.slice(1) : rows, {
+    wIdx: c.wordCol, mIdx: c.meaningCol, pIdx: c.posCol, rIdx: c.rankCol, sIdx: c.statusCol, nIdx: c.notesCol, eIdx: c.exampleCol,
+    mode: 'replace', gradReps: cfg.gradReps, learningCap: cfg.learningCap
+  }).words;
+}
+
+// Replaces the word list with the shipped sheet (custom words you added yourself are kept)
+async function applyBundledVocab() {
+  const fresh = buildWordsFromVocabCsv(await loadBundledVocabText());
+  if (fresh.length < 100) throw new Error('Vocab sheet looks empty');
+  const custom = words.filter(w => !w.deleted && w.source === 'custom');
+  words = custom.length ? mergeWordLists(custom, fresh).merged : fresh;
+  cfg.vocabVersion = BUNDLED_VOCAB_VERSION;
+  cfg.bundledVocab = BUNDLED_VOCAB_VERSION;
+  currentSortIndex = 0;
+  isSortRevealed = false;
+  lastPromptBatch = null;
+  listPage = 0;
+}
+
+function needsBundledVocab(remoteParsed) {
+  const remoteBundled = remoteParsed && !Array.isArray(remoteParsed) ? remoteParsed.bundledVocab : '';
+  return remoteBundled !== BUNDLED_VOCAB_VERSION && cfg.bundledVocab !== BUNDLED_VOCAB_VERSION;
+}
+
+// Folds the remote document into local state. Returns true if the cloud copy needs our changes.
+// skipWords: our word list replaces the cloud's (bundled sheet just applied); still merge rules & daily state.
+function mergeRemoteData(remoteParsed, skipWords = false) {
+  let shouldPush = false;
+  const remoteList = extractWordListFromStore(remoteParsed) || [];
+  const remoteVocab = String(remoteParsed.vocabVersion || '');
+  if (skipWords) {
+    shouldPush = true;
+  } else if (remoteVocab && remoteVocab !== (cfg.vocabVersion || '')) {
+    // Another device replaced the whole word list (CSV "Replace"): adopt it instead of merging old words back in
+    const adopted = normalizeWordList(remoteList);
+    const custom = words.filter(w => !w.deleted && w.source === 'custom');
+    words = custom.length ? mergeWordLists(custom, adopted).merged : adopted;
+    if (custom.length) shouldPush = true;
+    cfg.vocabVersion = remoteVocab;
+    currentSortIndex = 0;
+    lastPromptBatch = null;
+  } else {
+    const mergeRes = mergeWordLists(words, remoteList);
+    words = mergeRes.merged;
+    if (mergeRes.changedFromRemote) shouldPush = true;
+    if ((cfg.vocabVersion || '') !== remoteVocab) shouldPush = true;
+  }
+  if (remoteParsed.bundledVocab && !skipWords) cfg.bundledVocab = String(remoteParsed.bundledVocab);
+  if (refillLearningQueueFromDontKnow().length) shouldPush = true;
+
+  if (remoteParsed.rules && typeof remoteParsed.rules === 'object') {
+    const remoteRuleTs = Date.parse(remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || '') || 0;
+    const localRuleTs = Date.parse(cfg.rulesUpdatedAt || '') || 0;
+    if (remoteRuleTs > localRuleTs) {
+      applyRemoteRules(remoteParsed.rules);
+      cfg.rulesUpdatedAt = remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || nowIso();
+    } else if (localRuleTs > remoteRuleTs) {
+      shouldPush = true;
+    }
+  } else {
+    shouldPush = true;
+  }
+  if (remoteParsed.daily && typeof remoteParsed.daily === 'object') {
+    const rDailyTs = Date.parse(remoteParsed.daily.updatedAt || '') || 0;
+    const lDailyTs = Date.parse(cfg.dailyUpdatedAt || '') || 0;
+    if (rDailyTs > lDailyTs) {
+      cfg.dailyLastDate = String(remoteParsed.daily.lastDate || '');
+      cfg.dailyLastResult = String(remoteParsed.daily.lastResult || '');
+      cfg.dailyUpdatedAt = remoteParsed.daily.updatedAt;
+    } else if (lDailyTs > rDailyTs) {
+      shouldPush = true;
+    }
+  } else if (cfg.dailyUpdatedAt) {
+    shouldPush = true;
+  }
+  if (remoteParsed.kindle && remoteParsed.kindle.email && !cfg.kindleEmail) {
+    cfg.kindleEmail = String(remoteParsed.kindle.email);
+  }
+  return shouldPush;
+}
+
+function buildDataPayload() {
+  const cutoff = Date.now() - 30 * 86400 * 1000;
+  words = words.filter(w => !w.deleted || (Date.parse(w.updatedAt || '') || Date.now()) > cutoff);
+  return {
+    schemaVersion: 6,
+    language: cfg.language,
+    vocabVersion: cfg.vocabVersion || '',
+    bundledVocab: cfg.bundledVocab || '',
+    rulesUpdatedAt: cfg.rulesUpdatedAt || nowIso(),
+    rules: buildRulesPayload(),
+    kindle: { email: cfg.kindleEmail || DEFAULT_CFG.kindleEmail },
+    daily: {
+      lastDate: cfg.dailyLastDate || '',
+      lastResult: cfg.dailyLastResult || '',
+      updatedAt: cfg.dailyUpdatedAt || ''
+    },
+    updatedAt: nowIso(),
+    wordCount: words.filter(w => !w.deleted).length,
+    packed: packWords(words)
+  };
+}
+
+async function syncWithCloud(silent = false, forceReplaceRemote = false) {
+  if (!cloudReady()) {
+    if (!silent) showToast('Unlock your keys (PIN) to enable cloud sync');
     return false;
   }
   if (isSyncing) return false;
 
-  if (!silent) showGistFeedback('');
+  if (!silent) showCloudFeedback('');
   isSyncing = true;
   setSyncBusy('Syncing...');
 
   try {
-    let shouldPushData = forceReplaceRemote || hasUnsyncedCloud;
-    const remoteParsed = forceReplaceRemote ? null : await fetchRemoteDataGist();
-
-    if (!remoteParsed) {
-      shouldPushData = true;
-    } else {
-      const remoteList = extractWordListFromStore(remoteParsed) || [];
-      const mergeRes = mergeWordLists(words, remoteList);
-      words = mergeRes.merged;
-      // Pick up changes an older app version wrote to the legacy file since we last looked
-      const legacy = remoteLegacyData;
-      if (legacy && legacy !== remoteParsed) {
-        const legacyStamp = String(legacy.updatedAt || '');
-        const legacyList = extractWordListFromStore(legacy);
-        if (legacyList && legacyList.length && legacyStamp !== (cfg.legacyGistSeenAt || '')) {
-          words = mergeWordLists(words, legacyList).merged;
-          cfg.legacyGistSeenAt = legacyStamp;
+    let shouldPushData = false;
+    for (let attempt = 1; ; attempt++) {
+      shouldPushData = forceReplaceRemote || hasUnsyncedCloud;
+      const remoteParsed = await fetchRemoteData();
+      if (!forceReplaceRemote && needsBundledVocab(remoteParsed)) {
+        setSyncBusy('Loading vocab...');
+        try {
+          await applyBundledVocab();
+          if (remoteParsed && !Array.isArray(remoteParsed)) mergeRemoteData(remoteParsed, true);
+          forceReplaceRemote = true;
           shouldPushData = true;
+        } catch (err) {
+          console.log('[vocab] could not load the bundled sheet:', err && err.message);
         }
       }
-      if (remoteParsed === legacy) shouldPushData = true;   // migrate into the v5 file
-      if (refillLearningQueueFromDontKnow().length) shouldPushData = true;
-      if (mergeRes.changedFromRemote) shouldPushData = true;
-
-      if (!Array.isArray(remoteParsed) && remoteParsed.rules && typeof remoteParsed.rules === 'object') {
-        const remoteRuleTs = Date.parse(remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || '') || 0;
-        const localRuleTs = Date.parse(cfg.rulesUpdatedAt || '') || 0;
-        if (remoteRuleTs > localRuleTs) {
-          applyRemoteRules(remoteParsed.rules);
-          cfg.rulesUpdatedAt = remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || nowIso();
-        } else if (localRuleTs > remoteRuleTs) {
-          shouldPushData = true;
-        }
-      }
-      if (!Array.isArray(remoteParsed) && remoteParsed.daily && typeof remoteParsed.daily === 'object') {
-        const rDailyTs = Date.parse(remoteParsed.daily.updatedAt || '') || 0;
-        const lDailyTs = Date.parse(cfg.dailyUpdatedAt || '') || 0;
-        if (rDailyTs > lDailyTs) {
-          cfg.dailyLastDate = String(remoteParsed.daily.lastDate || '');
-          cfg.dailyLastResult = String(remoteParsed.daily.lastResult || '');
-          cfg.dailyUpdatedAt = remoteParsed.daily.updatedAt;
-        } else if (lDailyTs > rDailyTs) {
-          shouldPushData = true;
-        }
-      } else if (cfg.dailyUpdatedAt) {
+      if (!remoteParsed || Array.isArray(remoteParsed)) {
         shouldPushData = true;
+      } else if (!forceReplaceRemote) {
+        if (mergeRemoteData(remoteParsed)) shouldPushData = true;
       }
-      if (!Array.isArray(remoteParsed) && remoteParsed.kindle && remoteParsed.kindle.email && !cfg.kindleEmail) {
-        cfg.kindleEmail = String(remoteParsed.kindle.email);
+      if (!shouldPushData) break;
+      try {
+        await pushRemoteData(buildDataPayload());
+        break;
+      } catch (err) {
+        if (!err.conflict || attempt >= 4) throw err;
+        forceReplaceRemote = false;   // re-read the other device's save and merge it in
       }
     }
 
-    if (shouldPushData) {
-      const cutoff = Date.now() - 30 * 86400 * 1000;
-      words = words.filter(w => !w.deleted || (Date.parse(w.updatedAt || '') || Date.now()) > cutoff);
-
-      const payload = {
-        schemaVersion: 5,
-        language: cfg.language,
-        rulesUpdatedAt: cfg.rulesUpdatedAt || nowIso(),
-        rules: buildRulesPayload(),
-        kindle: {
-          email: cfg.kindleEmail || DEFAULT_CFG.kindleEmail
-        },
-        daily: {
-          lastDate: cfg.dailyLastDate || '',
-          lastResult: cfg.dailyLastResult || '',
-          updatedAt: cfg.dailyUpdatedAt || ''
-        },
-        updatedAt: nowIso(),
-        wordCount: words.filter(w => !w.deleted).length,
-        packed: packWords(words)
-      };
-      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`, {
-        method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${cfg.gistToken}`,
-          Accept: 'application/vnd.github+json',
-          'Content-Type': 'application/json',
-          'X-GitHub-Api-Version': '2022-11-28'
-        },
-        body: JSON.stringify({
-          files: {
-            [GIST_DATA_FILE]: { content: JSON.stringify(payload) }
-          }
-        })
-      });
-      if (!res.ok) throw new Error(await formatGithubError(res));
-    }
-
-    if (cfg.promptGistId) {
-      await syncPromptGist(true);
-    }
+    await syncPromptCloud(true);
 
     hasUnsyncedCloud = false;
     saveLocal(false);
@@ -275,13 +305,13 @@ async function syncWithGist(silent = false, forceReplaceRemote = false) {
     const liveCount = activeWords().length;
     const actionLabel = shouldPushData ? 'Merged & pushed' : 'Pulled & verified';
     const msg = `${actionLabel} ${liveCount} words, rules & prompt (${new Date().toLocaleTimeString()}).`;
-    showGistFeedback(msg, false);
+    showCloudFeedback(msg, false);
     if (!silent || shouldPushData) showToast(`${actionLabel} (${liveCount} words)`);
     return true;
   } catch (err) {
-    const msg = err.message || 'Gist sync failed';
+    const msg = err.message || 'Cloud sync failed';
     if (!silent) {
-      showGistFeedback(msg, true);
+      showCloudFeedback(msg, true);
       showToast(msg);
     }
     return false;
@@ -305,7 +335,8 @@ function buildRulesPayload() {
     dailyEnabled: !!cfg.dailyEnabled,
     dailyTime: cfg.dailyTime || '07:30',
     dailyCatchUp: cfg.dailyCatchUp !== false,
-    timeZone: cfg.timeZone || ''
+    timeZone: cfg.timeZone || '',
+    vocabLimit: vocabLimit()
   };
 }
 
@@ -325,31 +356,31 @@ function applyRemoteRules(r) {
   if (/^\d{1,2}:\d{2}$/.test(String(r.dailyTime || ''))) cfg.dailyTime = r.dailyTime;
   if (r.dailyCatchUp !== undefined) cfg.dailyCatchUp = !!r.dailyCatchUp;
   if (typeof r.timeZone === 'string' && r.timeZone) cfg.timeZone = r.timeZone;
+  if (r.vocabLimit !== undefined) cfg.vocabLimit = int(r.vocabLimit, 1000, 0, 100000);
 }
 
-async function pullFromGist(force = false, silent = false, pushIfMissing = false, overwriteLocal = false) {
-  if (!cfg.gistId || !cfg.gistToken) {
-    if (!silent) showToast('Enter Gist ID & Token in Setup first');
+async function pullFromCloud(force = false, silent = false, pushIfMissing = false, overwriteLocal = false) {
+  if (!cloudReady()) {
+    if (!silent) showToast('Unlock your keys (PIN) to enable cloud sync');
     return false;
   }
-  if (!force && (hasUnsyncedCloud || hasUnsyncedPrompt)) return requestPullFromGist();
+  if (!force && (hasUnsyncedCloud || hasUnsyncedPrompt)) return requestPullFromCloud();
   closePullConfirm();
 
   if (!overwriteLocal) {
-    return await syncWithGist(silent, false);
+    return await syncWithCloud(silent, false);
   }
 
   if (isSyncing) return false;
   isSyncing = true;
   setSyncBusy('Pulling...');
   try {
-    const parsed = await fetchRemoteDataGist();
-    if (!parsed) {
-      throw new Error('No LexiMeter data found in Gist yet.');
-    }
+    const parsed = await fetchRemoteData();
+    if (!parsed) throw new Error('No LexiMeter data in the cloud yet.');
     const list = extractWordListFromStore(parsed);
-    if (!Array.isArray(list)) throw new Error('Invalid JSON structure in Gist');
+    if (!Array.isArray(list)) throw new Error('Invalid data in the cloud');
     words = normalizeWordList(list);
+    cfg.vocabVersion = String(parsed.vocabVersion || '');
     if (refillLearningQueueFromDontKnow().length) hasUnsyncedCloud = true;
     if (parsed.rules) {
       applyRemoteRules(parsed.rules);
@@ -362,15 +393,15 @@ async function pullFromGist(force = false, silent = false, pushIfMissing = false
     }
     hasUnsyncedCloud = false;
     hasUnsyncedPrompt = false;
-    if (cfg.promptGistId) await syncPromptGist(true);
+    await syncPromptCloud(true);
     saveLocal(false);
     hydrateSettingsUI();
     renderAllViews();
-    showGistFeedback(`Replaced local cache with ${activeWords().length} words from Gist.`, false);
-    showToast(`Loaded ${activeWords().length} words from Gist`);
+    showCloudFeedback(`Replaced local cache with ${activeWords().length} words from the cloud.`, false);
+    showToast(`Loaded ${activeWords().length} words from the cloud`);
     return true;
   } catch (err) {
-    showGistFeedback(err.message || 'Pull failed', true);
+    showCloudFeedback(err.message || 'Pull failed', true);
     showToast(err.message || 'Pull failed');
     return false;
   } finally {

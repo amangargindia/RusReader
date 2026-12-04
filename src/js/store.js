@@ -1,7 +1,24 @@
 // LexiMeter: Word model: normalisation, compact pack/unpack, learning/graduation stamps, demo words, local load/save.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
+function vocabLimit() {
+  const n = parseInt(cfg.vocabLimit, 10);
+  return n > 0 ? n : 0;
+}
+
+// Untouched sheet words ranked past the vocab limit are parked: hidden everywhere until the limit is raised.
+// Words you already sorted, learn or know always stay, whatever their rank.
+function isBeyondVocabLimit(w, lim) {
+  return lim > 0 && w.status === 'new' && w.source !== 'custom' && w.rank != null && w.rank > lim;
+}
+
 function activeWords() {
+  const lim = vocabLimit();
+  return words.filter(w => !w.deleted && !isBeyondVocabLimit(w, lim));
+}
+
+// Every non-deleted word, including the ones parked past the vocab limit
+function liveWords() {
   return words.filter(w => !w.deleted);
 }
 
@@ -53,7 +70,8 @@ function normalizeWord(raw) {
     storiesToLearn: cnt(raw.storiesToLearn),
     daysToLearn: cnt(raw.daysToLearn),
     reviewCount: cnt(raw.reviewCount),
-    queuedAt: status === 'dont_know' ? str(raw.queuedAt) : ''
+    queuedAt: status === 'dont_know' ? str(raw.queuedAt) : '',
+    headword: str(raw.headword)
   };
 }
 
@@ -86,7 +104,7 @@ function unpackWords(packed) {
   });
 }
 
-// Accepts every format ever written to localStorage / Gist (plain array, {words}, packed v5)
+// Accepts every format ever written to localStorage / Gist / cloud (plain array, {words}, packed v5)
 function extractWordListFromStore(parsed) {
   if (!parsed) return null;
   if (Array.isArray(parsed)) return parsed;
@@ -237,14 +255,15 @@ function loadLocal() {
       if (!cfg.kindleWebhookUrl) cfg.kindleWebhookUrl = DEFAULT_CFG.kindleWebhookUrl;
       if (!cfg.webhookPayloadMode || cfg.webhookPayloadMode === 'dataUri') cfg.webhookPayloadMode = 'both';
       if (!cfg.brevoSenderEmail) cfg.brevoSenderEmail = DEFAULT_CFG.brevoSenderEmail;
-      if (!cfg.gistId) cfg.gistId = DEFAULT_CFG.gistId;
-      if (!cfg.promptGistId) cfg.promptGistId = DEFAULT_CFG.promptGistId;
+      delete cfg.gistId;
+      delete cfg.promptGistId;
       if (!cfg.gistToken) cfg.gistToken = DEFAULT_CFG.gistToken;
       if (!cfg.customStylePrompt || cfg.customStylePrompt.trim() === LEGACY_STYLE_PROMPT) {
         cfg.customStylePrompt = DEFAULT_STYLE_PROMPT;
       }
       cfg.learningCap = Math.max(1, parseInt(cfg.learningCap, 10) || 10);
       cfg.gradReps = Math.max(1, parseInt(cfg.gradReps, 10) || 3);
+      cfg.vocabLimit = Math.max(0, parseInt(cfg.vocabLimit, 10) || 0);
       cfg.storyLengthWords = Math.min(1500, Math.max(50, parseInt(cfg.storyLengthWords, 10) || 250));
     } catch (_) {
       cfg = { ...DEFAULT_CFG };
@@ -252,6 +271,8 @@ function loadLocal() {
   } else {
     cfg = { ...DEFAULT_CFG };
   }
+
+  cfg.cloudUrl = DEFAULT_CFG.cloudUrl;
 
   // Devices that unlocked the PIN vault before pick up a new vault automatically
   vaultAutoUnlock();
@@ -292,7 +313,7 @@ function saveLocal(markCloudDirty = false) {
   safeSet(STORAGE_PROMPT_DIRTY, hasUnsyncedPrompt ? '1' : '0');
   if ((!okCfg || !okWords) && !storageWarned) {
     storageWarned = true;
-    showToast('Browser storage is full: progress is NOT saved locally. Sync to Gist or Download CSV Backup now.');
+    showToast('Browser storage is full: progress is NOT saved locally. Sync to the cloud or Download CSV Backup now.');
   } else if (okCfg && okWords) {
     storageWarned = false;
   }

@@ -1,4 +1,4 @@
-// LexiMeter: Encrypted key vault. Your Gist token, OpenAI key and Kindle webhook are stored here only in
+// LexiMeter: Encrypted key vault. Your GitHub token (cloud sync key), OpenAI key and Kindle webhook are stored here only in
 // encrypted form and unlocked with your PIN/passphrase. The PIN is never stored in this file.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 //
@@ -176,7 +176,7 @@ function applyVaultDecryption(pin, silent) {
   try { parsed = JSON.parse(plain); } catch (_) { return null; }
   if (!parsed || typeof parsed !== 'object' || (!parsed.g && !parsed.k && !parsed.w)) return null;
   const unlocked = [];
-  if (parsed.g) { cfg.gistToken = parsed.g; unlocked.push('Gist'); }
+  if (parsed.g) { cfg.gistToken = parsed.g; unlocked.push('Cloud Sync'); }
   if (parsed.k) { cfg.llmKey = parsed.k; unlocked.push('OpenAI Key'); }
   if (parsed.w) { cfg.kindleWebhookUrl = parsed.w; cfg.kindleRelayMode = cfg.kindleRelayMode || 'webhook'; unlocked.push('Webhook'); }
   safeSet(STORAGE_VAULT_SIG, ENCRYPTED_VAULT);
@@ -211,7 +211,7 @@ function updateVaultStatusSummary() {
   const el = document.getElementById('vaultKeysStatus');
   if (!el) return;
   el.textContent = [
-    'Gist: ' + (cfg.gistToken ? 'OK' : 'Missing'),
+    'Cloud: ' + (cfg.gistToken ? 'OK' : 'Missing'),
     'OpenAI: ' + (cfg.llmKey ? 'OK' : 'Missing'),
     'Webhook: ' + (cfg.kindleWebhookUrl ? 'OK' : 'Missing')
   ].join(' • ');
@@ -227,10 +227,10 @@ function updateVaultBanner() {
     const subEl = document.getElementById('pinUnlockSubtitle');
     if (changed && cfg.gistToken) {
       if (titleEl) titleEl.textContent = 'Updated Key Vault Detected';
-      if (subEl) subEl.textContent = 'Enter PIN to load new OpenAI Key / Gist / Webhook';
+      if (subEl) subEl.textContent = 'Enter PIN to load new OpenAI Key / Sync Key / Webhook';
     } else {
       if (titleEl) titleEl.textContent = 'Encrypted Key Vault Locked';
-      if (subEl) subEl.textContent = 'Enter PIN to unlock Gist, OpenAI & Webhook';
+      if (subEl) subEl.textContent = 'Enter PIN to unlock Cloud Sync, OpenAI & Webhook';
     }
   }
   updateVaultStatusSummary();
@@ -244,8 +244,8 @@ function unlockVaultWithPin(overridePin) {
   if (!unlocked) return showToast('Incorrect PIN');
   if (inp) inp.value = '';
   showToast('Unlocked ' + unlocked.join(' + ') + (unlocked.indexOf('OpenAI Key') === -1 ? ' (this vault has no OpenAI key)' : ''));
-  if (cfg.gistToken && cfg.gistId && typeof syncWithGist === 'function') {
-    Promise.resolve(syncWithGist(true)).catch(() => {});
+  if (cloudReady() && typeof syncWithCloud === 'function') {
+    Promise.resolve(syncWithCloud(true)).catch(() => {});
   }
 }
 

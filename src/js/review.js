@@ -118,6 +118,7 @@ function renderReviewCard() {
   document.getElementById('fcMeta').textContent = `Tally: ${currentReviewCard.tally || 0} • Int: ${currentReviewCard.interval || 0}d • EF ${(currentReviewCard.easeFactor || 2.5).toFixed(2)}`;
   const fcSubParts = [];
   if (currentReviewCard.rank) fcSubParts.push(`#${currentReviewCard.rank}`);
+  if (currentReviewCard.headword) fcSubParts.push(currentReviewCard.headword);
   if (currentReviewCard.pos) fcSubParts.push(currentReviewCard.pos);
   if ((currentReviewCard.lapses || 0) >= 3) fcSubParts.push(`leech (${currentReviewCard.lapses} lapses)`);
   document.getElementById('fcSubMeta').textContent = fcSubParts.join(' • ');
@@ -127,7 +128,7 @@ function renderReviewCard() {
 
   const exBox = document.getElementById('fcExample');
   if (currentReviewCard.exampleSentence) {
-    exBox.textContent = `“${currentReviewCard.exampleSentence}”`;
+    exBox.textContent = formatExamples(currentReviewCard.exampleSentence);
     exBox.classList.remove('hidden');
   } else {
     exBox.classList.add('hidden');

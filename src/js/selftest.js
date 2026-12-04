@@ -60,7 +60,7 @@ function runSelfTest() {
     return '±10% target-only length + English GR guard verified';
   });
 
-  check('3-Way Gist Conflict Merge & Tombstones', () => {
+  check('3-Way Cloud Conflict Merge & Tombstones', () => {
     const localMock = [
       normalizeWord({ id: 'a1', word: 'дом', status: 'known', reps: 4, updatedAt: '2026-11-27T10:00:00Z' }),
       normalizeWord({ id: 'a2', word: 'лес', status: 'new', reps: 0, updatedAt: '2026-11-26T08:00:00Z' })

@@ -1,4 +1,4 @@
-// LexiMeter: Setup tab: rules, AI provider, Kindle relay, Gist settings, reset.
+// LexiMeter: Setup tab: rules, AI provider, Kindle relay, cloud sync, vocab limit, reset.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
 function toggleKindleRelayFields() {
@@ -46,14 +46,14 @@ function hydrateSettingsUI() {
   document.getElementById('cfgBrevoApiKey').value = cfg.brevoApiKey || '';
   toggleKindleRelayFields();
 
-  document.getElementById('cfgGistId').value = cfg.gistId || '';
-  document.getElementById('cfgPromptGistId').value = cfg.promptGistId || '';
   document.getElementById('cfgGistToken').value = cfg.gistToken || '';
+  document.getElementById('cfgVocabLimit').value = vocabLimit() || '';
+  renderVocabLimitInfo();
   document.getElementById('editablePromptInput').value = cfg.customStylePrompt || DEFAULT_STYLE_PROMPT;
   refreshFixedPromptPreview();
   updatePromptSyncPill();
   updateLlmPill();
-  updateGistPill();
+  updateCloudPill();
 }
 
 function updateLlmPill() {
@@ -70,15 +70,15 @@ function updateLlmPill() {
   }
 }
 
-function updateGistPill() {
-  const pill = document.getElementById('gistStatusPill');
+function updateCloudPill() {
+  const pill = document.getElementById('cloudStatusPill');
   if (!pill) return;
-  if (cfg.gistId && cfg.gistToken) {
+  if (cloudReady()) {
     const dirty = hasUnsyncedCloud || hasUnsyncedPrompt;
     pill.textContent = dirty ? 'Pending Sync' : 'Synced';
     pill.className = `pill ${dirty ? 'pill-amber' : 'pill-emerald'}`;
   } else {
-    pill.textContent = 'Optional';
+    pill.textContent = 'Locked';
     pill.className = 'pill pill-zinc';
   }
 }
@@ -120,8 +120,8 @@ async function saveCoreRules() {
   saveLocal(true);
   renderAllViews();
   showToast(autoGraduated ? `Rules saved (${autoGraduated} word(s) graduated!)` : 'Rules saved');
-  if (cfg.gistId && cfg.gistToken) {
-    await syncWithGist(true, false);
+  if (cloudReady()) {
+    await syncWithCloud(true, false);
   }
 }
 
@@ -141,21 +141,46 @@ async function saveLlmSettings() {
   showToast('AI & Kindle settings saved');
 }
 
-async function saveGistSettings() {
-  const cleanedId = extractGistId(document.getElementById('cfgGistId').value);
-  const cleanedPromptId = extractGistId(document.getElementById('cfgPromptGistId').value);
-  cfg.gistId = cleanedId;
-  cfg.promptGistId = cleanedPromptId;
+async function saveCloudSettings() {
   cfg.gistToken = document.getElementById('cfgGistToken').value.trim();
-  document.getElementById('cfgGistId').value = cleanedId;
-  document.getElementById('cfgPromptGistId').value = cleanedPromptId;
   updatePromptSyncPill();
   saveLocal(false);
-  if (cfg.gistId && cfg.gistToken) {
-    await syncWithGist(false, false);
+  if (cloudReady()) {
+    await syncWithCloud(false, false);
   } else {
-    showToast('Gist credentials cleared');
+    showToast('Sync key cleared: cloud sync is off on this device');
   }
+}
+
+// ---- Vocab limit: only the top N words of the sheet are in play -----------------------------
+function renderVocabLimitInfo() {
+  const el = document.getElementById('vocabLimitInfo');
+  if (!el) return;
+  const live = liveWords();
+  const sheet = live.filter(w => w.source !== 'custom' && w.rank != null);
+  const maxRank = sheet.reduce((m, w) => Math.max(m, w.rank || 0), 0);
+  const parked = live.length - activeWords().length;
+  const lim = vocabLimit();
+  el.textContent = lim && maxRank <= lim
+    ? `All ${maxRank.toLocaleString()} sheet words are within the limit of ${lim.toLocaleString()}.`
+    : lim
+    ? `Using the top ${lim.toLocaleString()} of ${maxRank.toLocaleString()} sheet words. ${parked.toLocaleString()} untouched words past #${lim.toLocaleString()} are parked until you raise the limit.`
+    : `No limit: all ${maxRank.toLocaleString()} sheet words are in play.`;
+}
+
+async function saveVocabLimit(preset) {
+  const inp = document.getElementById('cfgVocabLimit');
+  if (preset !== undefined) inp.value = preset || '';
+  cfg.vocabLimit = Math.max(0, parseInt(inp.value, 10) || 0);
+  cfg.rulesUpdatedAt = nowIso();
+  currentSortIndex = 0;
+  isSortRevealed = false;
+  listPage = 0;
+  saveLocal(true);
+  renderAllViews();
+  renderVocabLimitInfo();
+  showToast(cfg.vocabLimit ? `Vocab limited to the top ${cfg.vocabLimit.toLocaleString()} words` : 'Vocab limit off: all words in play');
+  if (cloudReady()) await syncWithCloud(true, false);
 }
 
 function toggleResetConfirm(show) {

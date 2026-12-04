@@ -1,4 +1,4 @@
-// LexiMeter: Conflict-safe per-word merge used by Gist sync and CSV backup restore.
+// LexiMeter: Conflict-safe per-word merge used by cloud sync and CSV backup restore.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
 function isDemoDataset(list) {
@@ -31,6 +31,7 @@ function mergeSingleWord(localW, remoteW) {
     pos: primary.pos || secondary.pos,
     notes: primary.notes || secondary.notes,
     exampleSentence: primary.exampleSentence || secondary.exampleSentence,
+    headword: primary.headword || secondary.headword,
     rank: primary.rank != null ? primary.rank : secondary.rank,
     tally: Math.max(primary.tally || 0, secondary.tally || 0),
     priorityCount: Math.max(primary.priorityCount || 0, secondary.priorityCount || 0),

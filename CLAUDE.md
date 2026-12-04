@@ -5,3 +5,5 @@
 - Run `npm test` before pushing.
 - API keys live only in `ENCRYPTED_VAULT` in `src/js/vault.js` (XOR-hex, unlocked by the owner's PIN once per device; devices that unlocked before auto-unlock new vaults). The site must work out of the box after a push: no export step. Never write the PIN or plaintext keys into the repo. To change a key, re-encrypt the JSON `{"g": gist_token, "k": openai_key, "w": webhook_url}` with the PIN and replace the `ENCRYPTED_VAULT` string, then build.
 - Never remove or replace the owner's keys/vault without being asked.
+- Cloud sync is Supabase (project "RusReader", ref `hwttvokywncjuohcwrcb`), not GitHub Gists. The vault's `g` GitHub token is the sync key: the `leximeter-sync` edge function verifies it with GitHub. Function source: `supabase/functions/leximeter-sync/`. Schema: `supabase/migrations/`.
+- The vocab sheet is `data/russian_10000.csv`. To ship a changed sheet, bump `BUNDLED_VOCAB_VERSION` in `src/js/state.js`. The next device to sync then replaces everyone's word list with it.

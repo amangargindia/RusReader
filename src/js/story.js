@@ -345,7 +345,7 @@ function renderSimpleMarkdown(md) {
 function renderOffListChips(offListArr) {
   const wrap = document.getElementById('offListWrap');
   const box = document.getElementById('offListChips');
-  const existing = new Set(activeWords().map(w => w.word.toLowerCase()));
+  const existing = new Set(liveWords().map(w => w.word.toLowerCase()));
   const candidates = (Array.isArray(offListArr) ? offListArr : [])
     .filter(w => w && !existing.has(w.toLowerCase()));
 
@@ -364,7 +364,7 @@ function renderOffListChips(offListArr) {
 function quickAddOffList(btn) {
   const wordVal = String(btn.dataset.word || '').trim();
   if (!wordVal) return;
-  const exists = activeWords().find(w => w.word.toLowerCase() === wordVal.toLowerCase());
+  const exists = liveWords().find(w => w.word.toLowerCase() === wordVal.toLowerCase());
   if (exists) return showToast(`"${wordVal}" already exists`);
   words.push(normalizeWord({
     id: genWordId(),

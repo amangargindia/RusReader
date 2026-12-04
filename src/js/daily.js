@@ -52,7 +52,7 @@ async function saveDailySettings() {
   saveLocal(true);
   renderDailyStatus();
   showToast(cfg.dailyEnabled ? `Daily delivery set for ${cfg.dailyTime}` : 'Daily delivery switched off');
-  if (cfg.gistId && cfg.gistToken) await syncWithGist(true, false);
+  if (cloudReady()) await syncWithCloud(true, false);
   checkDailyDelivery();
 }
 
@@ -64,23 +64,23 @@ async function waitForSyncIdle(maxMs = 90000) {
 }
 
 async function syncForDaily() {
-  if (!(cfg.gistId && cfg.gistToken)) return true;
+  if (!(cloudReady())) return true;
   await waitForSyncIdle();
-  return await syncWithGist(true, false);
+  return await syncWithCloud(true, false);
 }
 
 async function runDailyDelivery(opts = {}) {
   if (dailyRunning || isGenerating) return { ok: false, busy: true, message: 'Busy: a story is already being generated' };
   dailyRunning = true;
   const today = todayStr();
-  const hasGist = !!(cfg.gistId && cfg.gistToken);
+  const hasGist = cloudReady();
   const prevDate = cfg.dailyLastDate;
   let claimed = false;
   const log = m => { if (opts.headless) console.log('[daily]', m); };
   try {
-    if (opts.headless && !hasGist) throw new Error('Headless run needs the Gist ID and GitHub token');
-    log('Syncing with Gist...');
-    if (hasGist && !(await syncForDaily())) throw new Error('Could not sync with Gist (needed to prevent double delivery)');
+    if (opts.headless && !hasGist) throw new Error('Headless run needs the GitHub token (sync key): set VAULT_PIN or GIST_TOKEN');
+    log('Syncing with the cloud...');
+    if (hasGist && !(await syncForDaily())) throw new Error('Could not sync with the cloud (needed to prevent double delivery)');
     log(`Words loaded: ${activeWords().length}`);
     if (opts.headless && !cfg.dailyEnabled && !opts.force) {
       return { ok: true, skipped: true, message: 'Daily delivery is switched off in the app' };
@@ -108,8 +108,8 @@ async function runDailyDelivery(opts = {}) {
     cfg.dailyLastResult = `${today} ${stamp}: sent "${res.title}"${opts.headless ? ' (GitHub cron)' : ''}`;
     cfg.dailyUpdatedAt = nowIso();
     saveLocal(true);
-    log('Pushing tallies to Gist...');
-    if (hasGist && !(await syncForDaily())) throw new Error('Story sent, but the final Gist sync failed (stats are saved on this device)');
+    log('Pushing tallies to the cloud...');
+    if (hasGist && !(await syncForDaily())) throw new Error('Story sent, but the final cloud sync failed (stats are saved on this device)');
     showToast('Daily story delivered to Kindle');
     return { ok: true, message: cfg.dailyLastResult };
   } catch (err) {
@@ -159,7 +159,6 @@ function buildDailyWorkflowYml() {
     "import { chromium } from 'playwright';",
     'const env = process.env;',
     'const overrides = {};',
-    'if (env.GIST_ID) overrides.gistId = env.GIST_ID;',
     'if (env.VAULT_PIN) overrides.__vaultPin = env.VAULT_PIN;',
     'if (env.GIST_TOKEN) overrides.gistToken = env.GIST_TOKEN;',
     'if (env.OPENAI_API_KEY) overrides.llmKey = env.OPENAI_API_KEY;',
@@ -185,7 +184,7 @@ function buildDailyWorkflowYml() {
     '# 1. Save this file in your RusReader repo as  .github/workflows/daily_kindle.yml',
     '# 2. REQUIRED repo secrets (Settings > Secrets and variables > Actions > New repository secret):',
     '#    EITHER  VAULT_PIN  (your vault PIN: unlocks the encrypted keys built into the site)',
-    '#    OR      GIST_TOKEN, OPENAI_API_KEY, KINDLE_WEBHOOK_URL   (these override the vault)',
+    '#    OR      GIST_TOKEN (GitHub token = cloud sync key), OPENAI_API_KEY, KINDLE_WEBHOOK_URL   (these override the vault)',
     '# 3. Actions tab > "LexiMeter Daily Kindle Story" > Run workflow, to test it once.',
     '# It skips automatically if a story was already delivered today from any device.',
     'name: LexiMeter Daily Kindle Story',
@@ -221,11 +220,10 @@ function buildDailyWorkflowYml() {
     "          cat > run_daily.mjs <<'EOF'",
     ...script.map(l => '          ' + l),
     '          EOF',
-    '      - name: Generate story, email Kindle, sync Gist',
+    '      - name: Generate story, email Kindle, sync cloud',
     '        env:',
     `          APP_URL: '${APP_URL}'`,
     `          APP_TZ: '${tz}'`,
-    `          GIST_ID: '${cfg.gistId || ''}'`,
     '          VAULT_PIN: ${{ secrets.VAULT_PIN }}',
     '          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}',
     '          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}',

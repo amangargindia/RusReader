@@ -14,12 +14,17 @@ const LENGTH_TOLERANCE_MIN = 0.9;
 const LENGTH_AIM_LOW = 1.12;
 const LENGTH_AIM_HIGH = 1.28;
 const APP_URL = 'https://amangargindia.github.io/RusReader/';
-const GIST_DATA_FILE = 'leximeter_data_v5.json';          // packed v5 word database
-const GIST_LEGACY_DATA_FILE = 'leximeter_data.json';      // written by older app versions (read + merged only)
+// Supabase edge function that stores the synced data (see supabase/functions/leximeter-sync)
+const CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/leximeter-sync';
+// The vocab sheet shipped with the site. The first device that syncs builds the word list from it (replacing
+// the old list) and pushes it; every other device adopts that list. Bump the version to roll out a new sheet.
+const BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
+const BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
 
-// Every column stored per word (Gist DB, localStorage & CSV backup). Order = compact pack order.
+// Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 const WORD_FIELDS = [
   'id', 'word', 'meaning', 'pos', 'rank', 'status', 'source', 'notes', 'exampleSentence',
+  'headword',   // dictionary form as written in the vocab sheet, e.g. "слышать/у- (+a)" for the word "слышать"
   'tally', 'reps', 'lapses', 'easeFactor', 'interval', 'nextReview', 'lastSeen', 'lastReviewed',
   'createdAt', 'graduatedAt', 'updatedAt', 'deleted',
   'priorityCount', 'lastPriorityAt', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits',
@@ -31,7 +36,7 @@ const WORD_DEFAULTS = {
   tally: 0, reps: 0, lapses: 0, easeFactor: 2.5, interval: 0, nextReview: '', lastSeen: '', lastReviewed: '',
   graduatedAt: '', deleted: false,
   priorityCount: 0, lastPriorityAt: '', storyUses: 0, storyHits: 0, learnStoryUses: 0, learnHits: 0,
-  lastStoryAt: '', learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0, queuedAt: ''
+  lastStoryAt: '', learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0, queuedAt: '', headword: ''
 };
 
 // Word statuses. dont_know = "Do Not Know" queue: waits (oldest first) for a free Learning slot.
@@ -71,9 +76,11 @@ const DEFAULT_CFG = {
   webhookSecret: '',
   brevoSenderEmail: 'pluralaman@gmail.com',
   brevoApiKey: '',
-  gistId: 'affbc06f55b8894e113b809bb2e41e5d',
-  promptGistId: '4ae4602f9f9232ee303e02e4f5c7d1fc',
-  gistToken: '',         // entered in Setup → saved only in this browser
+  cloudUrl: CLOUD_SYNC_URL,
+  gistToken: '',         // GitHub token from the key vault: the cloud sync key (checked by the edge function)
+  vocabLimit: 1000,      // only the top N words of the vocab sheet are in play (0 = all); raise it as you progress
+  vocabVersion: '',      // changes when a device replaces the whole word list; other devices then adopt it
+  bundledVocab: '',      // BUNDLED_VOCAB_VERSION once the shipped sheet has been applied (here or in the cloud)
   customStylePrompt: DEFAULT_STYLE_PROMPT,
   promptUpdatedAt: '',
   promptNewCount: 5,
@@ -164,5 +171,6 @@ let listSearchTimer = null;
 let dailyRunning = false;
 
 let dailyRetryAfter = 0;
-let remoteLegacyData = null;
+let cloudDataStamp = '';     // updatedAt of the cloud data doc as last read (compare-and-set base)
+let cloudPromptStamp = '';
 let pendingManualPlan = null;   // built with "Build Prompt Only", not yet committed

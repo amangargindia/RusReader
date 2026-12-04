@@ -135,6 +135,11 @@ function toggleSecretVis(inputId, btn) {
   }
 }
 
+// Vocab-sheet examples are "Russian|English" pairs separated by "; ": show them as "Russian — English"
+function formatExamples(s) {
+  return String(s || '').replace(/\s*\|\s*/g, ' — ');
+}
+
 function extractGistId(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';

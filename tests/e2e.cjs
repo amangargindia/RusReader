@@ -1,11 +1,25 @@
-// End-to-end test with a synthetic 10,000-word CSV. OpenAI, GitHub Gist and the Kindle webhook are mocked:
+// End-to-end test with a synthetic 10,000-word CSV. OpenAI, the Supabase sync function and the Kindle webhook are mocked:
 // nothing leaves the machine. Usage: node tests/e2e.cjs [path/to/page.html]
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'leximeter-e2e-'));
-const APP = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'index.html'));
+// Served from a mocked http origin so the page can fetch the bundled vocab sheet (data/russian_10000.csv)
+const ROOT = path.join(__dirname, '..');
+const PAGE_FILE = path.resolve(process.argv[2] || path.join(ROOT, 'index.html'));
+const ORIGIN = 'http://leximeter.test/';
+const APP = ORIGIN + 'index.html';
+function serveLocal(route) {
+  const url = route.request().url();
+  if (!url.startsWith(ORIGIN)) return false;
+  const rel = decodeURIComponent(new URL(url).pathname.slice(1));
+  const file = rel === 'index.html' ? PAGE_FILE : path.join(ROOT, rel);
+  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { route.fulfill({ status: 404, body: '' }); return true; }
+  const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.csv') ? 'text/csv; charset=utf-8' : 'application/octet-stream';
+  route.fulfill({ status: 200, contentType: type, body: fs.readFileSync(file) });
+  return true;
+}
 
 // ---- synthetic 10,000-word CSV, with a banner row, quoted commas, Google-Sheets style name
 const cyr = 'абвгдежзиклмнопрстуфхцчшщэюя';
@@ -30,9 +44,28 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   const browser = await require('./launch.cjs')();
   const ctx = await browser.newContext({ acceptDownloads: true });
   // Keys are never in the source: inject dummy ones (all endpoints below are mocked)
-  const TEST_KEYS = { llmKey: 'sk-test', gistToken: 'test-token', kindleWebhookUrl: 'https://cloud.activepieces.com/api/v1/webhooks/test' };
+  const TEST_KEYS = { llmKey: 'sk-test', gistToken: 'test-token-0123456789abcdef', kindleWebhookUrl: 'https://cloud.activepieces.com/api/v1/webhooks/test', vocabLimit: 0 };
   await ctx.addInitScript(k => { window.__LEXI_OVERRIDES = k; }, TEST_KEYS);
-  const gist = { data: null, prompt: null, files: {} };
+  // In-memory stand-in for the leximeter-sync edge function: GET ?doc=, POST {doc, content, baseUpdatedAt} (compare-and-set)
+  const cloud = { docs: {}, writes: 0, beforeWrite: null };
+  let stampN = 0;
+  const cloudHandler = (req, readOnly) => {
+    if (req.headers()['x-lexi-token'] !== TEST_KEYS.gistToken) return { status: 401, body: { error: 'bad token' } };
+    if (req.method() === 'GET') {
+      const d = cloud.docs[new URL(req.url()).searchParams.get('doc')];
+      return { status: 200, body: { content: d ? d.content : null, updatedAt: d ? d.updatedAt : null } };
+    }
+    if (readOnly) return { status: 200, body: {} };
+    const b = JSON.parse(req.postData());
+    if (cloud.beforeWrite) { const f = cloud.beforeWrite; cloud.beforeWrite = null; f(); }
+    const cur = cloud.docs[b.doc];
+    if ((cur ? cur.updatedAt : null) !== (b.baseUpdatedAt || null)) return { status: 409, body: { conflict: true } };
+    const updatedAt = `2026-01-01T00:00:${String(++stampN).padStart(2, '0')}.000001+00:00`;
+    cloud.docs[b.doc] = { content: b.content, updatedAt };
+    cloud.writes++;
+    return { status: 200, body: { updatedAt } };
+  };
+  const cloudData = () => cloud.docs.data && cloud.docs.data.content;
   const webhookCalls = [];
   const llmPrompts = [];
   const external = new Set();
@@ -41,21 +74,11 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
     const req = route.request();
     const url = req.url();
     if (url.startsWith('file:') || url.startsWith('data:') || url.startsWith('blob:')) return route.continue();
+    if (serveLocal(route)) return;
     external.add(new URL(url).host);
-    if (url.includes('api.github.com/gists/')) {
-      const isPrompt = url.includes('4ae4602f');
-      if (req.method() === 'PATCH') {
-        const body = JSON.parse(req.postData());
-        for (const [name, f] of Object.entries(body.files)) {
-          if (isPrompt) gist.prompt = { name, content: f.content };
-          else { gist.files[name] = f.content; if (name === 'leximeter_data_v5.json') gist.data = f.content; }
-        }
-        return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
-      }
-      const files = {};
-      if (isPrompt && gist.prompt) files[gist.prompt.name] = { content: gist.prompt.content };
-      if (!isPrompt) Object.keys(gist.files).forEach(n => { files[n] = { content: gist.files[n] }; });
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files }) });
+    if (url.includes('leximeter-sync')) {
+      const r = cloudHandler(req, false);
+      return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) });
     }
     if (url.includes('openai.com')) {
       const body = JSON.parse(req.postData());
@@ -86,12 +109,25 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(APP);
   await page.waitForTimeout(800);
+  await page.waitForFunction(() => !isSyncing, null, { timeout: 30000 });
+
+  // ---- 0. First sync against an empty cloud: the bundled vocab sheet replaces the demo list and is pushed
+  const boot = await page.evaluate(() => {
+    const w = liveWords().find(x => x.word === 'слышать');
+    return { n: liveWords().length, active: activeWords().length, limit: vocabLimit(), version: cfg.vocabVersion,
+      sample: w && [w.rank, w.word, w.headword, w.meaning, w.exampleSentence].join(' | ') };
+  });
+  console.log('BUNDLED VOCAB', JSON.stringify(boot), 'cloud bundledVocab', cloudData() && cloudData().bundledVocab, 'rows', cloudData() && cloudData().packed.rows.length);
+  if (boot.n < 9000 || !cloudData() || cloudData().bundledVocab !== boot.version || !/слышать\/у-/.test(boot.sample || '')) {
+    console.log('FAIL bundled vocab bootstrap'); process.exitCode = 1;
+  }
 
   // ---- 1. CSV import (10k, banner row, quoted commas)
   await page.evaluate(() => switchTab('setup'));
   let t0 = Date.now();
   await page.setInputFiles('#csvFileInput', csvPath);
   await page.waitForFunction(() => !document.getElementById('csvMapperBox').classList.contains('hidden'));
+  await page.selectOption('#csvImportMode', 'replace');
   const mapper = await page.evaluate(() => ({
     summary: document.getElementById('csvRowSummary').textContent,
     header: document.getElementById('chkCsvHeader').checked,
@@ -107,21 +143,43 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   const afterImport = await page.evaluate(() => ({
     n: activeWords().length,
     sample: activeWords().find(w => w.rank === 2),
-    lsWordsChars: localStorage.getItem('leximeter_words_v5').length,
-    gistChars: 0
+    lsWordsChars: localStorage.getItem('leximeter_words_v5').length
   }));
   console.log('AFTER IMPORT', afterImport.n, 'localStorage chars', afterImport.lsWordsChars, JSON.stringify(afterImport.sample));
   await page.waitForTimeout(500);
-  console.log('GIST data chars', gist.data && gist.data.length, 'parsed words', gist.data && JSON.parse(gist.data).packed.rows.length, 'files', Object.keys(gist.files).join(','));
+  console.log('CLOUD words', cloudData() && cloudData().packed.rows.length, 'vocabVersion', cloudData() && cloudData().vocabVersion);
+  if (!cloudData() || cloudData().packed.rows.length !== 10000 || !cloudData().vocabVersion) { console.log('FAIL cloud push after replace import'); process.exitCode = 1; }
 
-  // ---- An old app version (still cached on another device) writes the legacy file: its newer edit must merge in
-  const legacyWord = await page.evaluate(() => { const w = activeWords().find(x => x.rank === 7); return { ...w }; });
-  gist.files['leximeter_data.json'] = JSON.stringify({ schema: 4, updatedAt: new Date().toISOString(),
-    words: [{ ...legacyWord, status: 'dont_know', queuedAt: new Date().toISOString(), meaning: 'edited on old device', updatedAt: new Date(Date.now() + 5000).toISOString() }] });
-  await page.evaluate(() => syncWithGist(true));
-  const legacyRes = await page.evaluate(() => { const w = activeWords().find(x => x.rank === 7); return { meaning: w.meaning, status: w.status, n: activeWords().length }; });
-  console.log('LEGACY MERGE', JSON.stringify(legacyRes), 'v5 file updated:', JSON.parse(gist.files['leximeter_data_v5.json']).packed.rows.length);
-  if (legacyRes.meaning !== 'edited on old device' || legacyRes.n !== 10000) { console.log('FAIL legacy merge'); process.exitCode = 1; }
+  // ---- Another device saves between our read and our write: the 409 must trigger re-read + merge, losing nothing
+  const conflict = await page.evaluate(async () => {
+    const w = activeWords().find(x => x.rank === 5); w.meaning = 'local edit'; touchWord(w); saveLocal(true); return w.id;
+  });
+  cloud.beforeWrite = () => {
+    const c = JSON.parse(JSON.stringify(cloudData()));
+    const k = c.packed.k, iWord = k.indexOf('rank'), iMeaning = k.indexOf('meaning'), iUpd = k.indexOf('updatedAt');
+    const row = c.packed.rows.find(r => r[iWord] === 7);
+    row[iMeaning] = 'edited on other device'; row[iUpd] = new Date(Date.now() + 5000).toISOString();
+    cloud.docs.data = { content: c, updatedAt: 'other-device-stamp' };
+  };
+  const conflictOk = await page.evaluate(() => syncWithCloud(true));
+  const conflictRes = await page.evaluate(() => ({ r5: activeWords().find(x => x.rank === 5).meaning, r7: activeWords().find(x => x.rank === 7).meaning, n: activeWords().length }));
+  const cloudRows = cloudData().packed;
+  const cloudR5 = cloudRows.rows.find(r => r[cloudRows.k.indexOf('rank')] === 5)[cloudRows.k.indexOf('meaning')];
+  console.log('CONFLICT MERGE', conflictOk, JSON.stringify(conflictRes), 'cloud #5:', cloudR5);
+  if (!conflictOk || conflictRes.r5 !== 'local edit' || conflictRes.r7 !== 'edited on other device' || cloudR5 !== 'local edit' || conflictRes.n !== 10000) {
+    console.log('FAIL conflict merge'); process.exitCode = 1;
+  }
+
+  // ---- Vocab limit: only the top N untouched words are in play; raising it brings the rest back
+  const lim = await page.evaluate(async () => {
+    const w = activeWords().find(x => x.rank === 3000); w.status = 'known'; touchWord(w);
+    await saveVocabLimit(1000);
+    const at1000 = { n: activeWords().length, keptKnown: !!activeWords().find(x => x.rank === 3000), sortLeft: document.getElementById('sortRemaining').textContent };
+    await saveVocabLimit(0);
+    return { at1000, all: activeWords().length, info: document.getElementById('vocabLimitInfo').textContent };
+  });
+  console.log('VOCAB LIMIT', JSON.stringify(lim), 'cloud rules.vocabLimit', cloudData().rules.vocabLimit);
+  if (!lim.at1000 || lim.at1000.n !== 1001 || !lim.at1000.keptKnown || lim.all !== 10000) { console.log('FAIL vocab limit'); process.exitCode = 1; }
 
   // ---- UTF-16 tab file
   await page.setInputFiles('#csvFileInput', utf16Path);
@@ -209,7 +267,7 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
     const r2 = await runDailyDelivery({});
     return { status: document.getElementById('dailyStatusText').textContent, lastDate: cfg.dailyLastDate, second: r2 };
   });
-  console.log('DAILY', JSON.stringify(daily), 'new webhook calls:', webhookCalls.length - before, 'gist daily:', JSON.stringify(JSON.parse(gist.data).daily));
+  console.log('DAILY', JSON.stringify(daily), 'new webhook calls:', webhookCalls.length - before, 'cloud daily:', JSON.stringify(cloudData().daily));
 
   // ---- headless runner in a fresh browser context (like GitHub Actions) — must skip, already sent today
   const ctx2 = await browser.newContext();
@@ -218,10 +276,10 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   await ctx2.route('**/*', async route => {
     const url = route.request().url();
     if (url.startsWith('file:')) return route.continue();
-    if (url.includes('api.github.com/gists/') && route.request().method() === 'GET') {
-      const isPrompt = url.includes('4ae4602f');
-      const files = {}; if (!isPrompt) Object.keys(gist.files).forEach(n => { files[n] = { content: gist.files[n] }; });
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files }) });
+    if (serveLocal(route)) return;
+    if (url.includes('leximeter-sync')) {
+      const r = cloudHandler(route.request(), true);
+      return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) });
     }
     return route.fulfill({ status: 200, body: '{}' });
   });
@@ -230,6 +288,31 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   await p2.goto(APP);
   const headless = await p2.evaluate(() => runDailyDelivery({ headless: true }));
   console.log('HEADLESS', JSON.stringify(headless), 'words', await p2.evaluate(() => activeWords().length));
+
+  // ---- A device that still has an old word list adopts a list another device replaced (no old words merged back)
+  const ctx3 = await browser.newContext();
+  await ctx3.route('**/*', async route => {
+    const url = route.request().url();
+    if (url.startsWith('file:')) return route.continue();
+    if (serveLocal(route)) return;
+    if (url.includes('leximeter-sync')) {
+      const r = cloudHandler(route.request(), true);
+      return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) });
+    }
+    return route.fulfill({ status: 404, body: '' });
+  });
+  await ctx3.addInitScript(o => { window.__LEXI_OVERRIDES = o; }, TEST_KEYS);
+  const p3 = await ctx3.newPage();
+  await p3.goto(APP);
+  const adopt = await p3.evaluate(async () => {
+    await waitForSyncIdle();
+    words = normalizeWordList([{ word: 'староеслово', meaning: 'old list word', status: 'known', updatedAt: new Date(Date.now() + 9e6).toISOString() }]);
+    cfg.vocabVersion = '';
+    const ok = await syncWithCloud(true);
+    return { ok, n: liveWords().length, old: !!liveWords().find(w => w.word === 'староеслово'), version: cfg.vocabVersion };
+  });
+  console.log('ADOPT replaced list', JSON.stringify(adopt));
+  if (adopt.old || adopt.n !== 10000 || adopt.version !== cloudData().vocabVersion) { console.log('FAIL adopt replaced list'); process.exitCode = 1; }
 
   // ---- 4. export full CSV & re-import restores stats
   const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => exportCsvBackup())]);

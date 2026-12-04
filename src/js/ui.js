@@ -76,10 +76,10 @@ function updateHeaderAndStats() {
   const label = document.getElementById('connectionLabel');
   const isDemo = isDemoDataset(live);
 
-  if (cfg.gistId && cfg.gistToken) {
+  if (cloudReady()) {
     label.textContent = isDemo
-      ? `Gist Ready • Demo (${live.length} words) — Upload CSV in Setup`
-      : `Gist Merge • ${coreWords.length} core, ${live.length - coreWords.length} custom`;
+      ? `Cloud Ready • Demo (${live.length} words) — Upload CSV in Setup`
+      : `Cloud Sync • ${coreWords.length} core, ${live.length - coreWords.length} custom`;
     syncBtn.classList.remove('hidden');
     pullBtn.classList.remove('hidden');
     if (floatBtn) floatBtn.classList.remove('hidden');
@@ -100,7 +100,7 @@ function updateHeaderAndStats() {
   }
 
   updatePromptBadges();
-  updateGistPill();
+  updateCloudPill();
 }
 
 function updatePromptBadges() {

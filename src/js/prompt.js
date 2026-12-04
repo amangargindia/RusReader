@@ -43,17 +43,17 @@ function syncQuickKindlePrefs() {
 
 function updatePromptSyncPill() {
   const pill = document.getElementById('promptSyncPill');
-  const hint = document.getElementById('promptGistHint');
-  if (hint) hint.textContent = cfg.promptGistId ? `Gist: ${cfg.promptGistId}` : 'No Prompt Gist set';
+  const hint = document.getElementById('promptCloudHint');
+  if (hint) hint.textContent = cloudReady() ? 'Stored in Supabase' : 'Cloud locked (enter PIN)';
   if (!pill) return;
-  if (!cfg.promptGistId || !cfg.gistToken) {
+  if (!cloudReady()) {
     pill.textContent = 'Local Only';
     pill.className = 'pill pill-zinc';
   } else if (hasUnsyncedPrompt) {
     pill.textContent = 'Unsaved Edit';
     pill.className = 'pill pill-amber';
   } else {
-    pill.textContent = 'Gist Synced';
+    pill.textContent = 'Cloud Synced';
     pill.className = 'pill pill-emerald';
   }
 }
@@ -76,23 +76,23 @@ function resetEditablePrompt() {
   showToast('Restored default style prompt');
 }
 
-async function saveAndSyncPromptGist() {
+async function saveAndSyncPrompt() {
   cfg.customStylePrompt = document.getElementById('editablePromptInput').value.trim() || DEFAULT_STYLE_PROMPT;
   cfg.promptUpdatedAt = nowIso();
   document.getElementById('editablePromptInput').value = cfg.customStylePrompt;
   hasUnsyncedPrompt = true;
   saveLocal(false);
-  if (!cfg.promptGistId || !cfg.gistToken) {
+  if (!cloudReady()) {
     hasUnsyncedPrompt = false;
     saveLocal(false);
     updatePromptSyncPill();
     return showToast('Prompt saved locally');
   }
   try {
-    await pushPromptToGist(false);
+    await pushPromptToCloud(false);
     updateHeaderAndStats();
   } catch (err) {
-    showToast(err.message || 'Could not sync prompt to Gist');
+    showToast(err.message || 'Could not sync prompt to the cloud');
   }
 }
 

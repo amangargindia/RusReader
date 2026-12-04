@@ -34,7 +34,7 @@
           <button id="syncBtn" type="button" onclick="manualCloudSync()" class="hidden btn-pill btn-dark">
             <span id="syncBtnText">Sync</span>
           </button>
-          <button id="pullBtn" type="button" onclick="requestPullFromGist()" title="Force reload from GitHub Gist" class="hidden btn-pill btn-outline" style="padding: 6px 9px;">
+          <button id="pullBtn" type="button" onclick="requestPullFromCloud()" title="Pull &amp; merge from the cloud" class="hidden btn-pill btn-outline" style="padding: 6px 9px;">
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
           </button>
         </div>
@@ -45,7 +45,7 @@
         <span id="pullConfirmText">You have unsynced local changes.</span>
         <div class="flex items-center gap-15">
           <button type="button" onclick="syncThenPull()" class="btn btn-xs btn-dark">Smart Merge</button>
-          <button type="button" onclick="pullFromGist(true, false, false, true)" class="btn btn-xs btn-rose-soft">Overwrite Local</button>
+          <button type="button" onclick="pullFromCloud(true, false, false, true)" class="btn btn-xs btn-rose-soft">Overwrite Local</button>
           <button type="button" onclick="closePullConfirm()" class="btn btn-xs btn-outline">Cancel</button>
         </div>
       </div>
@@ -54,7 +54,7 @@
       <div id="pinUnlockCard" class="hidden alert-amber stack-2" style="padding: 10px 12px; border-radius: 10px;">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <span id="pinUnlockTitle" class="font-semibold">Encrypted Key Vault Locked</span>
-          <span id="pinUnlockSubtitle" class="text-11">Enter PIN once on this device to unlock Gist, OpenAI &amp; Webhook</span>
+          <span id="pinUnlockSubtitle" class="text-11">Enter PIN once on this device to unlock Cloud Sync, OpenAI &amp; Webhook</span>
         </div>
         <div class="flex gap-2">
           <input id="pinUnlockInput" type="password" autocomplete="off" placeholder="PIN" class="input flex-1" style="background:#fff;" onkeydown="if(event.key==='Enter'||event.keyCode===13) unlockVaultWithPin()" />
@@ -370,7 +370,7 @@
             <button id="deleteWordAskBtn" type="button" onclick="toggleDeleteWordConfirm(true)" class="btn btn-rose-soft">Delete</button>
           </div>
           <div id="deleteWordConfirmBar" class="hidden alert alert-rose flex items-center justify-between gap-2">
-            <span>Delete this word from list &amp; Gist?</span>
+            <span>Delete this word from list &amp; cloud?</span>
             <div class="flex gap-15">
               <button type="button" onclick="confirmDeleteWord()" class="btn btn-xs btn-rose">Yes, Delete</button>
               <button type="button" onclick="toggleDeleteWordConfirm(false)" class="btn btn-xs btn-outline">Cancel</button>
@@ -514,6 +514,10 @@
               <span class="field-label">Notes column</span>
               <select id="csvColNotes" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
             </label>
+            <label>
+              <span class="field-label">Examples column</span>
+              <select id="csvColExample" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
+            </label>
           </div>
 
           <div class="grid grid-cols-1 sm-grid-cols-2 gap-2 items-center">
@@ -542,13 +546,13 @@
         </div>
       </div>
 
-      <!-- 2. Language & Adaptive SRS Rules (Synced in Gist DB) -->
+      <!-- 2. Language & Adaptive SRS Rules (synced to the cloud) -->
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="h2">2. Language &amp; Adaptive SRS Rules</h2>
-          <span class="pill pill-emerald">Synced in Gist DB</span>
+          <span class="pill pill-emerald">Synced to Cloud</span>
         </div>
-        <p class="text-11 c-500" style="margin: 0;">Uses adaptive SM-2 ease factors (penalizing leeches automatically) and syncs rules via <code>leximeter_data.json</code>.</p>
+        <p class="text-11 c-500" style="margin: 0;">Uses adaptive SM-2 ease factors (penalizing leeches automatically). Rules sync to every device through Supabase.</p>
         <div class="grid grid-cols-3 gap-25">
           <label>
             <span class="field-label">Language</span>
@@ -575,6 +579,24 @@
             <span class="field-label">Days to Known</span>
             <input id="cfgGradReps" type="number" min="1" max="10" value="3" class="input" />
           </label>
+        </div>
+        <div class="subcard stack-2">
+          <label>
+            <span class="field-label">Vocab Limit: use only the top N words of the sheet (empty = all)</span>
+            <div class="flex gap-15">
+              <input id="cfgVocabLimit" type="number" min="0" step="100" placeholder="All" class="input flex-1" />
+              <button type="button" onclick="saveVocabLimit()" class="btn btn-sm btn-dark shrink-0">Apply</button>
+            </div>
+          </label>
+          <div class="flex gap-15 flex-wrap">
+            <button type="button" onclick="saveVocabLimit(500)" class="btn btn-xs btn-outline">500</button>
+            <button type="button" onclick="saveVocabLimit(1000)" class="btn btn-xs btn-outline">1,000</button>
+            <button type="button" onclick="saveVocabLimit(2000)" class="btn btn-xs btn-outline">2,000</button>
+            <button type="button" onclick="saveVocabLimit(3000)" class="btn btn-xs btn-outline">3,000</button>
+            <button type="button" onclick="saveVocabLimit(5000)" class="btn btn-xs btn-outline">5,000</button>
+            <button type="button" onclick="saveVocabLimit(0)" class="btn btn-xs btn-outline">All</button>
+          </div>
+          <div id="vocabLimitInfo" class="text-11 c-500"></div>
         </div>
         <div class="flex gap-2">
           <button type="button" onclick="saveCoreRules()" class="btn flex-1 btn-dark">
@@ -704,7 +726,7 @@
           <h2 class="h2">Daily Auto-Delivery to Kindle</h2>
           <span id="dailyStatusPill" class="pill pill-zinc">Off</span>
         </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Every day at your chosen time, LexiMeter builds a new story with the Prompt tab settings (new words, known words, rotation, topic), emails the EPUB to your Kindle and syncs all tallies to the Gist. Only one delivery per day across all your devices.</p>
+        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Every day at your chosen time, LexiMeter builds a new story with the Prompt tab settings (new words, known words, rotation, topic), emails the EPUB to your Kindle and syncs all tallies to the cloud. Only one delivery per day across all your devices.</p>
         <label class="chk-label">
           <input id="cfgDailyEnabled" type="checkbox" />
           <span>Send me a new story every day</span>
@@ -728,40 +750,30 @@
         <p class="text-11 c-400 leading-relaxed" style="margin: 0;">The app can only send while it is open in a browser. For delivery while your phone and Kindle are off, put the downloaded <code>daily_kindle.yml</code> into <code>.github/workflows/</code> of your RusReader repo. It opens <a href="https://amangargindia.github.io/RusReader/" class="underline">the live app</a> in a headless browser on GitHub at your time and runs exactly this delivery.</p>
       </div>
 
-      <!-- 4. Cloud Sync via GitHub Gists (Conflict-Safe 3-Way Merge) -->
+      <!-- 4. Cloud Sync via Supabase (Conflict-Safe Merge) -->
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">4. Cloud Sync via GitHub Gists</h2>
-          <span id="gistStatusPill" class="pill pill-zinc">Ready</span>
+          <h2 class="h2">4. Cloud Sync (Supabase)</h2>
+          <span id="cloudStatusPill" class="pill pill-zinc">Ready</span>
         </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Conflict-safe word-level timestamp merge across Phone &amp; Kindle (minified JSON). Never silently overwrites another device's reviews.</p>
-
-        <label>
-          <span class="field-label">Vocabulary Sheet Gist URL or ID</span>
-          <input id="cfgGistId" type="text" value="affbc06f55b8894e113b809bb2e41e5d" class="input" />
-        </label>
-
-        <label>
-          <span class="field-label">Prompt Storage Gist URL or ID</span>
-          <input id="cfgPromptGistId" type="text" value="4ae4602f9f9232ee303e02e4f5c7d1fc" class="input" />
-        </label>
+        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Words, SRS progress, rules, prompt and daily-delivery state are stored in Supabase and merged word by word across Phone &amp; Kindle. Two devices saving at once is detected and merged; nothing is silently overwritten.</p>
 
         <div>
-          <span class="field-label">GitHub Token</span>
+          <span class="field-label">Sync Key (GitHub token, filled in by the PIN vault)</span>
           <div class="flex gap-15">
-            <input id="cfgGistToken" type="password" placeholder="github_pat_... (Gist scope only)" class="input flex-1" />
+            <input id="cfgGistToken" type="password" placeholder="github_pat_..." class="input flex-1" />
             <button type="button" onclick="toggleSecretVis('cfgGistToken', this)" class="btn btn-sm btn-outline">Show</button>
           </div>
         </div>
 
-        <div id="gistFeedbackBox" class="hidden alert"></div>
+        <div id="cloudFeedbackBox" class="hidden alert"></div>
 
         <div class="grid grid-cols-2 gap-2">
-          <button type="button" onclick="saveGistSettings()" class="btn btn-full btn-dark">
-            Save &amp; Merge Both
+          <button type="button" onclick="saveCloudSettings()" class="btn btn-full btn-dark">
+            Save &amp; Sync
           </button>
-          <button type="button" onclick="pullFromGist(false)" class="btn btn-full btn-outline">
-            Pull &amp; Merge Gists
+          <button type="button" onclick="pullFromCloud(false)" class="btn btn-full btn-outline">
+            Pull &amp; Merge
           </button>
         </div>
 
@@ -771,7 +783,7 @@
             <div class="text-xs font-semibold c-700">Encrypted Key Vault (GitHub Pages &amp; Kindle)</div>
             <span id="vaultKeysStatus" class="text-11 c-500">Checking keys...</span>
           </div>
-          <div class="text-11 c-500">Your Gist token, OpenAI key and webhook URL are built into this page in encrypted form. Enter your PIN once per device; updates pushed later unlock on their own. Keys are never written to the Gist.</div>
+          <div class="text-11 c-500">Your sync key (GitHub token), OpenAI key and webhook URL are built into this page in encrypted form. Enter your PIN once per device; updates pushed later unlock on their own. Keys are never written to the cloud database.</div>
           <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft">Lock Keys on This Device</button>
         </div>
 
@@ -784,14 +796,14 @@
         </div>
       </div>
 
-      <!-- System Prompt Studio (Editable Style + Fixed Uneditable Rules linked to Prompt Gist) -->
+      <!-- System Prompt Studio (Editable Style + Fixed Uneditable Rules, synced to the cloud) -->
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h2 class="h2">5. System Prompt Studio</h2>
-            <p class="text-11 c-500" style="margin: 2px 0 0 0;">Synced with Prompt Gist • Line-by-line EN + Grammar</p>
+            <p class="text-11 c-500" style="margin: 2px 0 0 0;">Synced to the cloud • Line-by-line EN + Grammar</p>
           </div>
-          <span id="promptSyncPill" class="pill pill-emerald">Gist Linked</span>
+          <span id="promptSyncPill" class="pill pill-emerald">Cloud Linked</span>
         </div>
 
         <div class="stack-15">
@@ -801,8 +813,8 @@
           </div>
           <textarea id="editablePromptInput" rows="4" oninput="onEditablePromptChange()" placeholder="Customize story tone, pacing, dialogue style, genre..." class="textarea"></textarea>
           <div class="flex items-center justify-between gap-2">
-            <span id="promptGistHint" class="text-11 c-400 truncate">Gist: 4ae4602f9f9232ee303e02e4f5c7d1fc</span>
-            <button type="button" onclick="saveAndSyncPromptGist()" class="btn btn-sm btn-dark shrink-0">
+            <span id="promptCloudHint" class="text-11 c-400 truncate">Stored in Supabase</span>
+            <button type="button" onclick="saveAndSyncPrompt()" class="btn btn-sm btn-dark shrink-0">
               Save &amp; Sync Prompt
             </button>
           </div>
@@ -817,8 +829,8 @@
 
   </div>
 
-  <!-- Floating Manual GitHub Gist Sync Button (auto-hidden in E-Ink mode) -->
-  <button id="floatingSyncBtn" type="button" onclick="manualCloudSync()" title="Smart Merge Sync with GitHub Gist" class="float-sync">
+  <!-- Floating Manual Cloud Sync Button (auto-hidden in E-Ink mode) -->
+  <button id="floatingSyncBtn" type="button" onclick="manualCloudSync()" title="Smart Merge Sync with the cloud" class="float-sync">
     <span id="floatingSyncDot" class="dot dot-ok"></span>
     <svg id="floatingSyncIcon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
     <span id="floatingSyncText">Sync</span>
