@@ -7,15 +7,17 @@
 //   v2      "v2:" salt ":" check ":" cipher (hex)            (salted, iterated SHA-256 key + SHA-256 CTR stream)
 // Plaintext (both): {"g": gistToken, "k": openAiKey, "w": webhookUrl}
 //
-// To change the keys: Setup → Encrypted Key Vault → enter keys + PIN → "Download Encrypted HTML"
-// (or copy the vault line it shows into src/js/vault.js and run npm run build).
+// Works out of the box: the vault ships inside the page. Enter the PIN once per device; after that any
+// newly pushed vault unlocks automatically on that device.
+// To change the keys: re-encrypt {"g","k","w"} with the PIN (xorHexEncrypt(json, pin) in the browser console),
+// replace the ENCRYPTED_VAULT string above, run npm run build and push to main.
 
 var ENCRYPTED_VAULT = "4216501b03165051496b475e0a727850405f606b435f7078555643496f6c604f0e4c7e680a02514e0b584e7c0f0015151b5f15031b475c144946585314660061585f52094a0c7275084461685a58410b565b01617c5c455a417854410906655869776f7c600061737b784f5d6c4e5052405d525f58474177585c475a57564409495658497b51426d0a765b5b52727d0b0e7150584b5b400e566b6677484674780c004161095b5348537143684e465a4352004052410346515f51797566424f6f5d5861750b404f0e0a7841555a7b6d694d42420a587a4f6c78161b1b4e160d1b514043494a0e18165a58584c5d1a565a4d5d415c495d525a5c47195a56591858495d184f081b405c5b5c58565247180d737204760c5a43756170030f53557b71585f05681b49";
 
 const STORAGE_VAULT_SIG = 'leximeter_vault_sig_v4';   // same keys as the earlier app, so unlocked devices stay unlocked
 const STORAGE_SAVED_PIN = 'leximeter_saved_pin_v4';
 const VAULT_V2_ITERATIONS = 2500;
-// Whole page source, captured before anything changes the DOM (used by "Download Encrypted HTML")
+// Whole page source, captured before anything changes the DOM (the self-test scans it for plaintext keys)
 const PRISTINE_HTML_SOURCE = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
 
 // ---- legacy XOR format ------------------------------------------------------------------------
@@ -247,13 +249,6 @@ function unlockVaultWithPin(overridePin) {
   }
 }
 
-function reunlockVaultFromSetup() {
-  const el = document.getElementById('cfgExportPin');
-  const pin = (el && el.value.trim()) || safeGet(STORAGE_SAVED_PIN) || '';
-  if (!pin) return showToast('Enter your PIN in the vault PIN box first');
-  unlockVaultWithPin(pin);
-}
-
 function lockVaultKeys() {
   cfg.gistToken = '';
   cfg.llmKey = '';
@@ -264,48 +259,4 @@ function lockVaultKeys() {
   hydrateSettingsUI();
   updateVaultBanner();
   showToast('Keys locked on this device: enter PIN to unlock again');
-}
-
-// Encrypts the keys currently in Setup and downloads a copy of this page with the new vault baked in.
-function exportEncryptedHtmlWithPin() {
-  if (typeof readKeyInputsIntoCfg === 'function') readKeyInputsIntoCfg();
-  const pinEl = document.getElementById('cfgExportPin');
-  const pin = pinEl ? pinEl.value.trim() : '';
-  if (!pin) return showToast('Enter a PIN or passphrase for the vault first');
-  const strong = document.getElementById('cfgVaultStrong');
-  const useV2 = !strong || strong.checked;
-  const payloadObj = { g: cfg.gistToken || '', k: cfg.llmKey || '', w: cfg.kindleWebhookUrl || '' };
-  if (!payloadObj.g && !payloadObj.k && !payloadObj.w) return showToast('No keys to encrypt: enter them in Setup first');
-  const payload = JSON.stringify(payloadObj);
-  const vault = useV2 ? vaultEncryptV2(payload, pin) : xorHexEncrypt(payload, pin);
-  if (vaultDecrypt(vault, pin) !== payload) return showToast('Vault verification failed: please try again');
-
-  const vaultLine = 'var ENCRYPTED_VAULT = "' + vault + '";';
-  let matched = false;
-  const html = PRISTINE_HTML_SOURCE.replace(/(?:var|const|let) ENCRYPTED_VAULT = "[^"]*";/, () => { matched = true; return vaultLine; });
-  if (!matched) return showToast('Export error: could not locate ENCRYPTED_VAULT marker');
-  const builtFile = PRISTINE_HTML_SOURCE.indexOf('GENERATED FILE') !== -1;
-
-  // This device now uses the new vault with the same PIN
-  safeSet(STORAGE_SAVED_PIN, pin);
-  if (builtFile) {
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'index.html';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { try { document.body.removeChild(a); URL.revokeObjectURL(a.href); } catch (_) {} }, 1000);
-  }
-  const lineBox = document.getElementById('vaultLineOutput');
-  if (lineBox) { lineBox.value = vaultLine; lineBox.classList.remove('hidden'); }
-  const banner = document.getElementById('exportStatusBanner');
-  if (banner) {
-    banner.className = payloadObj.k ? 'alert-emerald text-11' : 'alert-rose text-11';
-    banner.textContent = (builtFile ? 'Downloaded index.html with the new vault. ' : 'Copy the vault line below into src/js/vault.js. ') +
-      'Gist ' + (payloadObj.g ? 'OK (' + maskSecret(payloadObj.g) + ')' : 'EMPTY') + ' • ' +
-      'OpenAI ' + (payloadObj.k ? 'OK (' + maskSecret(payloadObj.k) + ')' : 'EMPTY') + ' • ' +
-      'Webhook ' + (payloadObj.w ? 'OK' : 'EMPTY') + (useV2 ? ' • strong v2 format' : ' • legacy format');
-  }
-  showToast(payloadObj.k ? 'Encrypted vault created and verified' : 'Vault created, but the OpenAI key was EMPTY');
 }

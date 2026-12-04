@@ -54,7 +54,7 @@
       <div id="pinUnlockCard" class="hidden alert-amber stack-2" style="padding: 10px 12px; border-radius: 10px;">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <span id="pinUnlockTitle" class="font-semibold">Encrypted Key Vault Locked</span>
-          <span id="pinUnlockSubtitle" class="text-11">Enter PIN to unlock Gist, OpenAI &amp; Webhook</span>
+          <span id="pinUnlockSubtitle" class="text-11">Enter PIN once on this device to unlock Gist, OpenAI &amp; Webhook</span>
         </div>
         <div class="flex gap-2">
           <input id="pinUnlockInput" type="password" autocomplete="off" placeholder="PIN" class="input flex-1" style="background:#fff;" onkeydown="if(event.key==='Enter'||event.keyCode===13) unlockVaultWithPin()" />
@@ -771,18 +771,8 @@
             <div class="text-xs font-semibold c-700">Encrypted Key Vault (GitHub Pages &amp; Kindle)</div>
             <span id="vaultKeysStatus" class="text-11 c-500">Checking keys...</span>
           </div>
-          <div class="text-11 c-500">Your Gist token, OpenAI key and webhook URL live in the page only as the encrypted <span class="font-mono">ENCRYPTED_VAULT</span>. Unlock once per device with your PIN. Later updates with a new vault unlock themselves. Keys are never written to the Gist.</div>
-          <div class="flex gap-2 flex-wrap">
-            <input id="cfgExportPin" type="password" autocomplete="off" placeholder="PIN / passphrase" class="input font-mono" style="width: 140px; background: #fff;" />
-            <button type="button" onclick="exportEncryptedHtmlWithPin()" class="btn btn-sm btn-dark flex-1">Download Encrypted HTML</button>
-            <button type="button" onclick="reunlockVaultFromSetup()" class="btn btn-sm btn-soft shrink-0">Re-Unlock</button>
-            <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft shrink-0">Lock</button>
-          </div>
-          <label class="flex items-center gap-2 text-11 c-500">
-            <input id="cfgVaultStrong" type="checkbox" checked /> Strong format (salted, slow to brute-force). Use a long passphrase, not just 4 digits.
-          </label>
-          <div id="exportStatusBanner" class="hidden text-11"></div>
-          <textarea id="vaultLineOutput" class="hidden textarea font-mono text-11" rows="3" readonly onclick="this.select()"></textarea>
+          <div class="text-11 c-500">Your Gist token, OpenAI key and webhook URL are built into this page in encrypted form. Enter your PIN once per device; updates pushed later unlock on their own. Keys are never written to the Gist.</div>
+          <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft">Lock Keys on This Device</button>
         </div>
 
         <!-- Built-in Comprehensive Diagnostics -->

@@ -177,12 +177,3 @@ function resetDemo() {
   renderAllViews();
   showToast('Reset to starter demo words');
 }
-
-// Copies any keys typed into Setup into cfg (used before encrypting them into the vault)
-function readKeyInputsIntoCfg() {
-  const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  if (val('cfgLlmKey')) cfg.llmKey = val('cfgLlmKey');
-  if (val('cfgGistToken')) cfg.gistToken = val('cfgGistToken');
-  if (val('cfgKindleWebhookUrl')) cfg.kindleWebhookUrl = val('cfgKindleWebhookUrl');
-  saveLocal(false);
-}

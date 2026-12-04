@@ -48,18 +48,20 @@ npm test             # build + audit + feature tests + 10k-word end-to-end test
 
 **Always run `npm run build` and commit `index.html` after you change `src/`.** The Kindle's experimental browser is an old WebKit that only runs ES5: no arrow functions, `let`/`const`, template strings, `async`, `Promise`, `fetch`, `Map` or `Set`. The build compiles the source with Babel and adds the polyfills it needs (core-js and whatwg-fetch). It fails if anything in the output is not ES5. During development you can open `src/index.html` directly in a modern browser.
 
-## Your keys: encrypted key vault
+## Your keys: encrypted key vault (works out of the box)
 
-The Gist token, OpenAI key and Kindle webhook URL are stored in the page only in encrypted form, as `ENCRYPTED_VAULT` in `src/js/vault.js`. The PIN is not in the repo.
+The Gist token, OpenAI key and Kindle webhook URL are built into the page in encrypted form: `ENCRYPTED_VAULT` in `src/js/vault.js`. The PIN is not in the repo. No export step is needed: push to `main`, wait for GitHub Pages, and the site works.
 
-- **Unlock:** enter your PIN in the yellow bar once on each device. That device remembers it, so later versions with a new vault unlock themselves.
-- **Change keys:** Setup → 4 → Encrypted Key Vault. Enter the keys, type a PIN or passphrase, then tap **Download Encrypted HTML**. Replace the `var ENCRYPTED_VAULT = "...";` line in `src/js/vault.js` with the line it shows, then build.
-- **Formats:** the **strong** format (`v2:`) uses a salt and an iterated SHA-256 key. The old XOR format still unlocks.
-- **Choosing a PIN:** any vault in a public repo can be brute-forced if the PIN is short. Use a long passphrase with the strong format, and limit the keys themselves:
-  - a fine-grained GitHub token with Gist access only;
-  - an OpenAI key with a spending limit.
-- **Lock:** removes the keys from this device.
+- **First visit on a device:** enter the PIN once in the yellow bar. That's all.
+- **After that:** the device remembers the PIN, so a later push with new keys unlocks automatically.
+- **Changing a key:**
+  1. Open the site's browser console.
+  2. Run `xorHexEncrypt(JSON.stringify({g: gistToken, k: openaiKey, w: webhookUrl}), PIN)`.
+  3. Paste the result into the `ENCRYPTED_VAULT` string in `src/js/vault.js`.
+  4. Run `npm run build` and push to `main`.
+- **Lock Keys on This Device** (Setup → 4) removes the keys from that browser.
 - **Keys and the Gist:** keys are never written to the Gist.
+- **Daily GitHub job:** it unlocks the vault with the `VAULT_PIN` repository secret.
 
 ## Data
 
