@@ -137,23 +137,6 @@
           <span class="text-xs">Prompt caching <span class="c-400">(OpenAI: the fixed rules and your known-word list are cached for 30 min; the retries, extension and repair of a story then cost ~90% less input. Off = no cache charges at all.)</span></span>
         </label>
 
-        <label class="flex items-center gap-2">
-          <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
-          <span class="text-xs">Proofread each story <span class="c-400">(one more AI call after the story is written: it checks every sentence, translation and grammar note and fixes only the wrong ones, with the same word lists. Adds about a quarter to a story's cost.)</span></span>
-        </label>
-        <label class="flex items-center gap-2">
-          <span class="text-xs">Proofread effort</span>
-          <select id="selProofreadEffort" onchange="onProofreadEffortChange()">
-            <option value="none">None</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high" selected>High</option>
-            <option value="xhigh">Extra high</option>
-            <option value="max">Max</option>
-          </select>
-          <span class="text-11 c-400">Reasoning for the proofread only, separate from AI effort above: checking needs more thought than writing.</span>
-        </label>
-
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
             <span class="field-label">Priority Selection</span>
@@ -602,6 +585,26 @@
             <input id="cfgLlmKey" type="password" placeholder="sk-..." class="input flex-1" />
             <button type="button" onclick="toggleSecretVis('cfgLlmKey', this)" class="btn btn-sm btn-outline">Show</button>
           </div>
+        </div>
+
+        <div class="divider-t stack-25">
+          <span class="text-xs font-semibold c-800">Proofreading</span>
+          <label class="flex items-center gap-2">
+            <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
+            <span class="text-xs">Proofread each story <span class="c-400">(one more AI call after the story is written: it checks every sentence, translation and grammar note and fixes only the wrong ones, with the same word lists. Adds about a quarter to a story's cost.)</span></span>
+          </label>
+          <label class="flex items-center gap-2">
+            <span class="text-xs" style="white-space: nowrap;">Proofread effort</span>
+            <select id="selProofreadEffort" class="select" style="width: auto;" onchange="onProofreadEffortChange()">
+              <option value="none">None</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high" selected>High</option>
+              <option value="xhigh">Extra high</option>
+              <option value="max">Max</option>
+            </select>
+            <span class="text-11 c-400">Reasoning for the proofread only, separate from the AI effort on the Read tab: checking needs more thought than writing.</span>
+          </label>
         </div>
 
         <!-- Automatic Email-to-Kindle Bridge -->
