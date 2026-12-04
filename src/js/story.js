@@ -44,7 +44,7 @@ function abortStoryGeneration() {
   }
 }
 
-async function callLlmOnce(plan, signal, extraNudge = '') {
+async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${cfg.llmKey}`
@@ -60,7 +60,7 @@ async function callLlmOnce(plan, signal, extraNudge = '') {
         content: `You are a comprehensible-input ${cfg.language} author. Start line 1 with "# Title", then write a simple, concrete everyday story (NOT abstract or philosophical) whose ${cfg.language} sentences ALONE total at least ${plan.storyLen || getStoryLengthWords()} ${cfg.language} words (NEVER count EN: translations or GR: grammar notes toward the word limit—those are completely extra on top). Present EVERY sentence as a 3-line block separated by blank lines:\nLine 1: The ${cfg.language} sentence ONLY (wrap EVERY occurrence & inflected/declined form of LEARNING WORDS in [[word]], never bold them).\nLine 2: EN: <Natural English translation — no [[brackets]]>\nLine 3: GR: <Brief grammar explanation WRITTEN STRICTLY IN ENGLISH — NEVER write the explanation in ${cfg.language}! Only quote target words like "времени" in quotes while explaining them in English. No [[brackets]].>\nDo NOT output a vocabulary list at the end.`
       },
       { role: 'user', content: userContent }
-    ]
+    ].concat(followUps)
   };
   if (isReasoningModel) {
     reqBody.reasoning_effort = 'low';
@@ -119,6 +119,27 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
 
     const maxQualityRetries = 2;
     for (let attempt = 1; attempt <= maxQualityRetries && (quality.tooShort || quality.grNotEnglish); attempt++) {
+      // A good but short story is continued (same story, new scene) instead of thrown away
+      if (quality.tooShort && !quality.grNotEnglish && quality.targetWordCount >= Math.floor(plan.storyLen * 0.45)) {
+        const neededExtra = Math.max(80, plan.storyLen - quality.targetWordCount + Math.round(plan.storyLen * 0.12));
+        btn1.textContent = `Extending story ${attempt}/${maxQualityRetries} (${quality.targetWordCount}/${plan.storyLen}w)...`;
+        const contRes = await callLlmOnce(plan, sig, '', [
+          { role: 'assistant', content: rawStory },
+          { role: 'user', content: `Great start (${quality.targetWordCount} ${cfg.language} words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ${neededExtra} MORE ${cfg.language} words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (${cfg.language} sentence with [[learning]] words, EN: ..., GR: strictly in English) and end with Off-list words: ...` }
+        ]);
+        if (contRes.rawStory) {
+          const mergedRaw = mergeStoryWithContinuation(rawStory, contRes.rawStory, plan.title);
+          const mergedParsed = extractTitleBodyAndOffList(mergedRaw, plan.title);
+          const mergedQuality = checkInterlinearQuality(mergedParsed.body, plan.storyLen);
+          if (!mergedQuality.grNotEnglish && mergedQuality.targetWordCount > quality.targetWordCount) {
+            rawStory = mergedRaw;
+            usage = contRes.usage || usage;
+            parsedStory = mergedParsed;
+            quality = mergedQuality;
+          }
+        }
+        continue;
+      }
       const fixes = [];
       if (quality.grNotEnglish) {
         fixes.push(`Every GR: grammar note MUST be written strictly in ENGLISH (your previous draft wrote GR: in ${cfg.language}—never do that; only quote short ${cfg.language} words inside quotes while explaining in English).`);
@@ -167,7 +188,8 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, parsedStory.offListWords);
     result = { ok: true, title: parsedStory.title, words: wordCount, emailed: false, message: 'Story ready' };
 
-    const wantEmail = opts.forceEmail || document.getElementById('chkAutoEmailKindle').checked;
+    // Generate & Email Kindle / daily run: forceEmail true • Generate Story Here: false
+    const wantEmail = opts.forceEmail === undefined ? cfg.autoEmailKindle !== false : !!opts.forceEmail;
     if (wantEmail && hasKindleEmailConfigured()) {
       result.emailed = await emailCurrentStoryToKindle();
       if (!result.emailed) result.message = document.getElementById('storyDeliveryStatus').textContent || 'Kindle email failed';
@@ -240,6 +262,8 @@ function buildStoryPlainText() {
 }
 
 function loadManualStoryToEpub() {
+  // A prompt built with "Build Prompt Only" is committed now that its story has arrived
+  if (pendingManualPlan) commitManualPromptPlan(true);
   const txt = document.getElementById('manualStoryInput').value.trim();
   if (!txt) return showToast('Paste a story first');
   const topic = document.getElementById('inpTopic').value.trim();
@@ -350,7 +374,8 @@ function quickAddOffList(btn) {
     pos: '',
     notes: 'Flagged off-list from reading',
     exampleSentence: '',
-    status: 'new',
+    status: 'dont_know',
+    queuedAt: nowIso(),
     source: 'custom',
     tally: 0,
     reps: 0,
@@ -365,6 +390,7 @@ function quickAddOffList(btn) {
     updatedAt: nowIso(),
     deleted: false
   }));
+  refillLearningQueueFromDontKnow();
   saveLocal(true);
   btn.disabled = true;
   btn.textContent = `✓ ${wordVal}`;

@@ -1,12 +1,15 @@
 // LexiMeter: Sort tab, custom words, word list and word editor.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
+// wordObj may be one word or an array (e.g. the rated card + the queued word it may pull into Learning)
 function saveUndo(scope, wordObj) {
+  const list = (Array.isArray(wordObj) ? wordObj : [wordObj]).filter(Boolean);
   undoSnapshot[scope] = {
-    wordId: wordObj.id,
-    prev: { ...wordObj },
+    wordId: list[0].id,
+    prev: { ...list[0] },
+    extra: list.slice(1).map(x => ({ ...x })),
     prevSortIndex: currentSortIndex,
-    hadRequeue: sessionRequeueOrder.has(wordObj.id)
+    hadRequeue: sessionRequeueOrder.has(list[0].id)
   };
   const btn = document.getElementById(`${scope}UndoBtn`);
   if (btn) btn.classList.remove('hidden');
@@ -16,10 +19,10 @@ function undoLastAction(scope) {
   const snap = undoSnapshot[scope];
   if (!snap) return;
   const target = words.find(w => w.id === snap.wordId);
-  if (target) {
-    Object.assign(target, snap.prev);
-    touchWord(target);
-  }
+  [snap.prev].concat(snap.extra || []).forEach(prev => {
+    const t = words.find(w => w.id === prev.id);
+    if (t) { Object.assign(t, prev); touchWord(t); }
+  });
   if (scope === 'sort') {
     currentSortIndex = snap.prevSortIndex;
     isSortRevealed = false;
@@ -102,21 +105,16 @@ function sortDecision(action) {
 
   const today = todayStr();
   if (action === 'learning') {
-    const learningCount = activeWords().filter(x => x.status === 'learning').length;
-    if (learningCount >= cfg.learningCap) {
-      return showToast(`Learning cap full (${learningCount}/${cfg.learningCap}) — review existing words first`);
-    }
+    // "Do Not Know": the word joins the queue and moves into Learning as soon as a slot is free
     saveUndo('sort', w);
-    w.status = 'learning';
-    w.reps = 0;
-    w.interval = 0;
-    w.nextReview = today;
-    w.lastReviewed = '';
-    w.graduatedAt = '';
-    stampLearningStart(w, today);
-    touchWord(w);
+    queueAsDontKnow(w);
+    const promoted = refillLearningQueueFromDontKnow();
     isSortRevealed = false;
     saveLocal(true);
+    const queued = activeWords().filter(x => x.status === 'dont_know').length;
+    showToast(promoted.some(p => p.id === w.id)
+      ? `"${w.word}" → Learning`
+      : `"${w.word}" queued (Do Not Know: ${queued} waiting, learning ${cfg.learningCap}/${cfg.learningCap})`);
   } else if (action === 'known') {
     saveUndo('sort', w);
     w.status = 'known';
@@ -147,11 +145,10 @@ function addCustomWord() {
   );
   if (exists) return showToast(`"${wordVal}" already exists (${exists.status})`);
 
+  let statusFinal = statusVal;
   if (statusVal === 'learning') {
     const learningCount = activeWords().filter(x => x.status === 'learning').length;
-    if (learningCount >= cfg.learningCap) {
-      return showToast(`Learning cap full (${learningCount}/${cfg.learningCap}) — add as New instead`);
-    }
+    if (learningCount >= cfg.learningCap) statusFinal = 'dont_know';   // queue it instead of refusing
   }
 
   const today = todayStr();
@@ -178,6 +175,13 @@ function addCustomWord() {
     updatedAt: nowIso(),
     deleted: false
   }));
+  if (statusFinal === 'dont_know') {
+    const added = words[words.length - 1];
+    added.status = 'dont_know';
+    added.queuedAt = nowIso();
+    added.nextReview = '';
+  }
+  refillLearningQueueFromDontKnow();
   saveLocal(true);
 
   document.getElementById('customWord').value = '';
@@ -186,11 +190,12 @@ function addCustomWord() {
   document.getElementById('customNotes').value = '';
   renderSortCard();
   renderWordList();
-  showToast(`Added "${wordVal}" as ${statusVal}`);
+  const addedW = words[words.length - 1];
+  showToast(`Added "${wordVal}" as ${addedW.status === 'dont_know' ? 'Do Not Know (queued: learning cap full)' : addedW.status}`);
 }
 
 function resetListPageAndRender() {
-  listLimit = 60;
+  listPage = 0;
   renderWordList();
 }
 
@@ -199,8 +204,8 @@ function debouncedListSearch() {
   listSearchTimer = setTimeout(resetListPageAndRender, 180);
 }
 
-function showMoreWords() {
-  listLimit += 80;
+function changeListPage(delta) {
+  listPage = Math.max(0, listPage + delta);
   renderWordList();
 }
 
@@ -208,7 +213,6 @@ function renderWordList() {
   const q = document.getElementById('listSearch').value.trim().toLowerCase();
   const filter = document.getElementById('listFilter').value;
   const box = document.getElementById('wordListContainer');
-  const moreBtn = document.getElementById('showMoreBtn');
 
   const allFiltered = activeWords().filter(w => {
     if (filter === 'custom' && w.source !== 'custom') return false;
@@ -222,21 +226,21 @@ function renderWordList() {
   });
 
   document.getElementById('listCountTag').textContent = `(${allFiltered.length})`;
-  const visible = allFiltered.slice(0, listLimit);
-
-  if (allFiltered.length > visible.length) {
-    moreBtn.textContent = `Show more (${allFiltered.length - visible.length} remaining)`;
-    moreBtn.classList.remove('hidden');
-  } else {
-    moreBtn.classList.add('hidden');
-  }
+  const pageCount = Math.max(1, Math.ceil(allFiltered.length / LIST_PAGE_SIZE));
+  if (listPage >= pageCount) listPage = pageCount - 1;
+  const visible = allFiltered.slice(listPage * LIST_PAGE_SIZE, (listPage + 1) * LIST_PAGE_SIZE);
+  document.getElementById('listPager').classList.toggle('hidden', pageCount <= 1);
+  document.getElementById('listPageInfo').textContent = `Page ${listPage + 1} / ${pageCount}`;
+  document.getElementById('listPrevBtn').disabled = listPage === 0;
+  document.getElementById('listNextBtn').disabled = listPage >= pageCount - 1;
 
   if (!visible.length) {
     box.innerHTML = '<div class="text-center c-400" style="padding: 16px 0;">No matching words</div>';
     return;
   }
 
-  const pillMap = { known: 'pill-emerald', learning: 'pill-amber', new: 'pill-zinc' };
+  const pillMap = { known: 'pill-emerald', learning: 'pill-amber', dont_know: 'pill-orange', new: 'pill-zinc' };
+  const labelMap = { known: 'known', learning: 'learning', dont_know: 'do not know', new: 'new' };
 
   box.innerHTML = visible.map(w => `
         <button type="button" data-wid="${escapeHtml(w.id)}" onclick="openWordEditor(this.dataset.wid)" class="word-row">
@@ -250,7 +254,7 @@ function renderWordList() {
             ${(w.lapses || 0) >= 3 ? `<span class="pill pill-rose" style="padding: 1px 6px; font-size: 10px;" title="Leech lapses">${w.lapses}!</span>` : ''}
             ${w.priorityCount ? `<span class="text-10 c-400" title="Times sent as priority known word">↻${w.priorityCount}</span>` : ''}
             <span class="text-10 c-400" title="Verified Reading Tally">×${w.tally || 0}</span>
-            <span class="pill ${pillMap[w.status] || 'pill-zinc'}" style="padding: 1px 8px; font-size: 10px;">${w.status}</span>
+            <span class="pill ${pillMap[w.status] || 'pill-zinc'}" style="padding: 1px 8px; font-size: 10px;">${labelMap[w.status] || w.status}</span>
           </div>
         </button>
       `).join('');
@@ -314,7 +318,7 @@ function saveWordEdit() {
   if (newStatus === 'learning' && w.status !== 'learning') {
     const learningCount = activeWords().filter(x => x.status === 'learning').length;
     if (learningCount >= cfg.learningCap) {
-      return showToast(`Learning cap full (${learningCount}/${cfg.learningCap})`);
+      return showToast(`Learning cap full (${learningCount}/${cfg.learningCap}): set it to "Do Not Know" to queue it`);
     }
   }
 
@@ -330,7 +334,10 @@ function saveWordEdit() {
     const today = todayStr();
     w.status = newStatus;
     if (newStatus === 'new') {
-      w.reps = 0; w.interval = 0; w.nextReview = ''; w.lastReviewed = ''; w.graduatedAt = '';
+      w.reps = 0; w.interval = 0; w.nextReview = ''; w.lastReviewed = ''; w.graduatedAt = ''; w.queuedAt = '';
+    } else if (newStatus === 'dont_know') {
+      w.status = 'new';
+      queueAsDontKnow(w);
     } else if (newStatus === 'learning') {
       w.reps = 0; w.interval = 0; w.nextReview = today; w.lastReviewed = ''; w.graduatedAt = '';
       stampLearningStart(w, today);
@@ -345,8 +352,10 @@ function saveWordEdit() {
   }
 
   touchWord(w);
+  const pulled = refillLearningQueueFromDontKnow().filter(p => p.id !== w.id);
   saveLocal(true);
   closeWordEditor();
   renderAllViews();
+  if (pulled.length) showToast(`Saved "${w.word}" • pulled "${pulled[0].word}" into Learning`);
   showToast(`Saved "${w.word}"`);
 }

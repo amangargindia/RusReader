@@ -8,14 +8,22 @@ function toggleKindleRelayFields() {
 }
 
 function hydrateSettingsUI() {
-  document.getElementById('cfgLang').value = cfg.language || 'Russian';
+  const langSel = document.getElementById('cfgLang');
+  const lang = cfg.language || 'Russian';
+  if (langSel.tagName === 'SELECT' && ![].some.call(langSel.options, o => o.value === lang)) {
+    const opt = document.createElement('option');
+    opt.value = lang;
+    opt.textContent = lang;
+    langSel.appendChild(opt);
+  }
+  langSel.value = lang;
   document.getElementById('cfgCap').value = cfg.learningCap || 10;
   document.getElementById('cfgGradReps').value = cfg.gradReps || 3;
   document.getElementById('inpStoryLength').value = cfg.storyLengthWords || 250;
   document.getElementById('inpNewCount').value = (cfg.promptNewCount === undefined || cfg.promptNewCount === null) ? 5 : cfg.promptNewCount;
   document.getElementById('inpKnownCount').value = cfg.promptKnownCount || 35;
   document.getElementById('inpTargetPct').value = cfg.promptTargetPct || 7;
-  document.getElementById('inpKnownMode').value = ['rotate', 'lowest', 'random'].includes(cfg.promptKnownMode) ? cfg.promptKnownMode : 'rotate';
+  document.getElementById('inpKnownMode').value = ['rotate', 'lowest', 'top', 'random'].includes(cfg.promptKnownMode) ? cfg.promptKnownMode : 'rotate';
   document.getElementById('inpTopic').value = cfg.promptTopic || '';
   const dEn = document.getElementById('cfgDailyEnabled');
   if (dEn) {
@@ -168,4 +176,13 @@ function resetDemo() {
   saveLocal(false);
   renderAllViews();
   showToast('Reset to starter demo words');
+}
+
+// Copies any keys typed into Setup into cfg (used before encrypting them into the vault)
+function readKeyInputsIntoCfg() {
+  const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  if (val('cfgLlmKey')) cfg.llmKey = val('cfgLlmKey');
+  if (val('cfgGistToken')) cfg.gistToken = val('cfgGistToken');
+  if (val('cfgKindleWebhookUrl')) cfg.kindleWebhookUrl = val('cfgKindleWebhookUrl');
+  saveLocal(false);
 }

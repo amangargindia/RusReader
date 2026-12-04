@@ -68,17 +68,27 @@ async function fetchRemoteDataGist() {
   });
   if (!res.ok) throw new Error(await formatGithubError(res));
   const gist = await res.json();
-  const fileObj = gist.files && gist.files['leximeter_data.json'];
-  if (!fileObj) return null;
+  const files = gist.files || {};
+  // v5 data lives in its own file, so an old cached copy of the app (which writes leximeter_data.json)
+  // can never overwrite it. The legacy file is still read and merged in.
+  const v5Raw = await readGistFileContent(files[GIST_DATA_FILE]);
+  const legacyRaw = await readGistFileContent(files[GIST_LEGACY_DATA_FILE]);
+  let legacy = null;
+  try { legacy = legacyRaw ? JSON.parse(legacyRaw) : null; } catch (_) { legacy = null; }
+  remoteLegacyData = legacy;
+  if (v5Raw) return JSON.parse(v5Raw);
+  return legacy;   // first run after upgrading: migrate from the legacy file
+}
 
-  let rawContent = fileObj.content;
+async function readGistFileContent(fileObj) {
+  if (!fileObj) return '';
+  let rawContent = fileObj.content || '';
   if (fileObj.truncated && fileObj.raw_url) {
     const rawRes = await fetch(fileObj.raw_url);
     if (!rawRes.ok) throw new Error(`Could not fetch full Gist file (HTTP ${rawRes.status})`);
     rawContent = await rawRes.text();
   }
-  if (!rawContent) return null;
-  return JSON.parse(rawContent);
+  return rawContent;
 }
 
 async function pushPromptToGist(silent = false) {
@@ -93,6 +103,7 @@ async function pushPromptToGist(silent = false) {
     language: cfg.language,
     updatedAt: ts,
     editableStylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,
+    stylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,   // field name used by the earlier repo version
     fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen)
   };
   const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.promptGistId)}`, {
@@ -138,8 +149,8 @@ async function syncPromptGist(silent = false) {
 
   if (hasUnsyncedPrompt && localTs >= remoteTs) {
     return await pushPromptToGist(silent);
-  } else if (parsed && typeof parsed.editableStylePrompt === 'string' && parsed.editableStylePrompt.trim()) {
-    cfg.customStylePrompt = parsed.editableStylePrompt.trim();
+  } else if (parsed && String(parsed.editableStylePrompt || parsed.stylePrompt || '').trim()) {
+    cfg.customStylePrompt = String(parsed.editableStylePrompt || parsed.stylePrompt).trim();
     cfg.promptUpdatedAt = parsed.updatedAt || nowIso();
     hasUnsyncedPrompt = false;
     const inp = document.getElementById('editablePromptInput');
@@ -171,6 +182,19 @@ async function syncWithGist(silent = false, forceReplaceRemote = false) {
       const remoteList = extractWordListFromStore(remoteParsed) || [];
       const mergeRes = mergeWordLists(words, remoteList);
       words = mergeRes.merged;
+      // Pick up changes an older app version wrote to the legacy file since we last looked
+      const legacy = remoteLegacyData;
+      if (legacy && legacy !== remoteParsed) {
+        const legacyStamp = String(legacy.updatedAt || '');
+        const legacyList = extractWordListFromStore(legacy);
+        if (legacyList && legacyList.length && legacyStamp !== (cfg.legacyGistSeenAt || '')) {
+          words = mergeWordLists(words, legacyList).merged;
+          cfg.legacyGistSeenAt = legacyStamp;
+          shouldPushData = true;
+        }
+      }
+      if (remoteParsed === legacy) shouldPushData = true;   // migrate into the v5 file
+      if (refillLearningQueueFromDontKnow().length) shouldPushData = true;
       if (mergeRes.changedFromRemote) shouldPushData = true;
 
       if (!Array.isArray(remoteParsed) && remoteParsed.rules && typeof remoteParsed.rules === 'object') {
@@ -220,8 +244,6 @@ async function syncWithGist(silent = false, forceReplaceRemote = false) {
         },
         updatedAt: nowIso(),
         wordCount: words.filter(w => !w.deleted).length,
-        // Guard: older app versions crash on this object instead of overwriting the packed list with stale data
-        words: { notice: 'LexiMeter v5 packed format. Update the app on this device (reload the page).' },
         packed: packWords(words)
       };
       const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`, {
@@ -234,7 +256,7 @@ async function syncWithGist(silent = false, forceReplaceRemote = false) {
         },
         body: JSON.stringify({
           files: {
-            'leximeter_data.json': { content: JSON.stringify(payload) }
+            [GIST_DATA_FILE]: { content: JSON.stringify(payload) }
           }
         })
       });
@@ -323,11 +345,12 @@ async function pullFromGist(force = false, silent = false, pushIfMissing = false
   try {
     const parsed = await fetchRemoteDataGist();
     if (!parsed) {
-      throw new Error('No leximeter_data.json found in Gist yet.');
+      throw new Error('No LexiMeter data found in Gist yet.');
     }
     const list = extractWordListFromStore(parsed);
     if (!Array.isArray(list)) throw new Error('Invalid JSON structure in Gist');
     words = normalizeWordList(list);
+    if (refillLearningQueueFromDontKnow().length) hasUnsyncedCloud = true;
     if (parsed.rules) {
       applyRemoteRules(parsed.rules);
       cfg.rulesUpdatedAt = parsed.rulesUpdatedAt || parsed.updatedAt || cfg.rulesUpdatedAt;

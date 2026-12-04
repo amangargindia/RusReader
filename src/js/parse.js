@@ -109,11 +109,21 @@ function countTargetWords(text) {
   return (cleaned.match(/[a-zа-яё\u00C0-\u024F\u0400-\u04FF\u0370-\u03FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF0-9]+/gi) || []).length;
 }
 
+// Joins a story and its continuation (same title, all blocks, merged off-list words)
+function mergeStoryWithContinuation(baseRaw, continuationRaw, fallbackTitle) {
+  const a = extractTitleBodyAndOffList(baseRaw, fallbackTitle);
+  const b = extractTitleBodyAndOffList(continuationRaw, a.title);
+  const off = [];
+  a.offListWords.concat(b.offListWords).forEach(w => { if (off.indexOf(w) === -1) off.push(w); });
+  return `# ${a.title}\n\n${a.body.trim()}\n\n${b.body.trim()}\n\nOff-list words: ${off.length ? off.join(', ') : 'none'}`;
+}
+
 function checkInterlinearQuality(mdText, targetLen) {
   const parsed = parseInterlinearBlocks(mdText);
   const targetOnly = extractTargetOnlyText(mdText);
   const targetWordCount = countTargetWords(targetOnly);
-  const minExpectedWords = Math.max(1, parseInt(targetLen, 10) || 250);
+  // Requested length ±10%: anything from 90% of the target is accepted
+  const minExpectedWords = Math.max(1, Math.floor((parseInt(targetLen, 10) || 250) * LENGTH_TOLERANCE_MIN));
   const tooShort = targetWordCount < minExpectedWords;
   const shortBy = Math.max(0, minExpectedWords - targetWordCount);
 

@@ -18,8 +18,9 @@ function mergeSingleWord(localW, remoteW) {
     primary = remoteW;
     secondary = localW;
   } else {
-    const lScore = (localW.reps || 0) * 10 + (localW.tally || 0) + (localW.status === 'known' ? 100 : localW.status === 'learning' ? 50 : 0);
-    const rScore = (remoteW.reps || 0) * 10 + (remoteW.tally || 0) + (remoteW.status === 'known' ? 100 : remoteW.status === 'learning' ? 50 : 0);
+    const statusScore = s => (s === 'known' ? 100 : s === 'learning' ? 50 : s === 'dont_know' ? 25 : 0);
+    const lScore = (localW.reps || 0) * 10 + (localW.tally || 0) + statusScore(localW.status);
+    const rScore = (remoteW.reps || 0) * 10 + (remoteW.tally || 0) + statusScore(remoteW.status);
     primary = lScore >= rScore ? localW : remoteW;
     secondary = primary === localW ? remoteW : localW;
   }
@@ -40,7 +41,8 @@ function mergeSingleWord(localW, remoteW) {
     learnHits: Math.max(primary.learnHits || 0, secondary.learnHits || 0),
     lastStoryAt: [primary.lastStoryAt || '', secondary.lastStoryAt || ''].sort().pop(),
     learningStartedAt: primary.learningStartedAt || secondary.learningStartedAt,
-    reviewCount: Math.max(primary.reviewCount || 0, secondary.reviewCount || 0)
+    reviewCount: Math.max(primary.reviewCount || 0, secondary.reviewCount || 0),
+    queuedAt: primary.queuedAt || secondary.queuedAt || ''
   });
 }
 

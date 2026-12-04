@@ -26,6 +26,18 @@ function runSelfTest() {
     return missing.length ? `Source clean • not yet set on this device: ${missing.join(', ')}` : `Source clean • this device has its keys (${cfg.llmModel})`;
   });
 
+  check('Encrypted Key Vault (no plaintext keys in page)', () => {
+    const leak = PRISTINE_HTML_SOURCE.match(/ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-)?[A-Za-z0-9_-]{30,}/);
+    if (leak) throw new Error('A plaintext key is visible in the page source');
+    const sample = '{"g":"ghp_test","k":"sk-test","w":"https://hook"}';
+    if (xorHexDecrypt(xorHexEncrypt(sample, 'pin-123'), 'pin-123') !== sample) throw new Error('Legacy vault round-trip failed');
+    const v2 = vaultEncryptV2(sample, 'long passphrase');
+    if (vaultDecrypt(v2, 'long passphrase') !== sample) throw new Error('v2 vault round-trip failed');
+    if (vaultDecrypt(v2, 'wrong passphrase') !== null) throw new Error('v2 vault accepted a wrong passphrase');
+    const fmt = ENCRYPTED_VAULT ? (ENCRYPTED_VAULT.indexOf('v2:') === 0 ? 'strong v2' : 'legacy') : 'none';
+    return `Vault present (${fmt} format) • locked=${vaultNeedsUnlock()} • legacy + v2 round-trips OK`;
+  });
+
   check('Beginner Scaffold Prompt Mode & Strict Word/English-GR Guard', () => {
     const rules = buildFixedRulesText(93, 7, 5, 350);
     if (!rules.includes('Beginner Scaffold Vocabulary Rule') || !rules.includes('350') || !rules.includes('WRITTEN STRICTLY IN ENGLISH') || !rules.includes('story sentences ALONE')) {
@@ -36,15 +48,16 @@ function runSelfTest() {
     if (!checkInterlinearQuality(badDraft, 200).grNotEnglish || !checkInterlinearQuality(badDraft, 200).tooShort) {
       throw new Error('Quality guard failed to flag Russian GR or short Russian text');
     }
-    const qUnder = checkInterlinearQuality(shortDraft, 7);
+    const qUnder = checkInterlinearQuality(shortDraft, 8);   // 90% of 8 = 7 words needed
     if (!qUnder.tooShort || qUnder.targetWordCount !== 6 || qUnder.minExpectedWords !== 7) {
-      throw new Error(`Expected 6/7 words to fail strict minimum (got ${qUnder.targetWordCount}/${qUnder.minExpectedWords})`);
+      throw new Error(`Expected 6 words to fail the 90% minimum of 8 (got ${qUnder.targetWordCount}/${qUnder.minExpectedWords})`);
     }
+    if (checkInterlinearQuality(shortDraft, 7).tooShort) throw new Error('6 of 7 words is within the ±10% tolerance and should pass');
     const qExact = checkInterlinearQuality(shortDraft, 6);
     if (qExact.tooShort || qExact.grNotEnglish) {
       throw new Error('Exact minimum length with English GR should pass');
     }
-    return 'Strict 100% target-only length + English GR guard verified';
+    return '±10% target-only length + English GR guard verified';
   });
 
   check('3-Way Gist Conflict Merge & Tombstones', () => {
@@ -98,6 +111,25 @@ function runSelfTest() {
       if (got !== want) throw new Error(`"${lemma}" in "${text}": expected ${want}, got ${got}`);
     }
     return `${cases.length} lemma/inflection cases correct`;
+  });
+
+  check('Do Not Know Queue (FIFO refill within learning cap)', () => {
+    const saved = words;
+    try {
+      words = Array.from({ length: cfg.learningCap }, (_, i) => normalizeWord({ id: `l${i}`, word: `учу${i}`, status: 'learning' }));
+      words.push(normalizeWord({ id: 'q2', word: 'второй', status: 'dont_know', queuedAt: '2026-11-28T00:00:02Z', rank: 1 }));
+      words.push(normalizeWord({ id: 'q1', word: 'первый', status: 'dont_know', queuedAt: '2026-11-28T00:00:01Z', rank: 9 }));
+      if (refillLearningQueueFromDontKnow().length !== 0) throw new Error('Refilled past learningCap');
+      words[0].status = 'known';
+      const pulled = refillLearningQueueFromDontKnow();
+      if (pulled.length !== 1 || pulled[0].id !== 'q1') throw new Error('Oldest queued word was not pulled first');
+      if (!pulled[0].learningStartedAt) throw new Error('Pulled word has no learning start date');
+      const restored = unpackWords(packWords(words)).find(w => w.id === 'q2');
+      if (restored.status !== 'dont_know' || !restored.queuedAt) throw new Error('Queue status lost in packed storage');
+      return `Cap respected • oldest pulled first • queue survives packing`;
+    } finally {
+      words = saved;
+    }
   });
 
   check('Learning Cap Respected on "Again"', () => {

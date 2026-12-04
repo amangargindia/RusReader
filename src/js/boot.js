@@ -38,6 +38,7 @@ window.addEventListener('DOMContentLoaded', () => {
   loadLocal();
   applyEink();
   hydrateSettingsUI();
+  updateVaultBanner();
   setReviewFilter('all');
   switchTab('prompt');
   updateHeaderAndStats();

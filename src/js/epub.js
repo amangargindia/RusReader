@@ -48,7 +48,7 @@ function crc32Bytes(bytes) {
 }
 
 function buildZipStore(entries) {
-  const enc = new TextEncoder();
+  const enc = { encode: utf8EncodeBytes };   // pure-JS UTF-8 (no TextEncoder on old Kindle WebKit)
   const localParts = [];
   const centralParts = [];
   let offset = 0;

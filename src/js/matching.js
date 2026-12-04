@@ -181,7 +181,8 @@ function tokenizeStoryLower(storyBody) {
 function harvestContextSentences(storyBody, learningWords) {
   const sentences = String(storyBody || '')
     .replace(/\r?\n+/g, ' ')
-    .split(/(?<=[.!?…])\s+/)
+    .replace(/([.!?…])\s+/g, '$1\n')   // sentence split without regex lookbehind (old Kindle WebKit)
+    .split('\n')
     .map(s => s.trim())
     .filter(Boolean);
 

@@ -11,7 +11,7 @@ function touchWord(w) {
 
 function normalizeWord(raw) {
   const today = todayStr();
-  const status = ['new', 'learning', 'known'].includes(raw.status) ? raw.status : 'new';
+  const status = WORD_STATUSES.includes(raw.status) ? raw.status : 'new';
   const parsedRank = (raw.rank !== undefined && raw.rank !== null && raw.rank !== '' && !isNaN(Number(raw.rank)))
     ? Number(raw.rank)
     : null;
@@ -52,7 +52,8 @@ function normalizeWord(raw) {
     learningStartedAt: str(raw.learningStartedAt),
     storiesToLearn: cnt(raw.storiesToLearn),
     daysToLearn: cnt(raw.daysToLearn),
-    reviewCount: cnt(raw.reviewCount)
+    reviewCount: cnt(raw.reviewCount),
+    queuedAt: status === 'dont_know' ? str(raw.queuedAt) : ''
   };
 }
 
@@ -103,6 +104,47 @@ function stampGraduation(w, today) {
   const t = today || todayStr();
   w.storiesToLearn = w.learnStoryUses || 0;
   w.daysToLearn = w.learningStartedAt ? daysBetween(w.learningStartedAt, t) : 0;
+}
+
+// ---- Do Not Know queue --------------------------------------------------------------------
+function getSortedDontKnowQueue() {
+  return activeWords().filter(w => w.status === 'dont_know').sort((a, b) => {
+    const qa = a.queuedAt || '', qb = b.queuedAt || '';
+    if (qa && qb && qa !== qb) return qa < qb ? -1 : 1;
+    if (qa && !qb) return -1;
+    if (!qa && qb) return 1;
+    return (a.rank || 999999) - (b.rank || 999999);
+  });
+}
+
+// Moves the oldest queued words into Learning while there are free slots. Returns the promoted words.
+function refillLearningQueueFromDontKnow() {
+  const learningCount = activeWords().filter(w => w.status === 'learning').length;
+  const freeSlots = Math.max(0, cfg.learningCap - learningCount);
+  if (!freeSlots) return [];
+  const today = todayStr();
+  return getSortedDontKnowQueue().slice(0, freeSlots).map(w => {
+    w.status = 'learning';
+    w.reps = 0;
+    w.interval = 0;
+    w.nextReview = today;
+    w.lastReviewed = '';
+    w.graduatedAt = '';
+    stampLearningStart(w, today);
+    touchWord(w);
+    return w;
+  });
+}
+
+function queueAsDontKnow(w) {
+  w.status = 'dont_know';
+  w.queuedAt = w.queuedAt || nowIso();
+  w.reps = 0;
+  w.interval = 0;
+  w.nextReview = '';
+  w.lastReviewed = '';
+  w.graduatedAt = '';
+  touchWord(w);
 }
 
 function normalizeWordList(list) {
@@ -180,6 +222,11 @@ function loadLocal() {
   if (savedCfg) {
     try {
       const parsed = JSON.parse(savedCfg);
+      // Settings saved by the earlier single-file app (leximeter_cfg_v4) used other field names
+      if (parsed.llmEndpoint && !parsed.llmUrl) parsed.llmUrl = parsed.llmEndpoint;
+      if (parsed.stylePrompt && !parsed.customStylePrompt) parsed.customStylePrompt = parsed.stylePrompt;
+      if (parsed.einkMode !== undefined && parsed.eink === undefined) parsed.eink = !!parsed.einkMode;
+      Object.keys(parsed).forEach(k => { if (parsed[k] === '' || parsed[k] === null) delete parsed[k]; });
       cfg = { ...DEFAULT_CFG, ...parsed };
       if (!cfg.llmKey) {
         cfg.llmKey = DEFAULT_CFG.llmKey;
@@ -206,10 +253,13 @@ function loadLocal() {
     cfg = { ...DEFAULT_CFG };
   }
 
+  // Devices that unlocked the PIN vault before pick up a new vault automatically
+  vaultAutoUnlock();
+
   // Headless daily runner (GitHub Actions) injects secrets here; never persisted beyond that browser
   if (typeof window !== 'undefined' && window.__LEXI_OVERRIDES && typeof window.__LEXI_OVERRIDES === 'object') {
     Object.entries(window.__LEXI_OVERRIDES).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== '') cfg[k] = v;
+      if (k.charAt(0) !== '_' && v !== undefined && v !== null && v !== '') cfg[k] = v;
     });
   }
 
@@ -227,6 +277,7 @@ function loadLocal() {
 
   hasUnsyncedCloud = safeGet(STORAGE_DIRTY) === '1';
   hasUnsyncedPrompt = safeGet(STORAGE_PROMPT_DIRTY) === '1';
+  if (refillLearningQueueFromDontKnow().length) hasUnsyncedCloud = true;
 }
 
 function markDirty() {
@@ -246,4 +297,5 @@ function saveLocal(markCloudDirty = false) {
     storageWarned = false;
   }
   updateHeaderAndStats();
+  updateVaultStatusSummary();
 }

@@ -157,33 +157,7 @@ function handleCsvFileUpload(event) {
   };
   setStatus(`Reading ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)...`);
 
-  const finish = (text) => {
-    try {
-      if (!text || !text.trim()) {
-        setStatus('File is empty or could not be decoded.', true);
-        return showToast('CSV file appears empty');
-      }
-      if (/^PK\u0003\u0004/.test(text) || /\.(xlsx|xls|numbers|ods)$/i.test(file.name)) {
-        setStatus('This is a spreadsheet file, not CSV. In Google Sheets/Excel use File → Download → .csv', true);
-        return showToast('Please export as .csv first');
-      }
-      const rows = parseCsvText(text);
-      if (!rows.length) {
-        setStatus('No rows found in file.', true);
-        return showToast('CSV file appears empty');
-      }
-      pendingCsvRows = rows;
-      document.getElementById('chkCsvHeader').checked = looksLikeHeaderRow(rows);
-      document.getElementById('csvImportMode').value = isDemoDataset(words) ? 'replace' : 'merge';
-      document.getElementById('csvFileName').textContent = pendingCsvName;
-      document.getElementById('csvMapperBox').classList.remove('hidden');
-      refreshCsvMapper();
-      setStatus(`Parsed ${rows.length.toLocaleString()} rows. Check the columns below, then tap Import.`);
-    } catch (err) {
-      setStatus(`Could not parse file: ${err.message || err}`, true);
-      showToast('Could not parse CSV');
-    }
-  };
+  const finish = text => loadCsvTextIntoMapper(text, file.name, setStatus);
 
   const reader = new FileReader();
   reader.onerror = () => {
@@ -207,6 +181,49 @@ function handleCsvFileUpload(event) {
     reader.onload = () => finish(String(reader.result || ''));
     reader.readAsText(file, 'UTF-8');
   }
+}
+
+// Shared by the file picker and the "Parse Pasted CSV" box
+function loadCsvTextIntoMapper(text, fileName, setStatus) {
+  try {
+    if (!text || !text.trim()) {
+      setStatus('File is empty or could not be decoded.', true);
+      return showToast('CSV file appears empty');
+    }
+    if (/^PK\u0003\u0004/.test(text) || /\.(xlsx|xls|numbers|ods)$/i.test(fileName)) {
+      setStatus('This is a spreadsheet file, not CSV. In Google Sheets/Excel use File → Download → .csv', true);
+      return showToast('Please export as .csv first');
+    }
+    const rows = parseCsvText(text);
+    if (!rows.length) {
+      setStatus('No rows found in file.', true);
+      return showToast('CSV file appears empty');
+    }
+    pendingCsvRows = rows;
+    document.getElementById('chkCsvHeader').checked = looksLikeHeaderRow(rows);
+    document.getElementById('csvImportMode').value = isDemoDataset(words) ? 'replace' : 'merge';
+    document.getElementById('csvFileName').textContent = pendingCsvName;
+    document.getElementById('csvMapperBox').classList.remove('hidden');
+    refreshCsvMapper();
+    setStatus(`Parsed ${rows.length.toLocaleString()} rows. Check the columns below, then tap Import.`);
+  } catch (err) {
+    setStatus(`Could not parse file: ${err.message || err}`, true);
+    showToast('Could not parse CSV');
+  }
+}
+
+function parseCsvFromTextarea() {
+  const box = document.getElementById('csvPasteInput');
+  const txt = box ? box.value : '';
+  if (!txt.trim()) return showToast('Paste CSV content first');
+  pendingCsvName = 'Pasted CSV';
+  const statusEl = document.getElementById('csvParseStatus');
+  loadCsvTextIntoMapper(txt, 'pasted.csv', (msg, isErr) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = `text-11 ${isErr ? 'c-rose' : 'c-500'}`;
+    statusEl.classList.toggle('hidden', !msg);
+  });
 }
 
 function detectCsvColumns(rows, hasHeader) {
@@ -303,6 +320,7 @@ function normalizeImportedStatus(rawVal) {
   if (!v) return 'new';
   if (['known', 'mastered', 'done', 'true', 'yes', '1', '✓', '✔', 'x', 'знаю', 'известно'].includes(v)) return 'known';
   if (['learning', 'studying', 'active', 'in progress', 'learn', 'учу'].includes(v)) return 'learning';
+  if (['dont_know', 'do not know', "don't know", 'dont know', 'unknown', 'queued', 'queue', 'не знаю'].includes(v)) return 'dont_know';
   return 'new';
 }
 
@@ -411,7 +429,7 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
       rowObj.word = wordVal;
       rowObj.pos = posVal;
       rowObj.meaning = meaningVal || rowObj.meaning || '';
-      rowObj.status = ['new', 'learning', 'known'].includes(String(rowObj.status || '').toLowerCase())
+      rowObj.status = WORD_STATUSES.includes(String(rowObj.status || '').toLowerCase())
         ? String(rowObj.status).toLowerCase() : statusVal;
       if (rowObj.rank === undefined) rowObj.rank = rankVal;
       const restored = normalizeWord(rowObj);
@@ -449,7 +467,7 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
     }
 
     if (statusVal === 'learning') {
-      if (learningNow >= learningCap) { statusVal = 'new'; cappedCount++; } else learningNow++;
+      if (learningNow >= learningCap) { statusVal = 'dont_know'; cappedCount++; } else learningNow++;
     }
     const newW = normalizeWord({
       id: genWordId(),
@@ -466,6 +484,7 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
       learningStartedAt: statusVal === 'learning' ? today : '',
       createdAt: today,
       graduatedAt: statusVal === 'known' ? today : '',
+      queuedAt: statusVal === 'dont_know' ? new Date(Date.now() + addedCount).toISOString() : '',
       updatedAt: statusVal === 'new' ? freshTs : ts
     });
     working.push(newW);
@@ -516,7 +535,7 @@ async function confirmCsvImport() {
   const summary = mode === 'merge'
     ? `Smart Merge: +${res.addedCount.toLocaleString()} new, ${res.updatedCount.toLocaleString()} updated (SRS preserved)`
     : `Imported ${res.addedCount.toLocaleString()} words!`;
-  const capNote = res.cappedCount ? ` ${res.cappedCount} "learning" rows imported as New (learning cap ${cfg.learningCap}).` : '';
+  const capNote = res.cappedCount ? ` ${res.cappedCount} "learning" rows queued as Do Not Know (learning cap ${cfg.learningCap}): they move into Learning as slots free up.` : '';
   const stEl = document.getElementById('csvParseStatus');
   if (stEl) { stEl.textContent = summary + capNote; stEl.className = 'text-11 c-emerald'; }
   showToast(summary);

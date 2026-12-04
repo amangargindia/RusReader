@@ -1,0 +1,107 @@
+// Feature tests for the built page: old-browser mode (modern APIs removed), story continuation,
+// Build Prompt Only / Mark Plan Read, Do Not Know queue UI and word-list pages. Network is mocked.
+// Usage: node tests/features.cjs [path/to/page.html]
+const path = require('path');
+const launch = require('./launch.cjs');
+const APP = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'index.html'));
+let failed = 0;
+const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${label}${extra ? ' — ' + extra : ''}`); if (!cond) failed++; };
+
+(async () => {
+  const browser = await launch();
+  const ctx = await browser.newContext();
+  let llmCalls = 0;
+  await ctx.route('**/*', route => {
+    const url = route.request().url();
+    if (url.startsWith('file:')) return route.continue();
+    if (url.includes('openai.com')) {
+      llmCalls++;
+      const body = JSON.parse(route.request().postData());
+      const isContinuation = body.messages.length > 2;
+      const n = isContinuation ? 30 : 12;   // first draft 12 blocks (~84 words) is short; continuation adds 30 more
+      const blocks = [];
+      for (let i = 0; i < n; i++) blocks.push(`Мы идём в [[дом]] и видим кота ${isContinuation ? 'снова' : 'утром'}.\nEN: We go to the house and see a cat.\nGR: "идём" is first person plural of "идти".`);
+      const content = (isContinuation ? '' : '# Короткая история\n\n') + blocks.join('\n\n') + '\n\nOff-list words: ' + (isContinuation ? 'кот' : 'none');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }] }) });
+    }
+    return route.fulfill({ status: 404, body: '' });
+  });
+  // Old-browser mode: remove modern APIs before the page runs; the polyfills must fill them in.
+  // (Playwright's own helpers need the native Map/Set, so the page's view is checked through console output
+  //  and the natives are handed back to Playwright afterwards.)
+  await ctx.addInitScript(() => {
+    const keep = { Map: window.Map, Set: window.Set };
+    ['fetch', 'Promise', 'Map', 'Set', 'TextEncoder', 'TextDecoder', 'AbortController'].forEach(k => { try { delete window[k]; if (k in window) window[k] = undefined; } catch (_) {} });
+    const removed = ['fetch', 'Promise', 'Map', 'Set'].filter(k => typeof window[k] === 'undefined');
+    window.addEventListener('load', () => {
+      const m = new window.Map([[1, 2]]);
+      console.log('OLDMODE ' + JSON.stringify({ removed, fetch: typeof fetch, promise: typeof Promise, map: m.get(1) === 2, set: typeof Set, banner: document.getElementById('jsErrorBanner').textContent, words: typeof words !== 'undefined' && words.length }));
+      Object.keys(keep).forEach(k => { if (!window[k]) window[k] = keep[k]; });
+    });
+  });
+  const p = await ctx.newPage();
+  const errors = [];
+  let oldMode = null;
+  p.on('pageerror', e => errors.push(e.message));
+  p.on('console', m => { if (m.text().startsWith('OLDMODE ')) oldMode = JSON.parse(m.text().slice(8)); });
+  await p.goto(APP);
+  await p.waitForTimeout(800);
+  const env = oldMode || {};
+  ok(env.removed && env.removed.length === 4 && env.fetch === 'function' && env.promise === 'function' && env.map && !env.banner && env.words > 0, 'Runs without native fetch/Promise/Map/Set (polyfilled)', JSON.stringify(env));
+  const audit = await p.evaluate(() => { runSelfTest(); return document.querySelector('#selfTestOutput > div').textContent; });
+  ok(/0 failed/.test(audit), 'In-app audit passes in old-browser mode', audit);
+
+  // ---- Build Prompt Only must not change anything until "Mark Plan Read"
+  await p.evaluate(() => { cfg.learningCap = 10; document.getElementById('inpNewCount').value = 3; });
+  const before = await p.evaluate(() => ({ learning: activeWords().filter(w => w.status === 'learning').length, prio: activeWords().reduce((s, w) => s + (w.priorityCount || 0), 0) }));
+  await p.click('text=Build Prompt Only');
+  const mid = await p.evaluate(() => ({ learning: activeWords().filter(w => w.status === 'learning').length, prio: activeWords().reduce((s, w) => s + (w.priorityCount || 0), 0), prompt: document.getElementById('promptText').value.length, btn: !document.getElementById('markPlanReadBtn').classList.contains('hidden') }));
+  ok(mid.prompt > 100 && mid.learning === before.learning && mid.prio === before.prio && mid.btn, 'Build Prompt Only shows the prompt without committing', JSON.stringify({ before, mid }));
+  await p.click('#markPlanReadBtn');
+  const after = await p.evaluate(() => ({ learning: activeWords().filter(w => w.status === 'learning').length, prio: activeWords().reduce((s, w) => s + (w.priorityCount || 0), 0) }));
+  ok(after.prio > before.prio, 'Mark Plan Read commits the plan (rotation counters updated)', JSON.stringify(after));
+
+  // ---- Short story is continued rather than rejected (±10% tolerance)
+  await p.evaluate(() => { cfg.llmKey = 'sk-test-dummy'; cfg.kindleWebhookUrl = ''; cfg.kindleRelayMode = 'webhook'; document.getElementById('inpStoryLength').value = 150; cfg.storyLengthWords = 150; });
+  const gen = await p.evaluate(() => generateStoryDirect(false, { forceEmail: false }));
+  ok(gen.ok && gen.words >= 135 && llmCalls === 2, 'Short draft extended with a continuation', JSON.stringify(gen) + ` llmCalls=${llmCalls}`);
+  const prompt = await p.evaluate(() => planPromptSession(true).prompt);
+  ok(/168–192 words/.test(prompt) && /never fewer than 135/.test(prompt), 'Prompt asks for 112–128% and accepts 90%');
+
+  // ---- Do Not Know queue through the Sort tab
+  await p.evaluate(() => {
+    cfg.learningCap = activeWords().filter(w => w.status === 'learning').length;   // learning full
+    switchTab('sort');
+  });
+  const q = await p.evaluate(() => {
+    const before = activeWords().filter(w => w.status === 'dont_know').length;
+    sortDecision('learning');
+    const queued = activeWords().filter(w => w.status === 'dont_know');
+    const stat = document.getElementById('statDontKnow').textContent;
+    const firstLearning = activeWords().find(w => w.status === 'learning');
+    switchTab('review');
+    // graduating a learning word frees a slot and pulls the queued word in
+    currentReviewCard = firstLearning; isCardFlipped = true; rateCard('graduate');
+    return { before, after: queued.length, stat, queuedWord: queued[0] && queued[0].word, nowLearning: queued[0] && words.find(w => w.id === queued[0].id).status };
+  });
+  ok(q.after === q.before + 1 && q.stat === String(q.after) && q.nowLearning === 'learning', 'Do Not Know: queued when full, pulled in after a graduation', JSON.stringify(q));
+
+  // ---- Word list pages
+  await p.evaluate(() => switchTab('sort'));
+  const pages = await p.evaluate(() => {
+    const rows = () => document.querySelectorAll('#wordListContainer .word-row').length;
+    const first = rows(); const info1 = document.getElementById('listPageInfo').textContent;
+    changeListPage(1);
+    return { first, info1, info2: document.getElementById('listPageInfo').textContent, total: activeWords().length };
+  });
+  ok(pages.total <= 40 ? pages.first === pages.total : (pages.first === 40 && /Page 2/.test(pages.info2)), 'Word list shows 40 per page', JSON.stringify(pages));
+
+  // ---- Tab names
+  const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
+  ok(tabs === 'Read,Sort,Review,Setup', 'Tabs: Read, Sort, Review, Setup', tabs);
+
+  ok(errors.length === 0, 'No page errors', errors.join(' | '));
+  await browser.close();
+  console.log(failed ? `${failed} feature check(s) failed` : 'All feature checks passed');
+  process.exit(failed ? 1 : 0);
+})();

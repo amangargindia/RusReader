@@ -46,6 +46,9 @@ function updateHeaderAndStats() {
   const allKnown = live.filter(w => w.status === 'known').length;
   const allLearning = live.filter(w => w.status === 'learning').length;
   const allNew = live.filter(w => w.status === 'new').length;
+  const allQueued = live.filter(w => w.status === 'dont_know').length;
+  const coreQueued = coreWords.filter(w => w.status === 'dont_know').length;
+  const queuedPct = coreWords.length ? Math.round((coreQueued / coreTotal) * 100) : 0;
   const dueCount = live.filter(isDueForReview).length;
 
   const knownPct = coreWords.length ? Math.round((coreKnown / coreTotal) * 100) : 0;
@@ -54,6 +57,10 @@ function updateHeaderAndStats() {
   document.getElementById('meterPct').textContent = `${knownPct}%`;
   document.getElementById('barKnown').style.width = `${knownPct}%`;
   document.getElementById('barLearning').style.width = `${learnPct}%`;
+  const barQ = document.getElementById('barDontKnow');
+  if (barQ) barQ.style.width = `${queuedPct}%`;
+  const statQ = document.getElementById('statDontKnow');
+  if (statQ) statQ.textContent = allQueued;
 
   document.getElementById('statKnown').textContent = allKnown;
   document.getElementById('statLearning').textContent = `${allLearning}/${cfg.learningCap}`;

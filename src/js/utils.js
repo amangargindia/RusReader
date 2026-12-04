@@ -1,6 +1,24 @@
 // LexiMeter: Small helpers: ids, dates, escaping, toasts, clipboard, safe localStorage.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
+// Pure-JS UTF-8 codec: works on every Kindle WebKit without TextEncoder/TextDecoder
+function utf8EncodeBytes(str) {
+  const s = unescape(encodeURIComponent(String(str === null || str === undefined ? '' : str)));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function utf8DecodeBytes(bytes) {
+  try {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return decodeURIComponent(escape(bin));
+  } catch (e) {
+    return null;
+  }
+}
+
 function nowIso() {
   return new Date().toISOString();
 }

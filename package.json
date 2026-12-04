@@ -3,11 +3,17 @@
   "private": true,
   "description": "LexiMeter: comprehensible-input Russian reader with SRS and Kindle delivery",
   "scripts": {
-    "build": "node tools/build-single.mjs",
-    "test": "node tests/selftest.cjs && node tests/e2e.cjs",
-    "test:single": "node tools/build-single.mjs && node tests/selftest.cjs dist/leximeter.html"
+    "build": "node tools/build.mjs",
+    "test": "node tools/build.mjs && node tests/selftest.cjs && node tests/features.cjs && node tests/e2e.cjs",
+    "test:src": "node tests/selftest.cjs src/index.html"
   },
   "devDependencies": {
-    "playwright": "^1.40.0"
+    "@babel/core": "^7.26.0",
+    "@babel/preset-env": "^7.26.0",
+    "acorn": "^8.14.0",
+    "core-js": "^3.39.0",
+    "esbuild": "^0.24.0",
+    "playwright": "^1.40.0",
+    "whatwg-fetch": "^3.6.20"
   }
 }

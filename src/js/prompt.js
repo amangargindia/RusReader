@@ -37,7 +37,6 @@ function refreshFixedPromptPreview() {
 }
 
 function syncQuickKindlePrefs() {
-  cfg.autoEmailKindle = document.getElementById('chkAutoEmailKindle').checked;
   cfg.includeGlossary = document.getElementById('chkIncludeGlossary').checked;
   saveLocal(false);
 }
@@ -98,7 +97,7 @@ async function saveAndSyncPromptGist() {
 }
 
 function planPromptSession(reuseLastBatch = false) {
-  const live = activeWords();
+  let live = activeWords();
   const wantNew = Math.max(0, parseInt(document.getElementById('inpNewCount').value, 10) || 0);
   const wantKnown = Math.max(1, parseInt(document.getElementById('inpKnownCount').value, 10) || 35);
   const targetPct = Math.min(30, Math.max(1, parseInt(document.getElementById('inpTargetPct').value, 10) || 7));
@@ -117,6 +116,11 @@ function planPromptSession(reuseLastBatch = false) {
     activeLearning = live.filter(w => learnSet.has(w.id));
     pickedKnown = live.filter(w => knownSet.has(w.id));
   } else {
+    // Queued "Do Not Know" words always get free Learning slots before brand-new words
+    if (refillLearningQueueFromDontKnow().length) {
+      saveLocal(true);
+      live = activeWords();
+    }
     const currentLearning = live.filter(w => w.status === 'learning');
     const freeSlots = Math.max(0, cfg.learningCap - currentLearning.length);
     const toPromoteCount = Math.min(wantNew, freeSlots);
@@ -139,6 +143,9 @@ function planPromptSession(reuseLastBatch = false) {
       pickedKnown = shuffledKnown
         .sort((a, b) => (a.tally || 0) - (b.tally || 0) || (a.lastPriorityAt || '').localeCompare(b.lastPriorityAt || ''))
         .slice(0, wantKnown);
+    } else if (knownMode === 'top') {
+      // Top rank first: the most frequent known words (rank 1, 2, 3 ...)
+      pickedKnown = shuffledKnown.slice().sort((a, b) => (a.rank || 999999) - (b.rank || 999999)).slice(0, wantKnown);
     } else if (knownMode === 'random') {
       pickedKnown = shuffledKnown.slice(0, wantKnown);
     } else {
@@ -154,7 +161,9 @@ function planPromptSession(reuseLastBatch = false) {
   const knownRatio = 100 - targetPct;
   const totalKnownAvailable = live.filter(w => w.status === 'known').length;
   const storyLen = getStoryLengthWords();
-  const lengthHint = `Strict Length Target: Write at least ${storyLen} words of ${cfg.language} story sentences ONLY (count ONLY the ${cfg.language} lines; the EN: translations and GR: English grammar notes are additional and do NOT count toward the ${storyLen}-word target). Keep the story simple and concrete. Repeat each LEARNING WORD 2–4 times naturally.`;
+  const aimLow = Math.round(storyLen * LENGTH_AIM_LOW), aimHigh = Math.round(storyLen * LENGTH_AIM_HIGH);
+  const minFloor = Math.max(1, Math.floor(storyLen * LENGTH_TOLERANCE_MIN));
+  const lengthHint = `Strict Length Target: Write ${aimLow}–${aimHigh} words of ${cfg.language} story sentences ONLY (never fewer than ${minFloor}; target ${storyLen} ±10%). Count ONLY the ${cfg.language} lines; the EN: translations and GR: English grammar notes are additional and do NOT count toward the ${storyLen}-word target). Keep the story simple and concrete. Repeat each LEARNING WORD 2–4 times naturally.`;
 
   const learnListText = activeLearning.length
     ? activeLearning.map(w => {
@@ -263,6 +272,38 @@ function commitPromptPlan(plan, verifiedStoryBody = null) {
   }
 
   return verifiedKnownHits;
+}
+
+// Build Prompt Only: shows the prompt without changing anything. Nothing is counted until you either
+// paste the story back (Build Kindle EPUB) or tap "Mark Plan Read".
+function buildPromptOnly() {
+  const plan = planPromptSession(false);
+  pendingManualPlan = plan;
+  showPromptOutput(plan);
+  document.getElementById('markPlanReadBtn').classList.remove('hidden');
+  showToast(`Prompt built (${plan.activeLearning.length} learning + ${plan.pickedKnown.length} known). Copy it, then paste the story back or tap Mark Plan Read.`);
+}
+
+function commitManualPromptPlan(silent = false) {
+  if (!pendingManualPlan) return silent ? null : showToast('Build a prompt first');
+  const plan = pendingManualPlan;
+  pendingManualPlan = null;
+  commitPromptPlan(plan, null);
+  saveLocal(true);
+  const btn = document.getElementById('markPlanReadBtn');
+  if (btn) btn.classList.add('hidden');
+  renderAllViews();
+  if (!silent) showToast(`Plan marked read: ${plan.promoted.length} new learning word(s), ${plan.pickedKnown.length} known words rotated`);
+  return plan;
+}
+
+function showPromptOutput(plan) {
+  document.getElementById('outLearnCount').textContent = plan.activeLearning.length;
+  document.getElementById('outLearnPills').innerHTML = plan.activeLearning.length
+    ? plan.activeLearning.map(w => `<span class="pill pill-amber">${escapeHtml(w.word)}</span>`).join('')
+    : '<span class="text-xs c-400">No active learning words</span>';
+  document.getElementById('promptText').value = plan.prompt;
+  document.getElementById('promptOutputCard').classList.remove('hidden');
 }
 
 function generateCopyPrompt(reuseLastBatch = false) {

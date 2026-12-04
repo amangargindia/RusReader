@@ -235,8 +235,9 @@ function rateCard(rating) {
   const w = currentReviewCard;
   const today = todayStr();
 
-  saveUndo('review', w);
+  saveUndo('review', [w, getSortedDontKnowQueue()[0]]);
   const outcome = applyCardRating(w, rating, today, practiceAheadMode);
+  const pulled = outcome === 'graduated' ? refillLearningQueueFromDontKnow() : [];
 
   if (outcome === 'again' || outcome === 'again_kept_known') {
     practiceAheadDoneIds.delete(w.id);
@@ -247,7 +248,11 @@ function rateCard(rating) {
   } else {
     sessionRequeueOrder.delete(w.id);
     if (practiceAheadMode) practiceAheadDoneIds.add(w.id);
-    if (outcome === 'graduated') showToast(`"${w.word}" graduated to Known!`);
+    if (outcome === 'graduated') {
+      showToast(pulled.length
+        ? `"${w.word}" learned! Pulled ${pulled.map(p => `"${p.word}"`).join(', ')} from Do Not Know into Learning`
+        : `"${w.word}" graduated to Known!`);
+    }
     else if (outcome === 'known_practiced_same_day') showToast('Practiced — interval already updated today');
   }
 

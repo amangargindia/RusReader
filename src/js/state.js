@@ -9,7 +9,13 @@ const STORAGE_DIRTY = 'leximeter_dirty_v5';
 
 const STORAGE_PROMPT_DIRTY = 'leximeter_prompt_dirty_v5';
 
+// Story length: accept 90%+ of the requested words; ask the model for 112–128% so it lands in range
+const LENGTH_TOLERANCE_MIN = 0.9;
+const LENGTH_AIM_LOW = 1.12;
+const LENGTH_AIM_HIGH = 1.28;
 const APP_URL = 'https://amangargindia.github.io/RusReader/';
+const GIST_DATA_FILE = 'leximeter_data_v5.json';          // packed v5 word database
+const GIST_LEGACY_DATA_FILE = 'leximeter_data.json';      // written by older app versions (read + merged only)
 
 // Every column stored per word (Gist DB, localStorage & CSV backup). Order = compact pack order.
 const WORD_FIELDS = [
@@ -17,7 +23,7 @@ const WORD_FIELDS = [
   'tally', 'reps', 'lapses', 'easeFactor', 'interval', 'nextReview', 'lastSeen', 'lastReviewed',
   'createdAt', 'graduatedAt', 'updatedAt', 'deleted',
   'priorityCount', 'lastPriorityAt', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits',
-  'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount'
+  'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount', 'queuedAt'
 ];
 
 const WORD_DEFAULTS = {
@@ -25,8 +31,11 @@ const WORD_DEFAULTS = {
   tally: 0, reps: 0, lapses: 0, easeFactor: 2.5, interval: 0, nextReview: '', lastSeen: '', lastReviewed: '',
   graduatedAt: '', deleted: false,
   priorityCount: 0, lastPriorityAt: '', storyUses: 0, storyHits: 0, learnStoryUses: 0, learnHits: 0,
-  lastStoryAt: '', learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0
+  lastStoryAt: '', learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0, queuedAt: ''
 };
+
+// Word statuses. dont_know = "Do Not Know" queue: waits (oldest first) for a free Learning slot.
+const WORD_STATUSES = ['new', 'dont_know', 'learning', 'known'];
 
 const COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount'];
 
@@ -48,7 +57,7 @@ const DEFAULT_CFG = {
   gradReps: 3,
   storyLengthWords: 250,
   rulesUpdatedAt: '',
-  eink: false,
+  eink: true,             // E-Ink mode on by default (Kindle)
   sortHideMeanings: true,
   autoEmailKindle: true,
   includeGlossary: true,
@@ -129,7 +138,8 @@ let lastOffListWords = [];
 
 let undoSnapshot = { sort: null, review: null };
 
-let listLimit = 60;
+const LIST_PAGE_SIZE = 40;
+let listPage = 0;
 
 let editingWordId = null;
 
@@ -154,3 +164,5 @@ let listSearchTimer = null;
 let dailyRunning = false;
 
 let dailyRetryAfter = 0;
+let remoteLegacyData = null;
+let pendingManualPlan = null;   // built with "Build Prompt Only", not yet committed

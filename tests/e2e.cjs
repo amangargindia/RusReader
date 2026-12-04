@@ -27,12 +27,12 @@ const utf16Path = path.join(DIR, 'utf16 list.csv');
 fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(rows.slice(1, 200).join('\n').replace(/,/g, '\t'), 'utf16le')]));
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await require('./launch.cjs')();
   const ctx = await browser.newContext({ acceptDownloads: true });
   // Keys are never in the source: inject dummy ones (all endpoints below are mocked)
   const TEST_KEYS = { llmKey: 'sk-test', gistToken: 'test-token', kindleWebhookUrl: 'https://cloud.activepieces.com/api/v1/webhooks/test' };
   await ctx.addInitScript(k => { window.__LEXI_OVERRIDES = k; }, TEST_KEYS);
-  const gist = { data: null, prompt: null };
+  const gist = { data: null, prompt: null, files: {} };
   const webhookCalls = [];
   const llmPrompts = [];
   const external = new Set();
@@ -47,13 +47,14 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
       if (req.method() === 'PATCH') {
         const body = JSON.parse(req.postData());
         for (const [name, f] of Object.entries(body.files)) {
-          if (isPrompt) gist.prompt = { name, content: f.content }; else gist.data = f.content;
+          if (isPrompt) gist.prompt = { name, content: f.content };
+          else { gist.files[name] = f.content; if (name === 'leximeter_data_v5.json') gist.data = f.content; }
         }
         return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
       }
       const files = {};
       if (isPrompt && gist.prompt) files[gist.prompt.name] = { content: gist.prompt.content };
-      if (!isPrompt && gist.data) files['leximeter_data.json'] = { content: gist.data };
+      if (!isPrompt) Object.keys(gist.files).forEach(n => { files[n] = { content: gist.files[n] }; });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files }) });
     }
     if (url.includes('openai.com')) {
@@ -111,7 +112,16 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   }));
   console.log('AFTER IMPORT', afterImport.n, 'localStorage chars', afterImport.lsWordsChars, JSON.stringify(afterImport.sample));
   await page.waitForTimeout(500);
-  console.log('GIST data chars', gist.data && gist.data.length, 'parsed words', gist.data && JSON.parse(gist.data).packed.rows.length);
+  console.log('GIST data chars', gist.data && gist.data.length, 'parsed words', gist.data && JSON.parse(gist.data).packed.rows.length, 'files', Object.keys(gist.files).join(','));
+
+  // ---- An old app version (still cached on another device) writes the legacy file: its newer edit must merge in
+  const legacyWord = await page.evaluate(() => { const w = activeWords().find(x => x.rank === 7); return { ...w }; });
+  gist.files['leximeter_data.json'] = JSON.stringify({ schema: 4, updatedAt: new Date().toISOString(),
+    words: [{ ...legacyWord, status: 'dont_know', queuedAt: new Date().toISOString(), meaning: 'edited on old device', updatedAt: new Date(Date.now() + 5000).toISOString() }] });
+  await page.evaluate(() => syncWithGist(true));
+  const legacyRes = await page.evaluate(() => { const w = activeWords().find(x => x.rank === 7); return { meaning: w.meaning, status: w.status, n: activeWords().length }; });
+  console.log('LEGACY MERGE', JSON.stringify(legacyRes), 'v5 file updated:', JSON.parse(gist.files['leximeter_data_v5.json']).packed.rows.length);
+  if (legacyRes.meaning !== 'edited on old device' || legacyRes.n !== 10000) { console.log('FAIL legacy merge'); process.exitCode = 1; }
 
   // ---- UTF-16 tab file
   await page.setInputFiles('#csvFileInput', utf16Path);
@@ -210,7 +220,7 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
     if (url.startsWith('file:')) return route.continue();
     if (url.includes('api.github.com/gists/') && route.request().method() === 'GET') {
       const isPrompt = url.includes('4ae4602f');
-      const files = {}; if (!isPrompt) files['leximeter_data.json'] = { content: gist.data };
+      const files = {}; if (!isPrompt) Object.keys(gist.files).forEach(n => { files[n] = { content: gist.files[n] }; });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ files }) });
     }
     return route.fulfill({ status: 200, body: '{}' });
