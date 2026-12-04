@@ -132,6 +132,11 @@
           <span class="text-11 c-400">None → Max. Higher = more careful grammar notes and word control, but slower and more tokens. Medium is the model's default.</span>
         </label>
 
+        <label class="flex items-center gap-2">
+          <input id="chkPromptCache" type="checkbox" checked onchange="onPromptCacheChange()" />
+          <span class="text-xs">Prompt caching <span class="c-400">(OpenAI: the fixed rules and your known-word list are cached for 30 min; the retries, extension and repair of a story then cost ~90% less input. Off = no cache charges at all.)</span></span>
+        </label>
+
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
             <span class="field-label">Priority Selection</span>

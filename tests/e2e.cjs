@@ -90,12 +90,13 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
     }
     if (url.includes('openai.com')) {
       const body = JSON.parse(req.postData());
-      if (/morphology/.test(body.messages[0].content)) {   // off-list judge: every form is its own unlisted word
-        const results = body.messages[1].content.split('\n').map(l => l.match(/^(\d+)\. (\S+) — /)).filter(Boolean)
+      const txt = c => (typeof c === 'string' ? c : (c || []).map(b => b.text).join(''));   // content may be cache-breakpoint blocks
+      if (/morphology/.test(txt(body.messages[0].content))) {   // off-list judge: every form is its own unlisted word
+        const results = txt(body.messages[1].content).split('\n').map(l => l.match(/^(\d+)\. (\S+) — /)).filter(Boolean)
           .map(m => ({ n: Number(m[1]), form: m[2], lemma: m[2], kind: 'word', meaning: 'm' }));
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }) });
       }
-      const prompt = body.messages[1].content;
+      const prompt = txt(body.messages[1].content);
       llmPrompts.push(prompt);
       const learn = (prompt.match(/LEARNING WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '';
       const known = (prompt.match(/KNOWN WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '';

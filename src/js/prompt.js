@@ -28,14 +28,16 @@ function learningRepeatRange(storyLength, learningCount, targetPct) {
   return { lo, hi: Math.min(10, lo + 2) };
 }
 
-// PROMPT CACHING. The API caches the longest unchanged START of a request (OpenAI: prompts of 1024+ tokens,
-// matched in 128-token steps) and bills cached input tokens at a fraction of the price. One changed character
-// ends the cached part there. So every request is laid out from "never changes" to "changes every story":
-//   system message: role + task → FIXED RULES (no numbers in them) → free grammar words → story style →
-//                   KNOWN WORDS (every known word, in the order they became known: new ones are appended at the end)
-//   user message:   topic, STORY SETTINGS (length, repeats, coverage), learning words, priority known words
-// Nothing that changes per story may move into the system message. Retries, continuations and repairs append to
-// the end of this same request, so they reuse the whole cached prefix.
+// PROMPT CACHING. OpenAI caches the START of a request up to a cache breakpoint (1024+ tokens) and bills reads at
+// 0.1x the input price, writes at 1.25x. Measured on gpt-6-luna (tests/real.cjs): a cached prefix is only found
+// again at a breakpoint, never part-way through one, and the default (implicit) breakpoint sits at the very end of
+// each request, so the story text of follow-up calls gets written (1.25x) and never read. So the app sets explicit
+// breakpoints (story.js) at the end of each part below, ordered from "never changes" to "changes every story":
+//   system part 1: role + task → FIXED RULES (no numbers in them) → free grammar words → story style
+//   system part 2: KNOWN WORDS (every known word, in the order they became known: new ones go at the end)
+//   user message:  topic, STORY SETTINGS (length, repeats, coverage), learning words, priority known words
+// A graduation only misses part 2; a new story only misses the user message. Retries, continuations and repairs
+// send this same request first, so they read all three parts; what comes after them is never written to cache.
 
 // Static rules: identical for every story (only the language and the beginner switch change them)
 function buildStaticRulesText(lang, isBeginnerScaffold) {
@@ -254,11 +256,11 @@ function planPromptSession(reuseLastBatch = false) {
       ? `FREE GRAMMAR WORDS — the only other words that may be used (in all their forms), untagged:\n${RU_GRAMMAR_WORDS.filter((w, i, a) => a.indexOf(w) === i).join(', ')}\n`
       : null,
     `STORY STYLE:`,
-    styleSection,
-    allKnown.length ? `` : null,
-    allKnown.length ? `KNOWN WORDS — every word the reader knows, in the order they learned them. Use them in any form, untagged; prefer the PRIORITY KNOWN WORDS from the user's message:` : null,
-    allKnown.length ? allKnown.map(w => w.word).join(', ') : null
+    styleSection
   ].filter(x => x !== null).join('\n');
+  const knownPart = allKnown.length
+    ? `\n\nKNOWN WORDS — every word the reader knows, in the order they learned them. Use them in any form, untagged; prefer the PRIORITY KNOWN WORDS from the user's message:\n${allKnown.map(w => w.word).join(', ')}`
+    : '';
 
   // Changes every story: kept after the cached prefix
   const user = [
@@ -274,9 +276,14 @@ function planPromptSession(reuseLastBatch = false) {
     `Write the story now, following the FIXED RULES.`
   ].filter(x => x !== null).join('\n');
 
-  const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
+  // parts: the cache breakpoints (story.js); content is always the parts joined
+  const systemParts = knownPart ? [system, knownPart] : [system];
+  const messages = [
+    { role: 'system', content: systemParts.join(''), parts: systemParts, cache: true },
+    { role: 'user', content: user, cache: true }
+  ];
   // The whole prompt as one text: shown for copy-paste and kept in the story history
-  const prompt = `${system}\n\n${user}`;
+  const prompt = `${messages[0].content}\n\n${user}`;
 
   const title = topic ? `${cfg.language}: ${topic.slice(0, 48)}` : `${cfg.language} Reader (${today})`;
 

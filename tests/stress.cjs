@@ -57,7 +57,8 @@ async function newDevice(browser, label) {
     if (url.includes('leximeter-sync')) { const r = cloudHandler(req); return route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body) }); }
     if (url.includes('openai.com')) {   // off-list judge: every suspect is its own unlisted word
       const body = JSON.parse(req.postData());
-      const results = body.messages[1].content.split('\n').map(l => l.match(/^(\d+)\. (\S+) — /)).filter(Boolean)
+      const txt = c => (typeof c === 'string' ? c : (c || []).map(b => b.text).join(''));   // content may be cache-breakpoint blocks
+      const results = txt(body.messages[1].content).split('\n').map(l => l.match(/^(\d+)\. (\S+) — /)).filter(Boolean)
         .map(m => ({ n: Number(m[1]), form: m[2], lemma: m[2], kind: 'word', meaning: 'm' }));
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }) });
     }

@@ -47,18 +47,20 @@ function abortStoryGeneration() {
   }
 }
 
-// ---- One chat-completions request, with OpenAI prompt caching switched on
-// prompt_cache_key keeps requests that share a prefix on the same cache; prompt_cache_retention "24h" keeps the
-// cached prefix for a day (the default in-memory cache lasts minutes, too short for one story a day). Only sent to
-// api.openai.com. If a model rejects either parameter, the app remembers that per model and stops sending it.
+// ---- One chat-completions request, with OpenAI prompt caching
+// Measured on gpt-6-luna with real calls (2026-12-04): Chat Completions accepts explicit cache breakpoints
+// (prompt_cache_options.mode "explicit" + prompt_cache_breakpoint on a text block); the cache lives 30 minutes
+// ("12h" is refused there); explicit mode with no breakpoints writes and reads nothing (= caching off).
+// Modes: 'explicit' (breakpoints on the messages marked cache: true), 'off' (Setup checkbox unticked),
+// 'plain' (other providers, or a model that refused the parameters once: plain request, provider default).
 const LLM_CACHE_PARAMS_KEY = 'lexi_llm_cache_params';
 
-function llmCacheParamsFor(model) {
-  if (!/(^|\/\/)api\.openai\.com\//i.test(cfg.llmUrl || '')) return 'none';
+function llmCacheMode(model) {
+  if (!/(^|\/\/)api\.openai\.com\//i.test(cfg.llmUrl || '')) return 'plain';
   try {
-    const m = JSON.parse(localStorage.getItem(LLM_CACHE_PARAMS_KEY) || '{}');
-    return m[model] === 'key' || m[model] === 'none' ? m[model] : 'full';
-  } catch (_) { return 'full'; }
+    if (JSON.parse(localStorage.getItem(LLM_CACHE_PARAMS_KEY) || '{}')[model] === 'plain') return 'plain';
+  } catch (_) {}
+  return cfg.promptCaching === false ? 'off' : 'explicit';
 }
 
 function rememberLlmCacheParams(model, level) {
@@ -69,11 +71,24 @@ function rememberLlmCacheParams(model, level) {
   } catch (_) {}
 }
 
+// The API body for a mode. Messages may carry app-only fields (parts, cache), which never reach the API.
+function shapeLlmRequest(reqBody, mode, cacheKey) {
+  const body = Object.assign({}, reqBody);
+  body.messages = reqBody.messages.map(m => {
+    const parts = m.parts || [m.content];
+    if (mode !== 'explicit' || !m.cache) return { role: m.role, content: parts.join('') };
+    return { role: m.role, content: parts.map(t => ({ type: 'text', text: t, prompt_cache_breakpoint: { mode: 'explicit' } })) };
+  });
+  if (mode !== 'plain') body.prompt_cache_options = { mode: 'explicit' };
+  if (mode === 'explicit' && cacheKey) body.prompt_cache_key = cacheKey;
+  return body;
+}
+
 // Token use of one story run, summed over every call (draft, retries, repair, off-list judge)
 let llmUsageRun = null;
 
 function newLlmUsageTally() {
-  return { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, reasoning_tokens: 0, total_tokens: 0 };
+  return { calls: 0, prompt_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, completion_tokens: 0, reasoning_tokens: 0, total_tokens: 0 };
 }
 
 function addLlmUsage(u) {
@@ -83,6 +98,7 @@ function addLlmUsage(u) {
   llmUsageRun.calls++;
   llmUsageRun.prompt_tokens += n(u.prompt_tokens);
   llmUsageRun.cached_tokens += n(pd.cached_tokens);
+  llmUsageRun.cache_write_tokens += n(pd.cache_write_tokens);
   llmUsageRun.completion_tokens += n(u.completion_tokens);
   llmUsageRun.reasoning_tokens += n(cd.reasoning_tokens);
   llmUsageRun.total_tokens += n(u.total_tokens) || (n(u.prompt_tokens) + n(u.completion_tokens));
@@ -108,20 +124,14 @@ async function postChatCompletion(reqBody, signal, cacheKey) {
     try { data = await res.json(); } catch (_) {}
     return { res, data };
   };
-  const withCache = level => {
-    if (!cacheKey || level === 'none') return reqBody;
-    const b = Object.assign({}, reqBody, { prompt_cache_key: cacheKey });
-    if (level === 'full') b.prompt_cache_retention = '24h';
-    return b;
-  };
-  let level = llmCacheParamsFor(model);
-  let out = await send(withCache(level));
+  let mode = llmCacheMode(model);
+  let out = await send(shapeLlmRequest(reqBody, mode, cacheKey));
   const errText = d => (d && d.error ? `${d.error.param || ''} ${d.error.message || ''}` : '');
-  // A model that rejects the cache parameters: drop retention first, then the key, and remember what worked
-  while (!out.res.ok && out.res.status === 400 && cacheKey && level !== 'none' && /prompt_cache/i.test(errText(out.data))) {
-    level = level === 'full' && !/prompt_cache_key/i.test(errText(out.data)) ? 'key' : 'none';
-    rememberLlmCacheParams(model, level);
-    out = await send(withCache(level));
+  // A model that refuses the cache parameters: send it plain from now on (remembered per model)
+  if (!out.res.ok && out.res.status === 400 && mode !== 'plain' && /prompt_cache|messages\[\d+\]\.content/i.test(errText(out.data))) {
+    mode = 'plain';
+    rememberLlmCacheParams(model, mode);
+    out = await send(shapeLlmRequest(reqBody, mode, cacheKey));
   }
   const data = out.data;
   if (!out.res.ok) throw new Error((data && data.error && data.error.message) || `LLM API error (${out.res.status})`);
@@ -129,14 +139,14 @@ async function postChatCompletion(reqBody, signal, cacheKey) {
   return data || {};
 }
 
-// The story request. plan.messages is [system: cached prefix, user: this story] (prompt.js); a nudge goes at the
-// very end and follow-ups (continuation, repair) come after it, so every call reuses the cached prefix.
+// The story request. plan.messages is [system: 2 cached parts, user: this story, cached too] (prompt.js). A nudge
+// goes at the very end; follow-ups (continuation, repair) come after the cached messages and are never written.
 async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
   const modelName = cfg.llmModel || 'gpt-6-luna';
   const isReasoningModel = /^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName);
   const base = plan.messages || [{ role: 'user', content: plan.prompt }];
   const messages = base.map((m, i) => (extraNudge && i === base.length - 1
-    ? { role: m.role, content: `${m.content}\n\nIMPORTANT: ${extraNudge}` }
+    ? { role: m.role, content: `${m.content}\n\nIMPORTANT: ${extraNudge}`, cache: m.cache }
     : m));
   const reqBody = { model: modelName, messages: messages.concat(followUps) };
   if (isReasoningModel) {

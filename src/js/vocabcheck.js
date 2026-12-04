@@ -206,7 +206,7 @@ async function callLlmJudge(userText, signal) {
   };
   if (/^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName)) reqBody.reasoning_effort = llmEffort() === 'none' ? 'none' : 'low';
   else reqBody.temperature = 0;
-  const data = await postChatCompletion(reqBody, signal, 'leximeter-judge');
+  const data = await postChatCompletion(reqBody, signal, null);
   return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
 }
 

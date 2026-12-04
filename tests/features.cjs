@@ -11,8 +11,8 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const browser = await launch();
   const ctx = await browser.newContext();
   let llmCalls = 0, repairCalls = 0, repairAsk = '', judgeCalls = 0, judgeAsk = '';
-  let rejectRetention = true, rejected400 = 0, retentionAfterReject = 0;
-  const cacheKeys = new Set();
+  const storyBodies = [], judgeBodies = [];
+  let rejectCache = false, rejected400 = 0;
   let repairReply = null;   // null: insert two uses of each missing word after block 1; else the literal reply
   // The judge: form → [lemma, kind, meaning]; forms not listed here get their own form as lemma
   let judgeMap = { 'кота': ['кот', 'word', 'cat'], 'шел': ['идти', 'word', 'to go'], 'анна': ['анна', 'name', ''],
@@ -22,17 +22,15 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     if (url.startsWith('file:')) return route.continue();
     if (url.includes('openai.com')) {
       const body = JSON.parse(route.request().postData());
-      const last = body.messages[body.messages.length - 1].content;
-      if (body.prompt_cache_key) cacheKeys.add(body.prompt_cache_key);
-      // A model without extended cache retention: the app must drop the parameter, remember that, and carry on
-      if (body.prompt_cache_retention) {
-        if (rejectRetention) {
-          rejected400++;
-          return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { param: 'prompt_cache_retention', message: 'Unsupported parameter: prompt_cache_retention' } }) });
-        }
-        if (rejected400) retentionAfterReject++;
+      const txt = c => (typeof c === 'string' ? c : (c || []).map(b => b.text).join(''));   // content may be cache-breakpoint blocks
+      const last = txt(body.messages[body.messages.length - 1].content);
+      // A provider/model that refuses the cache parameters: the app must send it plain, remember that, and carry on
+      if (rejectCache && body.prompt_cache_options) {
+        rejected400++;
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { param: 'prompt_cache_options', message: "Unknown parameter: 'prompt_cache_options'." } }) });
       }
-      if (/morphology/.test(body.messages[0].content)) {
+      if (/morphology/.test(txt(body.messages[0].content))) {
+        judgeBodies.push(body);
         judgeCalls++;
         judgeAsk = last;
         const results = [];
@@ -54,6 +52,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }] }) });
       }
       llmCalls++;
+      storyBodies.push(body);
       const isContinuation = body.messages.length > 2;
       const n = isContinuation ? 30 : 12;   // first draft 12 blocks (~84 words) is short; continuation adds 30 more
       const blocks = [];
@@ -103,10 +102,30 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   await p.evaluate(() => { cfg.llmKey = 'sk-test-dummy'; cfg.kindleWebhookUrl = ''; cfg.kindleRelayMode = 'webhook'; document.getElementById('inpStoryLength').value = 150; cfg.storyLengthWords = 150; });
   const gen = await p.evaluate(() => generateStoryDirect(false, { forceEmail: false }));
   ok(gen.ok && gen.words >= 135 && llmCalls === 2, 'Short draft extended with a continuation', JSON.stringify(gen) + ` llmCalls=${llmCalls}`);
-  const cache = await p.evaluate(() => ({ status: document.getElementById('storyDeliveryStatus').textContent, saved: localStorage.getItem('lexi_llm_cache_params') }));
-  ok(rejected400 === 1 && retentionAfterReject === 0 && /"gpt-6-luna":"key"/.test(cache.saved || '') && cacheKeys.has('leximeter-story-russian'),
-    'Prompt cache: key sent; a rejected 24h retention is dropped once and remembered', JSON.stringify({ rejected400, retentionAfterReject, saved: cache.saved, keys: Array.from(cacheKeys) }));
+  const cache = await p.evaluate(() => ({ status: document.getElementById('storyDeliveryStatus').textContent }));
+  // Breakpoints: end of the static rules, end of the known-word list, end of the story request; follow-ups plain
+  const first = storyBodies[0], cont = storyBodies[1];
+  const bp = b => !!(b && b.prompt_cache_breakpoint && b.prompt_cache_breakpoint.mode === 'explicit');
+  const sysBlocks = first && Array.isArray(first.messages[0].content) ? first.messages[0].content : [];
+  const userBlocks = first && Array.isArray(first.messages[1].content) ? first.messages[1].content : [];
+  const shape = { options: first && first.prompt_cache_options, key: first && first.prompt_cache_key, sys: sysBlocks.length, sysBp: sysBlocks.every(bp), userBp: userBlocks.length === 1 && bp(userBlocks[0]),
+    knownInPart2: sysBlocks.length === 2 && /^\n\nKNOWN WORDS —/.test(sysBlocks[1].text), appOnlyFields: JSON.stringify(first).indexOf('"parts"') >= 0 || JSON.stringify(first).indexOf('"cache"') >= 0,
+    contSame: !!cont && JSON.stringify(cont.messages.slice(0, 2)) === JSON.stringify(first.messages.slice(0, 2)), followUpsPlain: !!cont && cont.messages.slice(2).every(m => typeof m.content === 'string'),
+    judgeNoBp: judgeBodies.length > 0 && judgeBodies.every(b => b.messages.every(m => typeof m.content === 'string') && b.prompt_cache_options && !b.prompt_cache_key) };
+  ok(shape.options && shape.options.mode === 'explicit' && shape.key === 'leximeter-story-russian' && shape.sys === 2 && shape.sysBp && shape.userBp && shape.knownInPart2 && !shape.appOnlyFields,
+    'Prompt cache: explicit breakpoints after the rules, after the known words and after the story request', JSON.stringify(shape));
+  ok(shape.contSame && shape.followUpsPlain && shape.judgeNoBp, 'Prompt cache: continuation reuses the exact cached messages; follow-ups and the judge are never written to cache', JSON.stringify(shape));
   ok(/9000 tok • 48% of input cached/.test(cache.status), 'Story status sums tokens over all calls and shows the cached share', cache.status);
+  // Caching off (Setup checkbox): explicit mode with no breakpoints at all; a refusing model: sent plain, remembered
+  const offOn = await p.evaluate(() => {
+    cfg.promptCaching = false;
+    const off = shapeLlmRequest({ model: 'm', messages: planPromptSession(true).messages }, llmCacheMode('m'), 'k');
+    cfg.promptCaching = true;
+    const on = shapeLlmRequest({ model: 'm', messages: planPromptSession(true).messages }, llmCacheMode('m'), 'k');
+    const s = JSON.stringify(off);
+    return { offOptions: off.prompt_cache_options, offBp: s.indexOf('prompt_cache_breakpoint') >= 0, offKey: !!off.prompt_cache_key, onBp: (JSON.stringify(on).match(/prompt_cache_breakpoint/g) || []).length };
+  });
+  ok(offOn.offOptions && offOn.offOptions.mode === 'explicit' && !offOn.offBp && !offOn.offKey && offOn.onBp === 3, 'Prompt caching checkbox: off sends no breakpoints (no cache writes)', JSON.stringify(offOn));
 
   // ---- Learning words the story never used are added by a surgical patch; the rest of the story is untouched
   const rep = await p.evaluate(() => {
@@ -384,6 +403,16 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   ok(tabs === 'Read,Sort,Review,Stats,Setup', 'Tabs: Read, Sort, Review, Stats, Setup', tabs);
 
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
+  // ---- A model that refuses the cache parameters (run last: it generates another story)
+  rejectCache = true;
+  const bodiesBefore = storyBodies.length;
+  const plainGen = await p.evaluate(() => generateStoryDirect(true, { forceEmail: false }));
+  rejectCache = false;
+  const saved = await p.evaluate(() => localStorage.getItem('lexi_llm_cache_params'));
+  const plainBodies = storyBodies.slice(bodiesBefore);
+  ok(plainGen.ok && rejected400 === 1 && /"gpt-6-luna":"plain"/.test(saved || '') && plainBodies.length > 0 && plainBodies.every(b => !b.prompt_cache_options && typeof b.messages[0].content === 'string'),
+    'A model that refuses the cache parameters is sent plain from then on', JSON.stringify({ ok: plainGen.ok, rejected400, saved, sent: plainBodies.length }));
+  await p.evaluate(() => localStorage.removeItem('lexi_llm_cache_params'));
   await browser.close();
   console.log(failed ? `${failed} feature check(s) failed` : 'All feature checks passed');
   process.exit(failed ? 1 : 0);

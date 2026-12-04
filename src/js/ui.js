@@ -174,6 +174,18 @@ function renderEffortSlider() {
   if (label) label.textContent = `${e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1)} (up to ${Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10} min)`;
 }
 
+function renderPromptCacheToggle() {
+  const el = document.getElementById('chkPromptCache');
+  if (el) el.checked = cfg.promptCaching !== false;
+}
+
+function onPromptCacheChange() {
+  const el = document.getElementById('chkPromptCache');
+  cfg.promptCaching = !el || el.checked;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
+}
+
 function onEffortChange() {
   const el = document.getElementById('inpEffort');
   const e = LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(el && el.value, 10) || 0))];
