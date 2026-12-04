@@ -186,9 +186,23 @@ function onPromptCacheChange() {
   saveLocal(true);
 }
 
+function proofreadEffort() {
+  return LLM_EFFORTS.indexOf(cfg.proofreadEffort) >= 0 ? cfg.proofreadEffort : 'high';
+}
+
 function renderProofreadToggle() {
   const el = document.getElementById('chkProofread');
   if (el) el.checked = cfg.proofread !== false;
+  const sel = document.getElementById('selProofreadEffort');
+  if (sel) sel.value = proofreadEffort();
+}
+
+function onProofreadEffortChange() {
+  const sel = document.getElementById('selProofreadEffort');
+  if (!sel || LLM_EFFORTS.indexOf(sel.value) < 0) return;
+  cfg.proofreadEffort = sel.value;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
 }
 
 function onProofreadChange() {

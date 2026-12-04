@@ -660,6 +660,18 @@ body.eink .gloss { color: #000000 !important; }
           <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
           <span class="text-xs">Proofread each story <span class="c-400">(one more AI call after the story is written: it checks every sentence, translation and grammar note and fixes only the wrong ones, with the same word lists. Adds about a quarter to a story's cost.)</span></span>
         </label>
+        <label class="flex items-center gap-2">
+          <span class="text-xs">Proofread effort</span>
+          <select id="selProofreadEffort" onchange="onProofreadEffortChange()">
+            <option value="none">None</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high" selected>High</option>
+            <option value="xhigh">Extra high</option>
+            <option value="max">Max</option>
+          </select>
+          <span class="text-11 c-400">Reasoning for the proofread only, separate from AI effort above: checking needs more thought than writing.</span>
+        </label>
 
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
@@ -1570,7 +1582,8 @@ var DEFAULT_CFG = {
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
   proofread: true,
-  // after a story is written, the model proofreads it and fixes only the blocks that are wrong (story.js)
+  proofreadEffort: 'high',
+  // reasoning_effort of the proofreading call only (Setup); checking needs more thought than writing      // after a story is written, the model proofreads it and fixes only the blocks that are wrong (story.js)
   promptCaching: true,
   // OpenAI prompt caching with explicit breakpoints (story.js); off = no cache writes or reads
   llmEffort: 'low',
@@ -3912,6 +3925,7 @@ function buildRulesPayload() {
     llmEffort: llmEffort(),
     promptCaching: cfg.promptCaching !== false,
     proofread: cfg.proofread !== false,
+    proofreadEffort: proofreadEffort(),
     promptNewCount: cfg.promptNewCount,
     promptKnownCount: cfg.promptKnownCount,
     promptTargetPct: cfg.promptTargetPct,
@@ -3936,6 +3950,7 @@ function applyRemoteRules(r) {
   if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0 || r.llmEffort === 'minimal') cfg.llmEffort = r.llmEffort === 'minimal' ? 'none' : r.llmEffort;
   if (typeof r.promptCaching === 'boolean') cfg.promptCaching = r.promptCaching;
   if (typeof r.proofread === 'boolean') cfg.proofread = r.proofread;
+  if (LLM_EFFORTS.indexOf(r.proofreadEffort) >= 0) cfg.proofreadEffort = r.proofreadEffort;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);
@@ -4151,9 +4166,21 @@ function onPromptCacheChange() {
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
 }
+function proofreadEffort() {
+  return LLM_EFFORTS.indexOf(cfg.proofreadEffort) >= 0 ? cfg.proofreadEffort : 'high';
+}
 function renderProofreadToggle() {
   var el = document.getElementById('chkProofread');
   if (el) el.checked = cfg.proofread !== false;
+  var sel = document.getElementById('selProofreadEffort');
+  if (sel) sel.value = proofreadEffort();
+}
+function onProofreadEffortChange() {
+  var sel = document.getElementById('selProofreadEffort');
+  if (!sel || LLM_EFFORTS.indexOf(sel.value) < 0) return;
+  cfg.proofreadEffort = sel.value;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
 }
 function onProofreadChange() {
   var el = document.getElementById('chkProofread');
@@ -5563,6 +5590,7 @@ function _callLlmOnce() {
   _callLlmOnce = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(plan, signal) {
     var extraNudge,
       followUps,
+      effort,
       modelName,
       isReasoningModel,
       base,
@@ -5576,6 +5604,7 @@ function _callLlmOnce() {
         case 0:
           extraNudge = _args13.length > 2 && _args13[2] !== undefined ? _args13[2] : '';
           followUps = _args13.length > 3 && _args13[3] !== undefined ? _args13[3] : [];
+          effort = _args13.length > 4 ? _args13[4] : undefined;
           modelName = cfg.llmModel || 'gpt-6-luna';
           isReasoningModel = /^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName);
           base = plan.messages || [{
@@ -5594,9 +5623,9 @@ function _callLlmOnce() {
             messages: messages.concat(followUps)
           };
           if (isReasoningModel) {
-            reqBody.reasoning_effort = llmEffort();
+            reqBody.reasoning_effort = effort || llmEffort();
           } else {
-            reqBody.temperature = 0.7;
+            reqBody.temperature = effort ? 0.2 : 0.7;
           }
           _context13.n = 1;
           return postChatCompletion(reqBody, signal, "leximeter-story-".concat((cfg.language || 'russian').toLowerCase()));
@@ -5819,7 +5848,7 @@ function _proofreadStory() {
           return callLlmOnce(plan, sig, '', [{
             role: 'user',
             content: ask
-          }]);
+          }], proofreadEffort());
         case 3:
           res = _context16.v;
           if (!(!res.rawStory || /^\s*NO CHANGES\s*$/i.test(res.rawStory))) {
@@ -6070,7 +6099,8 @@ function _generateStoryDirect() {
           btn1.textContent = 'Generating Story...';
           if (cancelRow) cancelRow.classList.remove('hidden');
           activeAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          timeoutS = LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180;
+          // The proofread runs at its own effort, so it gets its own time on top of the story's
+          timeoutS = (LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180) + (cfg.proofread === false ? 0 : LLM_EFFORT_TIMEOUT_S[proofreadEffort()] || 480);
           timeoutId = setTimeout(function () {
             if (activeAbortCtrl) activeAbortCtrl.abort();
           }, timeoutS * 1000);

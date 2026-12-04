@@ -14,7 +14,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const storyBodies = [], judgeBodies = [];
   let rejectCache = false, rejected400 = 0;
   let repairReply = null;
-  let proofCalls = 0, proofAsk = '', proofReply = 'NO CHANGES';   // the proofreading pass   // null: insert two uses of each missing word after block 1; else the literal reply
+  let proofCalls = 0, proofEffort = '', proofAsk = '', proofReply = 'NO CHANGES';   // the proofreading pass   // null: insert two uses of each missing word after block 1; else the literal reply
   // The judge: form → [lemma, kind, meaning]; forms not listed here get their own form as lemma
   let judgeMap = { 'кота': ['кот', 'word', 'cat'], 'шел': ['идти', 'word', 'to go'], 'анна': ['анна', 'name', ''],
     'людей': ['человек', 'word', 'person'], 'кошку': ['кошка', 'word', 'cat'], 'вижу': ['видеть', 'word', 'to see'] };
@@ -45,6 +45,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
       }
       if (/^PROOFREAD\./.test(last)) {
         proofCalls++;
+        proofEffort = body.reasoning_effort;
         proofAsk = last;
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: proofReply } }] }) });
       }
@@ -361,8 +362,9 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const pc0 = proofCalls;
   const pNone = await proof('NO CHANGES');
   const pOff = await proof('@@ REPLACE 4\nМы видим дом.\nEN: x.\nGR: y.', { off: true });
-  ok(!pNone.kept && !pOff.kept && proofCalls === pc0 + 1 && /numbered blocks/.test(proofAsk) && /^1\. Мы видим \[\[дорогу\]\] и дом 1\.\nEN: We see/m.test(proofAsk) && /## Grammar Summary\n- Old summary line\./.test(proofAsk),
-    'Proofread: sends every block with EN/GR and the summary; NO CHANGES keeps the story; the Setup switch turns it off', JSON.stringify({ pNone, pOff, calls: proofCalls - pc0 }));
+  const storyEffort = await p.evaluate(() => llmEffort());
+  ok(!pNone.kept && !pOff.kept && proofCalls === pc0 + 1 && proofEffort === 'high' && storyEffort !== 'high' && /numbered blocks/.test(proofAsk) && /^1\. Мы видим \[\[дорогу\]\] и дом 1\.\nEN: We see/m.test(proofAsk) && /## Grammar Summary\n- Old summary line\./.test(proofAsk),
+    'Proofread: runs at its own effort (high), sends every block with EN/GR and the summary; NO CHANGES keeps the story; the Setup switch turns it off', JSON.stringify({ pNone, pOff, calls: proofCalls - pc0, proofEffort, storyEffort }));
   const pGood = await proof('@@ REPLACE 5\nМы видим большой дом.\nEN: We see a big house.\nGR: "большой" agrees with "дом".\n\n@@ REPLACE 5\nДубль.\nEN: d.\nGR: d.\n\n@@ REPLACE 99\nX.\nEN: x.\nGR: x.\n\n@@ SUMMARY\n- Accusative: "дорогу".\n- New second line.');
   ok(pGood.kept && pGood.fixed.join() === '5' && pGood.blocks[4] === 'Мы видим большой дом.' && pGood.en[4] === 'We see a big house.' &&
     pGood.blocks.filter((b, i) => i !== 4 && b === (i < 3 ? `Мы видим [[дорогу]] и дом ${i + 1}.` : `Мы видим дом ${i + 1}.`)).length === 5 &&

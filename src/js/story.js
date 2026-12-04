@@ -141,7 +141,7 @@ async function postChatCompletion(reqBody, signal, cacheKey) {
 
 // The story request. plan.messages is [system: 2 cached parts, user: this story, cached too] (prompt.js). A nudge
 // goes at the very end; follow-ups (continuation, repair) come after the cached messages and are never written.
-async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
+async function callLlmOnce(plan, signal, extraNudge = '', followUps = [], effort) {
   const modelName = cfg.llmModel || 'gpt-6-luna';
   const isReasoningModel = /^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName);
   const base = plan.messages || [{ role: 'user', content: plan.prompt }];
@@ -150,9 +150,9 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
     : m));
   const reqBody = { model: modelName, messages: messages.concat(followUps) };
   if (isReasoningModel) {
-    reqBody.reasoning_effort = llmEffort();
+    reqBody.reasoning_effort = effort || llmEffort();
   } else {
-    reqBody.temperature = 0.7;
+    reqBody.temperature = effort ? 0.2 : 0.7;
   }
   const data = await postChatCompletion(reqBody, signal, `leximeter-story-${(cfg.language || 'russian').toLowerCase()}`);
   const rawStory = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '').trim();
@@ -307,7 +307,7 @@ GR: <grammar notes in English>
 
 Use @@ SUMMARY only if the Grammar Summary needs a fix.`;
 
-  const res = await callLlmOnce(plan, sig, '', [{ role: 'user', content: ask }]);
+  const res = await callLlmOnce(plan, sig, '', [{ role: 'user', content: ask }], proofreadEffort());
   if (!res.rawStory || /^\s*NO CHANGES\s*$/i.test(res.rawStory)) return null;
   const reply = parseProofreadReply(res.rawStory);
   let edits = reply.edits.filter(e => e.at >= 1 && e.at <= n && e.blocks.length === 1);
@@ -393,7 +393,8 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   if (cancelRow) cancelRow.classList.remove('hidden');
 
   activeAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutS = LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180;
+  // The proofread runs at its own effort, so it gets its own time on top of the story's
+  const timeoutS = (LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180) + (cfg.proofread === false ? 0 : (LLM_EFFORT_TIMEOUT_S[proofreadEffort()] || 480));
   const timeoutId = setTimeout(() => {
     if (activeAbortCtrl) activeAbortCtrl.abort();
   }, timeoutS * 1000);

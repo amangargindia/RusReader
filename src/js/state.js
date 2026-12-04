@@ -98,7 +98,8 @@ const DEFAULT_CFG = {
   includeGlossary: true,
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
-  proofread: true,      // after a story is written, the model proofreads it and fixes only the blocks that are wrong (story.js)
+  proofread: true,
+  proofreadEffort: 'high', // reasoning_effort of the proofreading call only (Setup); checking needs more thought than writing      // after a story is written, the model proofreads it and fixes only the blocks that are wrong (story.js)
   promptCaching: true,  // OpenAI prompt caching with explicit breakpoints (story.js); off = no cache writes or reads
   llmEffort: 'low',      // reasoning_effort: none | low | medium | high | xhigh | max (synced with the rules)
   llmKey: '',            // entered in Setup → saved only in this browser
