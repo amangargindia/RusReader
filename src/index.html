@@ -122,6 +122,15 @@
           </label>
         </div>
 
+        <label class="stack-1">
+          <span class="flex items-center justify-between gap-2">
+            <span class="field-label">AI effort (reasoning)</span>
+            <span id="effortValue" class="text-11 c-500">Low</span>
+          </span>
+          <input id="inpEffort" type="range" min="0" max="3" step="1" value="1" oninput="onEffortChange()" onchange="onEffortChange()" style="width: 100%;" />
+          <span class="text-11 c-400">Higher = more careful grammar notes and word control, but slower and more tokens.</span>
+        </label>
+
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
             <span class="field-label">Priority Selection</span>

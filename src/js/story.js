@@ -63,7 +63,7 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
     ].concat(followUps)
   };
   if (isReasoningModel) {
-    reqBody.reasoning_effort = 'low';
+    reqBody.reasoning_effort = llmEffort();
   } else {
     reqBody.temperature = 0.7;
   }
@@ -106,9 +106,10 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   if (cancelRow) cancelRow.classList.remove('hidden');
 
   activeAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutS = LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180;
   const timeoutId = setTimeout(() => {
     if (activeAbortCtrl) activeAbortCtrl.abort();
-  }, 180000);
+  }, timeoutS * 1000);
 
   let result = { ok: false, message: '' };
   try {
@@ -204,7 +205,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     }
   } catch (err) {
     const msg = err && err.name === 'AbortError'
-      ? 'Request cancelled or timed out (180s) — tallies unchanged'
+      ? `Request cancelled or timed out (${timeoutS}s) — tallies unchanged. Try a lower AI effort.`
       : (err.message || 'Story generation failed — tallies unchanged');
     showToast(msg);
     result = { ok: false, message: msg };
@@ -250,7 +251,7 @@ function renderIntendedWordsHtml(list) {
 function showStoryOutput(title, body, statusText, offList) {
   document.getElementById('storyTitle').textContent = title;
   document.getElementById('storyDeliveryStatus').textContent = statusText;
-  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + appLinkHtml();
+  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body, lastGeneratedLearningObjs) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + appLinkHtml();
   renderVocabAppendixPreview(lastGeneratedLearningObjs, lastGeneratedKnownObjs);
   renderOffListChips(offList || []);
   updateCoverPreviewImage(title, lastGeneratedLearningObjs);
@@ -315,7 +316,8 @@ function loadManualStoryToEpub() {
   showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
 }
 
-function formatInlineToSafeHtml(line) {
+function formatInlineToSafeHtml(line, gloss) {
+  const glossOf = typeof gloss === 'function' ? gloss : null;
   const tokenRe = /<u>([^<\n]+?)<\/u>|\[\[([^\[\]\n]+?)\]\]|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/gi;
   let out = '';
   let lastIdx = 0;
@@ -323,7 +325,10 @@ function formatInlineToSafeHtml(line) {
   while ((m = tokenRe.exec(line)) !== null) {
     if (m.index > lastIdx) out += escapeHtml(line.slice(lastIdx, m.index));
     if (m[1] !== undefined) out += `<u>${escapeHtml(m[1])}</u>`;
-    else if (m[2] !== undefined) out += `<u>${escapeHtml(m[2])}</u>`;
+    else if (m[2] !== undefined) {
+      const g = glossOf ? glossOf(m[2]) : '';
+      out += `<u>${escapeHtml(m[2])}</u>${g ? `<span class="gloss"> (${escapeHtml(g)})</span>` : ''}`;
+    }
     else if (m[3] !== undefined) out += `<strong>${escapeHtml(m[3])}</strong>`;
     else if (m[4] !== undefined) out += `<em>${escapeHtml(m[4])}</em>`;
     lastIdx = tokenRe.lastIndex;
@@ -332,13 +337,14 @@ function formatInlineToSafeHtml(line) {
   return out;
 }
 
-function renderSimpleMarkdown(md) {
+function renderSimpleMarkdown(md, learningObjs) {
   const parsed = parseInterlinearBlocks(md);
+  const gloss = makeLearningGlosser(learningObjs);
   const stripBrackets = s => String(s || '').replace(/\[\[|\]\]/g, '');
   if (parsed.isInterlinear) {
     return parsed.blocks.map(b => {
       const parts = [];
-      if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeHtml(b.target)}</p>`);
+      if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeHtml(b.target, gloss)}</p>`);
       if (b.en) parts.push(`<p class="line-en">${formatInlineToSafeHtml(stripBrackets(b.en))}</p>`);
       if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeHtml).join('<br/>• ')}</p>`);
       return `<div class="line-block">${parts.join('')}</div>`;
@@ -351,7 +357,7 @@ function renderSimpleMarkdown(md) {
     .replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
   const blocks = normalized.split(/\r?\n{2,}/);
   return blocks.map(block => {
-    const lines = block.split(/\r?\n/).map(formatInlineToSafeHtml);
+    const lines = block.split(/\r?\n/).map(l => formatInlineToSafeHtml(l, gloss));
     return `<p>${lines.join('<br/>')}</p>`;
   }).join('') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeHtml);
 }

@@ -40,7 +40,7 @@ function runSelfTest() {
 
   check('Beginner Scaffold Prompt Mode & Strict Word/English-GR Guard', () => {
     const rules = buildFixedRulesText(93, 7, 5, 350);
-    if (!rules.includes('Beginner Scaffold Vocabulary Rule') || !rules.includes('350') || !rules.includes('WRITTEN STRICTLY IN ENGLISH') || !rules.includes('story sentences ALONE')) {
+    if (!rules.includes('Beginner Scaffold Vocabulary Rule') || !rules.includes('350') || !rules.includes('WRITTEN STRICTLY IN ENGLISH') || !rules.includes('Count ONLY')) {
       throw new Error('Strict English GR or target-only length rule missing');
     }
     const badDraft = 'Он идёт домой.\nEN: He walks home.\nGR: Глагол идти стоит в настоящем времени.';

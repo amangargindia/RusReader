@@ -506,6 +506,8 @@ body.eink .float-sync { display: none !important; }
 .grammar-summary h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px 0; }
 .grammar-summary ul { padding-left: 18px; margin: 0; }
 .grammar-summary li { font-size: 12px; line-height: 1.45; margin-bottom: 5px; }
+.gloss { font-size: 0.78em; color: #71717a; font-style: italic; }
+body.eink .gloss { color: #000000 !important; }
 </style>
 </head>
 <body>
@@ -623,6 +625,15 @@ body.eink .float-sync { display: none !important; }
             <input id="inpStoryLength" type="number" min="50" max="1500" step="25" value="250" oninput="onStoryLengthChange()" class="input" />
           </label>
         </div>
+
+        <label class="stack-1">
+          <span class="flex items-center justify-between gap-2">
+            <span class="field-label">AI effort (reasoning)</span>
+            <span id="effortValue" class="text-11 c-500">Low</span>
+          </span>
+          <input id="inpEffort" type="range" min="0" max="3" step="1" value="1" oninput="onEffortChange()" onchange="onEffortChange()" style="width: 100%;" />
+          <span class="text-11 c-400">Higher = more careful grammar notes and word control, but slower and more tokens.</span>
+        </label>
 
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
@@ -1419,6 +1430,14 @@ var CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/lexi
 // the old list) and pushes it; every other device adopts that list. Bump the version to roll out a new sheet.
 var BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
 var BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
+// AI effort slider steps, and how long a story may take at each (more reasoning = slower)
+var LLM_EFFORTS = ['minimal', 'low', 'medium', 'high'];
+var LLM_EFFORT_TIMEOUT_S = {
+  minimal: 150,
+  low: 180,
+  medium: 300,
+  high: 480
+};
 
 // Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 var WORD_FIELDS = ['id', 'word', 'meaning', 'pos', 'rank', 'status', 'source', 'notes', 'exampleSentence', 'headword',
@@ -1488,6 +1507,8 @@ var DEFAULT_CFG = {
   includeGlossary: true,
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
+  llmEffort: 'low',
+  // reasoning effort for reasoning models: minimal | low | medium | high (synced with the rules)
   llmKey: '',
   // entered in Setup → saved only in this browser
   kindleEmail: 'shukaman5game_0aKyzK@kindle.com',
@@ -1564,6 +1585,27 @@ var dailyRetryAfter = 0;
 var cloudDataStamp = ''; // updatedAt of the cloud data doc as last read (compare-and-set base)
 var cloudPromptStamp = '';
 var pendingManualPlan = null; // built with "Build Prompt Only", not yet committed
+
+// The only words outside your known/learning lists the story may use: Russian grammar "glue" (dictionary forms;
+// all their forms are allowed). No nouns, verbs or adjectives with real content, so every content word in a
+// story is one you know or are learning. Edit this list to tighten or loosen what the model may add.
+var RU_GRAMMAR_WORDS = [
+// personal, reflexive, possessive pronouns
+'я', 'ты', 'он', 'она', 'оно', 'мы', 'вы', 'они', 'себя', 'мой', 'твой', 'его', 'её', 'наш', 'ваш', 'их', 'свой',
+// demonstrative, question, relative, indefinite, negative pronouns
+'этот', 'тот', 'такой', 'сам', 'весь', 'каждый', 'другой', 'кто', 'что', 'какой', 'который', 'чей', 'кто-то', 'что-то', 'какой-то', 'никто', 'ничто', 'ничего', 'никакой', 'всё', 'все',
+// prepositions
+'в', 'на', 'с', 'к', 'по', 'о', 'об', 'из', 'от', 'до', 'за', 'для', 'без', 'под', 'над', 'перед', 'при', 'через', 'про', 'у', 'между', 'около', 'после', 'вокруг', 'против', 'среди',
+// conjunctions
+'и', 'а', 'но', 'или', 'что', 'чтобы', 'если', 'когда', 'потому что', 'поэтому', 'как', 'хотя', 'пока', 'тоже', 'также', 'то есть',
+// particles and short answers
+'не', 'ни', 'да', 'нет', 'же', 'ли', 'бы', 'вот', 'вон', 'только', 'уже', 'ещё', 'даже', 'просто', 'разве', 'ну', 'ведь',
+// pronominal adverbs (where / when / how), degree and quantity words
+'здесь', 'тут', 'там', 'сюда', 'туда', 'где', 'куда', 'откуда', 'когда', 'тогда', 'сейчас', 'теперь', 'потом', 'всегда', 'никогда', 'иногда', 'почему', 'зачем', 'как', 'так', 'очень', 'много', 'мало', 'немного', 'сколько', 'столько',
+// numbers
+'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять', 'десять', 'первый', 'второй', 'третий',
+// auxiliary / linking verbs
+'быть', 'это', 'есть'];
 
 // ---- js/utils.js ----
 // LexiMeter: Small helpers: ids, dates, escaping, toasts, clipboard, safe localStorage.
@@ -3238,7 +3280,9 @@ function buildPromptPayload() {
     language: cfg.language,
     updatedAt: ts,
     editableStylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,
-    fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen)
+    fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen, activeWords().filter(function (w) {
+      return w.status === 'learning';
+    }).length || 5)
   };
 }
 function pushPromptToCloud() {
@@ -3696,6 +3740,7 @@ function buildRulesPayload() {
     learningCap: cfg.learningCap,
     gradReps: cfg.gradReps,
     storyLengthWords: cfg.storyLengthWords || 250,
+    llmEffort: llmEffort(),
     promptNewCount: cfg.promptNewCount,
     promptKnownCount: cfg.promptKnownCount,
     promptTargetPct: cfg.promptTargetPct,
@@ -3717,6 +3762,7 @@ function applyRemoteRules(r) {
   if (r.language) cfg.language = String(r.language);
   if (r.learningCap) cfg.learningCap = int(r.learningCap, 10, 1, 500);
   if (r.gradReps) cfg.gradReps = int(r.gradReps, 3, 1, 50);
+  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0) cfg.llmEffort = r.llmEffort;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);
@@ -3909,6 +3955,25 @@ function onStoryLengthChange() {
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
   refreshFixedPromptPreview();
+}
+function llmEffort() {
+  return LLM_EFFORTS.indexOf(cfg.llmEffort) >= 0 ? cfg.llmEffort : 'low';
+}
+function renderEffortSlider() {
+  var el = document.getElementById('inpEffort');
+  var label = document.getElementById('effortValue');
+  var e = llmEffort();
+  if (el) el.value = String(LLM_EFFORTS.indexOf(e));
+  if (label) label.textContent = "".concat(e.charAt(0).toUpperCase()).concat(e.slice(1), " (up to ").concat(Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10, " min)");
+}
+function onEffortChange() {
+  var el = document.getElementById('inpEffort');
+  var e = LLM_EFFORTS[Math.min(3, Math.max(0, parseInt(el && el.value, 10) || 0))];
+  if (e === cfg.llmEffort) return renderEffortSlider();
+  cfg.llmEffort = e;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
+  renderEffortSlider();
 }
 function renderAllViews() {
   updateHeaderAndStats();
@@ -4394,6 +4459,76 @@ function harvestContextSentences(storyBody, learningWords) {
   return captured;
 }
 
+// Short meaning shown in brackets after each [[learning word]] in the story: first sense, no parentheses
+function shortGloss(meaning) {
+  var first = String(meaning || '').replace(/\([^)]*\)/g, ' ').split(/[;,]/)[0].replace(/\s+/g, ' ').trim();
+  return first.length > 32 ? "".concat(first.slice(0, 30).trim(), "\u2026") : first;
+}
+function consonantClass(s) {
+  return String(s || '').replace(/ст|щ|ш|с|х/g, 'S').replace(/ж|з|г|д/g, 'Z').replace(/ч|т|к|ц/g, 'T');
+}
+
+// Returns token → short meaning of the learning word it is a form of ('' if none), for the in-story glosses
+function makeLearningGlosser(list) {
+  var items = (Array.isArray(list) ? list : []).filter(function (w) {
+    return w && w.word && w.meaning;
+  }).map(function (w) {
+    return {
+      info: lemmaStems(w.word),
+      gloss: shortGloss(w.meaning)
+    };
+  }).filter(function (x) {
+    return x.gloss && x.info.exact;
+  });
+  if (!items.length) return null;
+  var cache = new Map();
+  return function (text) {
+    var toks = normalizeRuToken(text).split(/[^a-zа-яÀ-ɏ'-]+/).filter(Boolean);
+    var key = toks.join(' ');
+    if (cache.has(key)) return cache.get(key);
+    var found = '';
+    var _iterator1 = _createForOfIteratorHelper(toks),
+      _step1;
+    try {
+      var _loop7 = function _loop7() {
+        var tok = _step1.value;
+        var hit = items.find(function (x) {
+          return tokenMatchesLemma(tok, x.info);
+        });
+        if (hit) {
+          found = hit.gloss;
+          return 1; // break
+        }
+      };
+      for (_iterator1.s(); !(_step1 = _iterator1.n()).done;) {
+        if (_loop7()) break;
+      }
+    } catch (err) {
+      _iterator1.e(err);
+    } finally {
+      _iterator1.f();
+    }
+    if (!found) {
+      // stem changes the matcher can't link (писать → пишу): longest shared prefix, min. 3 letters,
+      var bestLen = 2; // with alternating consonants (с/ш, з/ж, т/ч, к/ч, г/ж, д/ж, ст/щ) treated as equal
+      toks.forEach(function (tok) {
+        return items.forEach(function (x) {
+          var a = consonantClass(x.info.exact),
+            b = consonantClass(tok);
+          var i = 0;
+          while (i < a.length && i < b.length && a[i] === b[i]) i++;
+          if (i > bestLen) {
+            bestLen = i;
+            found = x.gloss;
+          }
+        });
+      });
+    }
+    cache.set(key, found);
+    return found;
+  };
+}
+
 // ---- js/prompt.js ----
 // LexiMeter: Prompt builder: fixed rules, style prompt studio, batch planning (smart rotation) and committing.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
@@ -4405,19 +4540,34 @@ function buildGrammarNoteRules(lang) {
   }
   return ["7. GR: notes, WRITTEN STRICTLY IN ENGLISH. The reader is studying cases and declension, so be thorough. Quote Russian forms in \"quotes\" and separate items with \" \u2022 \". In every line cover:", "   - Every noun, pronoun and adjective NOT in the nominative: case and number; WHY this case (the preposition and its meaning, the governing verb, negation, a number/quantity, possession, time expression, direct/indirect object...); and the declension: nouns as 1st declension (-\u0430/-\u044F), 2nd (masc. zero ending, neuter -\u043E/-\u0435), 3rd (fem. -\u044C) or irregular, hard/soft stem, dictionary form \u2192 this ending; adjectives as hard/soft/mixed type with the ending; pronouns with their dictionary form.", "   - A nominative only when it teaches something (subject after the verb, after \"\u044D\u0442\u043E\", a predicate noun).", "   - Every verb: tense, person/number (gender in the past), aspect and why that aspect fits here, the aspect pair; 1st or 2nd conjugation for present/future forms; motion verbs: one-way vs. multi-directional.", "   - Spelling rules (e.g. no \"\u044B\" after \u043A/\u0433/\u0445/\u0436/\u0448/\u0447/\u0449) or mobile vowels when they explain an unexpected ending.", "   Example: GR: \"\u0432 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0435\" \u2014 Prepositional sg. after \"\u0432\" for location (where?); \"\u043C\u0430\u0433\u0430\u0437\u0438\u043D\" 2nd decl. masc., hard stem: \u043C\u0430\u0433\u0430\u0437\u0438\u043D \u2192 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0435 \u2022 \"\u043A\u0443\u043F\u0438\u043B\u0430\" \u2014 past fem. sg. (subject \"\u0410\u043D\u043D\u0430\"), perfective of \u043F\u043E\u043A\u0443\u043F\u0430\u0442\u044C/\u043A\u0443\u043F\u0438\u0442\u044C: one completed purchase \u2022 \"\u043D\u043E\u0432\u0443\u044E \u043A\u043D\u0438\u0433\u0443\" \u2014 Accusative sg. fem., direct object of \"\u043A\u0443\u043F\u0438\u043B\u0430\"; \"\u043A\u043D\u0438\u0433\u0430\" 1st decl. hard \u2192 \u043A\u043D\u0438\u0433\u0443; adjective \"\u043D\u043E\u0432\u044B\u0439\" hard type \u2192 \u043D\u043E\u0432\u0443\u044E", "   Be accurate: if unsure of a form, describe it more simply rather than guess."];
 }
+
+// How often each learning word should appear: at least 4 (one story is the main exposure), more when the
+// story has room for it (fewer learning words / longer story), at most 8 so the story stays readable.
+function learningRepeatRange(storyLength, learningCount, targetPct) {
+  var n = Math.max(1, parseInt(learningCount, 10) || 1);
+  var budget = (parseInt(storyLength, 10) || 250) * Math.max(1, parseInt(targetPct, 10) || 7) / 100;
+  var lo = Math.min(8, Math.max(4, Math.round(budget / n)));
+  return {
+    lo: lo,
+    hi: Math.min(10, lo + 2)
+  };
+}
 function buildFixedRulesText() {
   var knownRatio = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : 93;
   var targetPct = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 7;
   var knownCount = arguments.length > 2 && arguments[2] !== undefined ? arguments[2] : 30;
   var storyLength = arguments.length > 3 && arguments[3] !== undefined ? arguments[3] : 250;
+  var learningCount = arguments.length > 4 && arguments[4] !== undefined ? arguments[4] : 5;
   var lang = cfg.language || 'Russian';
   var len = Math.min(1500, Math.max(50, parseInt(storyLength, 10) || 250));
   var aimLow = Math.round(len * LENGTH_AIM_LOW),
     aimHigh = Math.round(len * LENGTH_AIM_HIGH);
   var minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
   var isBeginnerScaffold = Number(knownCount) < 25;
-  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows only ".concat(knownCount, " words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.") : "3. Vocabulary (the reader must understand ~".concat(knownRatio, "% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. The reader knows NO other content words, so never take one from your own vocabulary: rephrase the sentence instead. Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). If an unlisted content word is truly unavoidable, list it at the end (rule 9).");
-  return ["FIXED RULES (the app parses your output: follow them exactly)", "1. Length: the ".concat(lang, " story sentences ALONE must total ").concat(aimLow, "\u2013").concat(aimHigh, " words (target ").concat(len, "; never fewer than ").concat(minFloor, "). The title, EN: lines, GR: lines and the Grammar Summary do NOT count."), "2. Learning words: use EVERY learning word 2\u20134 times, in the meaning given in brackets, spread across different sentences and, where natural, in different grammatical forms (different cases, tenses).", vocabRule, "4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).", "5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[\u043A\u043D\u0438\u0433\u0443]], [[\u043A\u043D\u0438\u0433\u0438]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ".concat(lang, " sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**."), "6. Format: line 1 is \"# \" followed by a short ".concat(lang, " title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:"), "   <".concat(lang, " sentence>"), "   EN: <natural English translation of that line>", "   GR: <grammar notes, rule 7>"].concat(_toConsumableArray(buildGrammarNoteRules(lang)), ["8. After the last block write the heading \"## Grammar Summary\", then 4\u20138 lines starting with \"- \": one per case used in the story".concat(/russian/i.test(lang) ? '' : ' (or per main grammar point)', ", plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2\u20133 example phrases from the story in \"quotes\", and the endings seen with their declension type."), isBeginnerScaffold ? "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database)." : "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2"]).join('\n');
+  var reps = learningRepeatRange(len, learningCount, targetPct);
+  var isRussian = /russian/i.test(lang);
+  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows only ".concat(knownCount, " words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.") : "3. Vocabulary (the reader must understand ~".concat(knownRatio, "% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. ").concat(isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed above may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).', " The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).");
+  return ["FIXED RULES (the app parses your output: follow them exactly)", "1. Length: the story must have about ".concat(len, " ").concat(lang, " words. Count ONLY the ").concat(lang, " sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for ").concat(aimLow, "\u2013").concat(aimHigh, " ").concat(lang, " words; fewer than ").concat(minFloor, " is rejected."), "2. Learning words: use EVERY learning word ".concat(reps.lo, "\u2013").concat(reps.hi, " times (never fewer than ").concat(reps.lo, "), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses)."), vocabRule, "4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).", "5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[\u043A\u043D\u0438\u0433\u0443]], [[\u043A\u043D\u0438\u0433\u0438]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ".concat(lang, " sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**."), "6. Format: line 1 is \"# \" followed by a short ".concat(lang, " title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:"), "   <".concat(lang, " sentence>"), "   EN: <natural English translation of that line>", "   GR: <grammar notes, rule 7>"].concat(_toConsumableArray(buildGrammarNoteRules(lang)), ["8. After the last block write the heading \"## Grammar Summary\", then 4\u20138 lines starting with \"- \": one per case used in the story".concat(/russian/i.test(lang) ? '' : ' (or per main grammar point)', ", plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2\u20133 example phrases from the story in \"quotes\", and the endings seen with their declension type."), isBeginnerScaffold ? "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database)." : "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2"]).join('\n');
 }
 function refreshFixedPromptPreview() {
   var el = document.getElementById('fixedPromptPreview');
@@ -4426,7 +4576,10 @@ function refreshFixedPromptPreview() {
   var knownCount = activeWords().filter(function (w) {
     return w.status === 'known';
   }).length;
-  el.value = buildFixedRulesText(100 - targetPct, targetPct, knownCount, getStoryLengthWords());
+  var learningCount = activeWords().filter(function (w) {
+    return w.status === 'learning';
+  }).length || 5;
+  el.value = buildFixedRulesText(100 - targetPct, targetPct, knownCount, getStoryLengthWords(), learningCount);
 }
 function syncQuickKindlePrefs() {
   cfg.includeGlossary = document.getElementById('chkIncludeGlossary').checked;
@@ -4596,8 +4749,10 @@ function planPromptSession() {
     return w.word;
   }).join(', ');
   var styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
-  var fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen);
-  var prompt = ["Write a graded ".concat(cfg.language, " reader story for an English-speaking learner, with a line-by-line translation and grammar notes."), topic ? "Topic / scene: ".concat(topic) : null, "", "STORY STYLE:", styleSection, "", "LEARNING WORDS \u2014 the words being taught; tag them [[like this]] (rule 5):", learnListText, "", "PRIORITY KNOWN WORDS \u2014 words the reader knows; build the story mainly from these and use them often, untagged:", knownListText, "", otherKnown.length ? "OTHER KNOWN WORDS \u2014 the reader also knows these (".concat(otherKnown.length, ", most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:") : null, otherKnown.length ? otherKnownText : null, otherKnown.length ? "" : null, fixedRules].filter(function (x) {
+  var fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen, activeLearning.length);
+  var prompt = ["Write a graded ".concat(cfg.language, " reader story for an English-speaking learner, with a line-by-line translation and grammar notes."), topic ? "Topic / scene: ".concat(topic) : null, "", "STORY STYLE:", styleSection, "", "LEARNING WORDS \u2014 the words being taught; tag them [[like this]] (rule 5):", learnListText, "", "PRIORITY KNOWN WORDS \u2014 words the reader knows; build the story mainly from these and use them often, untagged:", knownListText, "", otherKnown.length ? "OTHER KNOWN WORDS \u2014 the reader also knows these (".concat(otherKnown.length, ", most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:") : null, otherKnown.length ? otherKnownText : null, otherKnown.length ? "" : null, /russian/i.test(cfg.language) && totalKnownAvailable >= 25 ? "FREE GRAMMAR WORDS \u2014 the only other words that may be used (in all their forms), untagged:\n".concat(RU_GRAMMAR_WORDS.filter(function (w, i, a) {
+    return a.indexOf(w) === i;
+  }).join(', '), "\n") : null, fixedRules].filter(function (x) {
     return x !== null;
   }).join('\n');
   var title = topic ? "".concat(cfg.language, ": ").concat(topic.slice(0, 48)) : "".concat(cfg.language, " Reader (").concat(today, ")");
@@ -4815,7 +4970,7 @@ function _callLlmOnce() {
             }].concat(followUps)
           };
           if (isReasoningModel) {
-            reqBody.reasoning_effort = 'low';
+            reqBody.reasoning_effort = llmEffort();
           } else {
             reqBody.temperature = 0.7;
           }
@@ -4859,6 +5014,7 @@ function _generateStoryDirect() {
       btn1,
       btn2,
       cancelRow,
+      timeoutS,
       timeoutId,
       result,
       sig,
@@ -4934,9 +5090,10 @@ function _generateStoryDirect() {
           btn1.textContent = 'Generating Story...';
           if (cancelRow) cancelRow.classList.remove('hidden');
           activeAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          timeoutS = LLM_EFFORT_TIMEOUT_S[llmEffort()] || 180;
           timeoutId = setTimeout(function () {
             if (activeAbortCtrl) activeAbortCtrl.abort();
-          }, 180000);
+          }, timeoutS * 1000);
           result = {
             ok: false,
             message: ''
@@ -5090,7 +5247,7 @@ function _generateStoryDirect() {
         case 19:
           _context11.p = 19;
           _t1 = _context11.v;
-          msg = _t1 && _t1.name === 'AbortError' ? 'Request cancelled or timed out (180s) — tallies unchanged' : _t1.message || 'Story generation failed — tallies unchanged';
+          msg = _t1 && _t1.name === 'AbortError' ? "Request cancelled or timed out (".concat(timeoutS, "s) \u2014 tallies unchanged. Try a lower AI effort.") : _t1.message || 'Story generation failed — tallies unchanged';
           showToast(msg);
           result = {
             ok: false,
@@ -5135,7 +5292,7 @@ function renderIntendedWordsHtml(list) {
 function showStoryOutput(title, body, statusText, offList) {
   document.getElementById('storyTitle').textContent = title;
   document.getElementById('storyDeliveryStatus').textContent = statusText;
-  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + appLinkHtml();
+  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body, lastGeneratedLearningObjs) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + appLinkHtml();
   renderVocabAppendixPreview(lastGeneratedLearningObjs, lastGeneratedKnownObjs);
   renderOffListChips(offList || []);
   updateCoverPreviewImage(title, lastGeneratedLearningObjs);
@@ -5206,28 +5363,33 @@ function loadManualStoryToEpub() {
   }
   showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
 }
-function formatInlineToSafeHtml(line) {
+function formatInlineToSafeHtml(line, gloss) {
+  var glossOf = typeof gloss === 'function' ? gloss : null;
   var tokenRe = /<u>([^<\n]+?)<\/u>|\[\[([^\[\]\n]+?)\]\]|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/gi;
   var out = '';
   var lastIdx = 0;
   var m;
   while ((m = tokenRe.exec(line)) !== null) {
     if (m.index > lastIdx) out += escapeHtml(line.slice(lastIdx, m.index));
-    if (m[1] !== undefined) out += "<u>".concat(escapeHtml(m[1]), "</u>");else if (m[2] !== undefined) out += "<u>".concat(escapeHtml(m[2]), "</u>");else if (m[3] !== undefined) out += "<strong>".concat(escapeHtml(m[3]), "</strong>");else if (m[4] !== undefined) out += "<em>".concat(escapeHtml(m[4]), "</em>");
+    if (m[1] !== undefined) out += "<u>".concat(escapeHtml(m[1]), "</u>");else if (m[2] !== undefined) {
+      var g = glossOf ? glossOf(m[2]) : '';
+      out += "<u>".concat(escapeHtml(m[2]), "</u>").concat(g ? "<span class=\"gloss\"> (".concat(escapeHtml(g), ")</span>") : '');
+    } else if (m[3] !== undefined) out += "<strong>".concat(escapeHtml(m[3]), "</strong>");else if (m[4] !== undefined) out += "<em>".concat(escapeHtml(m[4]), "</em>");
     lastIdx = tokenRe.lastIndex;
   }
   if (lastIdx < line.length) out += escapeHtml(line.slice(lastIdx));
   return out;
 }
-function renderSimpleMarkdown(md) {
+function renderSimpleMarkdown(md, learningObjs) {
   var parsed = parseInterlinearBlocks(md);
+  var gloss = makeLearningGlosser(learningObjs);
   var stripBrackets = function stripBrackets(s) {
     return String(s || '').replace(/\[\[|\]\]/g, '');
   };
   if (parsed.isInterlinear) {
     return parsed.blocks.map(function (b) {
       var parts = [];
-      if (b.target) parts.push("<p class=\"line-target\">".concat(formatInlineToSafeHtml(b.target), "</p>"));
+      if (b.target) parts.push("<p class=\"line-target\">".concat(formatInlineToSafeHtml(b.target, gloss), "</p>"));
       if (b.en) parts.push("<p class=\"line-en\">".concat(formatInlineToSafeHtml(stripBrackets(b.en)), "</p>"));
       if (b.gr) parts.push("<p class=\"line-gr\"><strong>Grammar:</strong> ".concat(splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeHtml).join('<br/>• '), "</p>"));
       return "<div class=\"line-block\">".concat(parts.join(''), "</div>");
@@ -5236,7 +5398,9 @@ function renderSimpleMarkdown(md) {
   var normalized = splitGrammarSummary(md).story.trim().replace(/\*{1,2}\[\[([^\[\]\n]+?)\]\]\*{1,2}/g, '[[$1]]').replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
   var blocks = normalized.split(/\r?\n{2,}/);
   return blocks.map(function (block) {
-    var lines = block.split(/\r?\n/).map(formatInlineToSafeHtml);
+    var lines = block.split(/\r?\n/).map(function (l) {
+      return formatInlineToSafeHtml(l, gloss);
+    });
     return "<p>".concat(lines.join('<br/>'), "</p>");
   }).join('') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeHtml);
 }
@@ -5603,18 +5767,18 @@ function generateKindleCoverJpeg(title, learningWords, isoDate) {
     var titleLines = wrapCanvasLines(ctx, cleanTitle, contentW, 4);
     var y = 268;
     var titleLineH = titleFontSize + 14;
-    var _iterator1 = _createForOfIteratorHelper(titleLines),
-      _step1;
+    var _iterator10 = _createForOfIteratorHelper(titleLines),
+      _step10;
     try {
-      for (_iterator1.s(); !(_step1 = _iterator1.n()).done;) {
-        var tLine = _step1.value;
+      for (_iterator10.s(); !(_step10 = _iterator10.n()).done;) {
+        var tLine = _step10.value;
         ctx.fillText(tLine, padX, y);
         y += titleLineH;
       }
     } catch (err) {
-      _iterator1.e(err);
+      _iterator10.e(err);
     } finally {
-      _iterator1.f();
+      _iterator10.f();
     }
     y = Math.max(y + 28, 430);
     ctx.strokeStyle = '#111111';
@@ -5707,18 +5871,18 @@ function generateKindleCoverJpeg(title, learningWords, isoDate) {
           }
           ctx.fillStyle = '#3f3f46';
           ctx.font = L.meanFont;
-          var _iterator10 = _createForOfIteratorHelper(it.mLines),
-            _step10;
+          var _iterator11 = _createForOfIteratorHelper(it.mLines),
+            _step11;
           try {
-            for (_iterator10.s(); !(_step10 = _iterator10.n()).done;) {
-              var ml = _step10.value;
+            for (_iterator11.s(); !(_step11 = _iterator11.n()).done;) {
+              var ml = _step11.value;
               ty += L.meanSize * 1.22;
               ctx.fillText(ml, x + 8, ty);
             }
           } catch (err) {
-            _iterator10.e(err);
+            _iterator11.e(err);
           } finally {
-            _iterator10.f();
+            _iterator11.f();
           }
           drawn++;
         }
@@ -5861,11 +6025,11 @@ function buildZipStore(entries) {
   var now = new Date();
   var dosTime = (now.getHours() & 0x1F) << 11 | (now.getMinutes() & 0x3F) << 5 | now.getSeconds() >> 1 & 0x1F;
   var dosDate = (Math.max(1980, now.getFullYear()) - 1980 & 0x7F) << 9 | (now.getMonth() + 1 & 0x0F) << 5 | now.getDate() & 0x1F;
-  var _iterator11 = _createForOfIteratorHelper(entries),
-    _step11;
+  var _iterator12 = _createForOfIteratorHelper(entries),
+    _step12;
   try {
-    for (_iterator11.s(); !(_step11 = _iterator11.n()).done;) {
-      var entry = _step11.value;
+    for (_iterator12.s(); !(_step12 = _iterator12.n()).done;) {
+      var entry = _step12.value;
       var nameBytes = enc.encode(entry.name);
       var dataBytes = typeof entry.data === 'string' ? enc.encode(entry.data) : entry.data;
       var crc = crc32Bytes(dataBytes);
@@ -5910,9 +6074,9 @@ function buildZipStore(entries) {
       offset += lfh.length + dataBytes.length;
     }
   } catch (err) {
-    _iterator11.e(err);
+    _iterator12.e(err);
   } finally {
-    _iterator11.f();
+    _iterator12.f();
   }
   var centralStart = offset;
   var centralSize = 0;
@@ -5934,28 +6098,33 @@ function buildZipStore(entries) {
     type: 'application/epub+zip'
   });
 }
-function formatInlineToSafeXhtml(line) {
+function formatInlineToSafeXhtml(line, gloss) {
+  var glossOf = typeof gloss === 'function' ? gloss : null;
   var tokenRe = /<u>([^<\n]+?)<\/u>|\[\[([^\[\]\n]+?)\]\]|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/gi;
   var out = '';
   var lastIdx = 0;
   var m;
   while ((m = tokenRe.exec(line)) !== null) {
     if (m.index > lastIdx) out += escapeXml(line.slice(lastIdx, m.index));
-    if (m[1] !== undefined) out += "<u>".concat(escapeXml(m[1]), "</u>");else if (m[2] !== undefined) out += "<u>".concat(escapeXml(m[2]), "</u>");else if (m[3] !== undefined) out += "<strong>".concat(escapeXml(m[3]), "</strong>");else if (m[4] !== undefined) out += "<em>".concat(escapeXml(m[4]), "</em>");
+    if (m[1] !== undefined) out += "<u>".concat(escapeXml(m[1]), "</u>");else if (m[2] !== undefined) {
+      var g = glossOf ? glossOf(m[2]) : '';
+      out += "<u>".concat(escapeXml(m[2]), "</u>").concat(g ? "<span class=\"gloss\"> (".concat(escapeXml(g), ")</span>") : '');
+    } else if (m[3] !== undefined) out += "<strong>".concat(escapeXml(m[3]), "</strong>");else if (m[4] !== undefined) out += "<em>".concat(escapeXml(m[4]), "</em>");
     lastIdx = tokenRe.lastIndex;
   }
   if (lastIdx < line.length) out += escapeXml(line.slice(lastIdx));
   return out;
 }
-function formatStoryToSafeXhtmlParagraphs(mdText) {
+function formatStoryToSafeXhtmlParagraphs(mdText, learningWords) {
   var parsed = parseInterlinearBlocks(mdText);
+  var gloss = makeLearningGlosser(learningWords);
   var stripBrackets = function stripBrackets(s) {
     return String(s || '').replace(/\[\[|\]\]/g, '');
   };
   if (parsed.isInterlinear) {
     return parsed.blocks.map(function (b) {
       var parts = [];
-      if (b.target) parts.push("<p class=\"line-target\">".concat(formatInlineToSafeXhtml(b.target), "</p>"));
+      if (b.target) parts.push("<p class=\"line-target\">".concat(formatInlineToSafeXhtml(b.target, gloss), "</p>"));
       if (b.en) parts.push("<p class=\"line-en\">".concat(formatInlineToSafeXhtml(stripBrackets(b.en)), "</p>"));
       if (b.gr) parts.push("<p class=\"line-gr\"><strong>Grammar:</strong> ".concat(splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeXhtml).join('<br/>• '), "</p>"));
       return "<div class=\"line-block\">\n      ".concat(parts.join('\n      '), "\n    </div>");
@@ -5964,7 +6133,9 @@ function formatStoryToSafeXhtmlParagraphs(mdText) {
   var normalized = splitGrammarSummary(mdText).story.trim().replace(/\*{1,2}\[\[([^\[\]\n]+?)\]\]\*{1,2}/g, '[[$1]]').replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
   var blocks = normalized.split(/\r?\n{2,}/);
   return blocks.map(function (block) {
-    var lines = block.split(/\r?\n/).map(formatInlineToSafeXhtml);
+    var lines = block.split(/\r?\n/).map(function (l) {
+      return formatInlineToSafeXhtml(l, gloss);
+    });
     return "<p>".concat(lines.join('<br/>'), "</p>");
   }).join('\n    ') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeXhtml);
 }
@@ -5990,7 +6161,7 @@ function buildEpubPackage(title, mdText, learningWords) {
   var issueDate = todayStr();
   var coverData = generateKindleCoverJpeg(title, learningWords, issueDate);
   var hasCover = !!(coverData && coverData.bytes && coverData.bytes.length > 0);
-  var paragraphs = formatStoryToSafeXhtmlParagraphs(mdText);
+  var paragraphs = formatStoryToSafeXhtmlParagraphs(mdText, learningWords);
   var learnArr = Array.isArray(learningWords) ? learningWords : [];
   var knownArr = Array.isArray(knownWordsUsed) ? knownWordsUsed : [];
   // Always appended right after the story: the new / learning words this story was built for
@@ -6009,7 +6180,7 @@ function buildEpubPackage(title, mdText, learningWords) {
   var contentOpf = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\" xml:lang=\"".concat(langCode, "\">\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">").concat(uid, "</dc:identifier>\n    <dc:title>").concat(safeTitle, "</dc:title>\n    <dc:language>").concat(langCode, "</dc:language>\n    <dc:creator>LexiMeter</dc:creator>\n    <dc:date>").concat(issueDate, "</dc:date>\n    <meta property=\"dcterms:modified\">").concat(modified, "</meta>").concat(coverMetaTag, "\n  </metadata>\n  <manifest>\n    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n    <item id=\"css\" href=\"styles.css\" media-type=\"text/css\"/>").concat(coverManifestTags, "\n    <item id=\"chap1\" href=\"chapter1.xhtml\" media-type=\"application/xhtml+xml\"/>\n  </manifest>\n  <spine toc=\"ncx\">").concat(coverSpineTag, "\n    <itemref idref=\"chap1\"/>\n  </spine>").concat(coverGuideSection, "\n</package>");
   var navXhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"".concat(langCode, "\">\n<head><meta charset=\"UTF-8\"/><title>Contents</title></head>\n<body>\n  <nav epub:type=\"toc\" id=\"toc\">\n    <h1>Contents</h1>\n    <ol><li><a href=\"chapter1.xhtml\">").concat(safeTitle, "</a></li></ol>\n  </nav>\n</body>\n</html>");
   var tocNcx = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n  <head>\n    <meta name=\"dtb:uid\" content=\"".concat(uid, "\"/>\n    <meta name=\"dtb:depth\" content=\"1\"/>\n    <meta name=\"dtb:totalPageCount\" content=\"0\"/>\n    <meta name=\"dtb:maxPageNumber\" content=\"0\"/>\n  </head>\n  <docTitle><text>").concat(safeTitle, "</text></docTitle>\n  <navMap>\n    <navPoint id=\"navPoint-1\" playOrder=\"1\">\n      <navLabel><text>").concat(safeTitle, "</text></navLabel>\n      <content src=\"chapter1.xhtml\"/>\n    </navPoint>\n  </navMap>\n</ncx>");
-  var stylesCss = "body { font-family: Georgia, serif; line-height: 1.65; margin: 5%; color: #111; }\nh1 { font-size: 1.4em; margin-bottom: 0.3em; }\n.date-sub { font-size: 0.85em; color: #555; margin-bottom: 1.2em; }\nh2 { font-size: 1.15em; margin-top: 1.2em; margin-bottom: 0.5em; }\np { margin: 0 0 0.95em 0; text-indent: 0; }\n.line-block { margin: 0 0 1.15em 0; padding-bottom: 0.75em; border-bottom: 1px solid #dddddd; }\n.line-target { margin: 0 0 0.28em 0; font-size: 1.08em; line-height: 1.55; color: #000; }\n.line-en { margin: 0 0 0.28em 0; font-size: 0.92em; color: #333; font-style: italic; line-height: 1.45; }\n.line-gr { margin: 0; font-size: 0.82em; color: #444; line-height: 1.4; padding-left: 0.65em; border-left: 2px solid #888; }\nu { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }\nhr { border: 0; border-top: 1px solid #ccc; margin: 1.5em 0; }\n.glossary-section { page-break-before: always; break-before: page; }\n.glossary { padding-left: 1.2em; }\n.glossary li { margin-bottom: 0.5em; }\n.pos { font-style: italic; color: #444; }\n.note { font-size: 0.9em; color: #555; }\n.intended-section { margin-top: 1.2em; }\n.grammar-summary { margin-top: 1.2em; padding-top: 0.4em; border-top: 1px solid #888; }\n.grammar-summary h2 { font-size: 1.05em; margin: 0.3em 0; }\n.grammar-summary ul { padding-left: 1.1em; margin: 0; }\n.grammar-summary li { margin-bottom: 0.45em; font-size: 0.9em; line-height: 1.4; }\n.new-tag { font-size: 0.7em; font-weight: bold; border: 1px solid #111; padding: 0 0.25em; margin-left: 0.2em; }\n.app-link { margin-top: 1.6em; text-align: center; font-size: 0.95em; }\n.app-link a { color: #000; text-decoration: underline; font-weight: bold; }\n.cover-page { text-align: center; margin: 0; padding: 0; }\n.cover-page img { max-width: 100%; max-height: 100%; }";
+  var stylesCss = "body { font-family: Georgia, serif; line-height: 1.65; margin: 5%; color: #111; }\nh1 { font-size: 1.4em; margin-bottom: 0.3em; }\n.date-sub { font-size: 0.85em; color: #555; margin-bottom: 1.2em; }\nh2 { font-size: 1.15em; margin-top: 1.2em; margin-bottom: 0.5em; }\np { margin: 0 0 0.95em 0; text-indent: 0; }\n.line-block { margin: 0 0 1.15em 0; padding-bottom: 0.75em; border-bottom: 1px solid #dddddd; }\n.line-target { margin: 0 0 0.28em 0; font-size: 1.08em; line-height: 1.55; color: #000; }\n.line-en { margin: 0 0 0.28em 0; font-size: 0.92em; color: #333; font-style: italic; line-height: 1.45; }\n.line-gr { margin: 0; font-size: 0.82em; color: #444; line-height: 1.4; padding-left: 0.65em; border-left: 2px solid #888; }\nu { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }\nhr { border: 0; border-top: 1px solid #ccc; margin: 1.5em 0; }\n.glossary-section { page-break-before: always; break-before: page; }\n.glossary { padding-left: 1.2em; }\n.glossary li { margin-bottom: 0.5em; }\n.pos { font-style: italic; color: #444; }\n.note { font-size: 0.9em; color: #555; }\n.intended-section { margin-top: 1.2em; }\n.gloss { font-size: 0.72em; color: #555; font-style: italic; }\n.grammar-summary { margin-top: 1.2em; padding-top: 0.4em; border-top: 1px solid #888; }\n.grammar-summary h2 { font-size: 1.05em; margin: 0.3em 0; }\n.grammar-summary ul { padding-left: 1.1em; margin: 0; }\n.grammar-summary li { margin-bottom: 0.45em; font-size: 0.9em; line-height: 1.4; }\n.new-tag { font-size: 0.7em; font-weight: bold; border: 1px solid #111; padding: 0 0.25em; margin-left: 0.2em; }\n.app-link { margin-top: 1.6em; text-align: center; font-size: 0.95em; }\n.app-link a { color: #000; text-decoration: underline; font-weight: bold; }\n.cover-page { text-align: center; margin: 0; padding: 0; }\n.cover-page img { max-width: 100%; max-height: 100%; }";
   var coverXhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"".concat(langCode, "\">\n<head>\n  <meta charset=\"UTF-8\"/>\n  <title>Cover</title>\n  <link rel=\"stylesheet\" type=\"text/css\" href=\"styles.css\"/>\n</head>\n<body class=\"cover-page\">\n  <div><img src=\"cover.jpg\" alt=\"").concat(safeTitle, "\"/></div>\n</body>\n</html>");
   var chapterXhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"".concat(langCode, "\">\n<head>\n  <meta charset=\"UTF-8\"/>\n  <title>").concat(safeTitle, "</title>\n  <link rel=\"stylesheet\" type=\"text/css\" href=\"styles.css\"/>\n</head>\n<body>\n  <h1>").concat(safeTitle, "</h1>\n  <p class=\"date-sub\">").concat(escapeXml(prettyDateStr(issueDate)), " \u2022 ").concat(escapeXml(cfg.language), "</p>\n  <div class=\"story\">\n    ").concat(paragraphs, "\n  </div>").concat(tailHtml, "\n</body>\n</html>");
   if (typeof DOMParser !== 'undefined') {
@@ -7043,6 +7214,7 @@ function hydrateSettingsUI() {
   document.getElementById('cfgCap').value = cfg.learningCap || 10;
   document.getElementById('cfgGradReps').value = cfg.gradReps || 3;
   document.getElementById('inpStoryLength').value = cfg.storyLengthWords || 250;
+  renderEffortSlider();
   document.getElementById('inpNewCount').value = cfg.promptNewCount === undefined || cfg.promptNewCount === null ? 5 : cfg.promptNewCount;
   document.getElementById('inpKnownCount').value = cfg.promptKnownCount || 35;
   document.getElementById('inpTargetPct').value = cfg.promptTargetPct || 7;
@@ -7332,7 +7504,7 @@ function runSelfTest() {
   });
   check('Beginner Scaffold Prompt Mode & Strict Word/English-GR Guard', function () {
     var rules = buildFixedRulesText(93, 7, 5, 350);
-    if (!rules.includes('Beginner Scaffold Vocabulary Rule') || !rules.includes('350') || !rules.includes('WRITTEN STRICTLY IN ENGLISH') || !rules.includes('story sentences ALONE')) {
+    if (!rules.includes('Beginner Scaffold Vocabulary Rule') || !rules.includes('350') || !rules.includes('WRITTEN STRICTLY IN ENGLISH') || !rules.includes('Count ONLY')) {
       throw new Error('Strict English GR or target-only length rule missing');
     }
     var badDraft = 'Он идёт домой.\nEN: He walks home.\nGR: Глагол идти стоит в настоящем времени.';

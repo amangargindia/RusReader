@@ -77,7 +77,7 @@ function buildPromptPayload() {
     language: cfg.language,
     updatedAt: ts,
     editableStylePrompt: cfg.customStylePrompt || DEFAULT_STYLE_PROMPT,
-    fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen)
+    fixedRulesTemplate: buildFixedRulesText(100 - targetPct, targetPct, knownCount, storyLen, activeWords().filter(w => w.status === 'learning').length || 5)
   };
 }
 
@@ -320,6 +320,7 @@ function buildRulesPayload() {
     learningCap: cfg.learningCap,
     gradReps: cfg.gradReps,
     storyLengthWords: cfg.storyLengthWords || 250,
+    llmEffort: llmEffort(),
     promptNewCount: cfg.promptNewCount,
     promptKnownCount: cfg.promptKnownCount,
     promptTargetPct: cfg.promptTargetPct,
@@ -339,6 +340,7 @@ function applyRemoteRules(r) {
   if (r.language) cfg.language = String(r.language);
   if (r.learningCap) cfg.learningCap = int(r.learningCap, 10, 1, 500);
   if (r.gradReps) cfg.gradReps = int(r.gradReps, 3, 1, 50);
+  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0) cfg.llmEffort = r.llmEffort;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);

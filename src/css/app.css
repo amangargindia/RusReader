@@ -498,3 +498,5 @@ body.eink .float-sync { display: none !important; }
 .grammar-summary h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px 0; }
 .grammar-summary ul { padding-left: 18px; margin: 0; }
 .grammar-summary li { font-size: 12px; line-height: 1.45; margin-bottom: 5px; }
+.gloss { font-size: 0.78em; color: #71717a; font-style: italic; }
+body.eink .gloss { color: #000000 !important; }

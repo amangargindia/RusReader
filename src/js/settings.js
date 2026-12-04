@@ -20,6 +20,7 @@ function hydrateSettingsUI() {
   document.getElementById('cfgCap').value = cfg.learningCap || 10;
   document.getElementById('cfgGradReps').value = cfg.gradReps || 3;
   document.getElementById('inpStoryLength').value = cfg.storyLengthWords || 250;
+  renderEffortSlider();
   document.getElementById('inpNewCount').value = (cfg.promptNewCount === undefined || cfg.promptNewCount === null) ? 5 : cfg.promptNewCount;
   document.getElementById('inpKnownCount').value = cfg.promptKnownCount || 35;
   document.getElementById('inpTargetPct').value = cfg.promptTargetPct || 7;

@@ -19,20 +19,31 @@ function buildGrammarNoteRules(lang) {
   ];
 }
 
-function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, storyLength = 250) {
+// How often each learning word should appear: at least 4 (one story is the main exposure), more when the
+// story has room for it (fewer learning words / longer story), at most 8 so the story stays readable.
+function learningRepeatRange(storyLength, learningCount, targetPct) {
+  const n = Math.max(1, parseInt(learningCount, 10) || 1);
+  const budget = (parseInt(storyLength, 10) || 250) * Math.max(1, parseInt(targetPct, 10) || 7) / 100;
+  const lo = Math.min(8, Math.max(4, Math.round(budget / n)));
+  return { lo, hi: Math.min(10, lo + 2) };
+}
+
+function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, storyLength = 250, learningCount = 5) {
   const lang = cfg.language || 'Russian';
   const len = Math.min(1500, Math.max(50, parseInt(storyLength, 10) || 250));
   const aimLow = Math.round(len * LENGTH_AIM_LOW), aimHigh = Math.round(len * LENGTH_AIM_HIGH);
   const minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
   const isBeginnerScaffold = Number(knownCount) < 25;
+  const reps = learningRepeatRange(len, learningCount, targetPct);
+  const isRussian = /russian/i.test(lang);
   const vocabRule = isBeginnerScaffold
     ? `3. Beginner Scaffold Vocabulary Rule: the reader knows only ${knownCount} words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
-    : `3. Vocabulary (the reader must understand ~${knownRatio}% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. The reader knows NO other content words, so never take one from your own vocabulary: rephrase the sentence instead. Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). If an unlisted content word is truly unavoidable, list it at the end (rule 9).`;
+    : `3. Vocabulary (the reader must understand ~${knownRatio}% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. ${isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed above may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).'} The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).`;
 
   return [
     `FIXED RULES (the app parses your output: follow them exactly)`,
-    `1. Length: the ${lang} story sentences ALONE must total ${aimLow}–${aimHigh} words (target ${len}; never fewer than ${minFloor}). The title, EN: lines, GR: lines and the Grammar Summary do NOT count.`,
-    `2. Learning words: use EVERY learning word 2–4 times, in the meaning given in brackets, spread across different sentences and, where natural, in different grammatical forms (different cases, tenses).`,
+    `1. Length: the story must have about ${len} ${lang} words. Count ONLY the ${lang} sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for ${aimLow}–${aimHigh} ${lang} words; fewer than ${minFloor} is rejected.`,
+    `2. Learning words: use EVERY learning word ${reps.lo}–${reps.hi} times (never fewer than ${reps.lo}), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses).`,
     vocabRule,
     `4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).`,
     `5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[книгу]], [[книги]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ${lang} sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**.`,
@@ -53,7 +64,8 @@ function refreshFixedPromptPreview() {
   if (!el) return;
   const targetPct = Math.min(30, Math.max(1, parseInt((document.getElementById('inpTargetPct') || {}).value, 10) || 7));
   const knownCount = activeWords().filter(w => w.status === 'known').length;
-  el.value = buildFixedRulesText(100 - targetPct, targetPct, knownCount, getStoryLengthWords());
+  const learningCount = activeWords().filter(w => w.status === 'learning').length || 5;
+  el.value = buildFixedRulesText(100 - targetPct, targetPct, knownCount, getStoryLengthWords(), learningCount);
 }
 
 function syncQuickKindlePrefs() {
@@ -199,7 +211,7 @@ function planPromptSession(reuseLastBatch = false) {
   const otherKnownText = otherKnown.map(w => w.word).join(', ');
 
   const styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
-  const fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen);
+  const fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen, activeLearning.length);
 
   const prompt = [
     `Write a graded ${cfg.language} reader story for an English-speaking learner, with a line-by-line translation and grammar notes.`,
@@ -217,6 +229,9 @@ function planPromptSession(reuseLastBatch = false) {
     otherKnown.length ? `OTHER KNOWN WORDS — the reader also knows these (${otherKnown.length}, most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:` : null,
     otherKnown.length ? otherKnownText : null,
     otherKnown.length ? `` : null,
+    /russian/i.test(cfg.language) && totalKnownAvailable >= 25
+      ? `FREE GRAMMAR WORDS — the only other words that may be used (in all their forms), untagged:\n${RU_GRAMMAR_WORDS.filter((w, i, a) => a.indexOf(w) === i).join(', ')}\n`
+      : null,
     fixedRules
   ].filter(x => x !== null).join('\n');
 

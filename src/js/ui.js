@@ -160,6 +160,28 @@ function onStoryLengthChange() {
   refreshFixedPromptPreview();
 }
 
+function llmEffort() {
+  return LLM_EFFORTS.indexOf(cfg.llmEffort) >= 0 ? cfg.llmEffort : 'low';
+}
+
+function renderEffortSlider() {
+  const el = document.getElementById('inpEffort');
+  const label = document.getElementById('effortValue');
+  const e = llmEffort();
+  if (el) el.value = String(LLM_EFFORTS.indexOf(e));
+  if (label) label.textContent = `${e.charAt(0).toUpperCase()}${e.slice(1)} (up to ${Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10} min)`;
+}
+
+function onEffortChange() {
+  const el = document.getElementById('inpEffort');
+  const e = LLM_EFFORTS[Math.min(3, Math.max(0, parseInt(el && el.value, 10) || 0))];
+  if (e === cfg.llmEffort) return renderEffortSlider();
+  cfg.llmEffort = e;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
+  renderEffortSlider();
+}
+
 function renderAllViews() {
   updateHeaderAndStats();
   renderSortCard();

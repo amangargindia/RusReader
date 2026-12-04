@@ -66,7 +66,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const gen = await p.evaluate(() => generateStoryDirect(false, { forceEmail: false }));
   ok(gen.ok && gen.words >= 135 && llmCalls === 2, 'Short draft extended with a continuation', JSON.stringify(gen) + ` llmCalls=${llmCalls}`);
   const prompt = await p.evaluate(() => planPromptSession(true).prompt);
-  ok(/168–192 words/.test(prompt) && /never fewer than 135/.test(prompt), 'Prompt asks for 112–128% and accepts 90%');
+  ok(/168–192 Russian words/.test(prompt) && /fewer than 135 is rejected/.test(prompt), 'Prompt asks for 112–128% and accepts 90%');
 
   // ---- Do Not Know queue through the Sort tab
   await p.evaluate(() => {
@@ -113,7 +113,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
 
   // ---- Prompt: detailed case/declension notes, one length target, Grammar Summary
   const pr = await p.evaluate(() => planPromptSession(true).prompt);
-  ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|aim for/.test(pr) && (pr.match(/2–4 times/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
+  ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|target \d+;/.test(pr) && (pr.match(/never fewer than 4\)/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
 
   // ---- All known words are sent: the chosen count as the priority list, the rest as the fallback list
   const kw = await p.evaluate(() => {
@@ -125,6 +125,18 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     return { known: known.length, priority: pr.pickedKnown.length, other: n, rule: /never take one from your own vocabulary/.test(pr.prompt) };
   });
   ok(kw.known > 0 && kw.priority + kw.other === kw.known && kw.rule, 'Prompt sends every known word (priority + fallback list)', JSON.stringify(kw));
+
+  // ---- Learning-word glosses in the story view and the EPUB, AI effort slider, repeat range scales with room
+  const gl = await p.evaluate(() => {
+    const objs = [{ id: 'a', word: 'книга', meaning: 'book; volume' }, { id: 'b', word: 'писать', meaning: 'to write (by hand)' }];
+    const md = 'Я вижу [[книгу]] и [[пишу]].\nEN: x\nGR: y';
+    const html = renderSimpleMarkdown(md, objs), xhtml = formatStoryToSafeXhtmlParagraphs(md, objs);
+    document.getElementById('inpEffort').value = '2'; onEffortChange();
+    return { html: /книгу<\/u><span class="gloss"> \(book\)/.test(html) && /пишу<\/u><span class="gloss"> \(to write\)/.test(html),
+      xhtml: /\(book\)/.test(xhtml), effort: cfg.llmEffort, rulesEffort: buildRulesPayload().llmEffort,
+      reps10: learningRepeatRange(250, 10, 7).lo, reps2: learningRepeatRange(250, 2, 7).lo, reps1: learningRepeatRange(1000, 1, 10).lo };
+  });
+  ok(gl.html && gl.xhtml && gl.effort === 'medium' && gl.rulesEffort === 'medium' && gl.reps10 === 4 && gl.reps2 === 8 && gl.reps1 === 8, 'Learning-word glosses, effort slider, repeat range', JSON.stringify(gl));
 
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));

@@ -200,3 +200,44 @@ function harvestContextSentences(storyBody, learningWords) {
   }
   return captured;
 }
+
+// Short meaning shown in brackets after each [[learning word]] in the story: first sense, no parentheses
+function shortGloss(meaning) {
+  const first = String(meaning || '').replace(/\([^)]*\)/g, ' ').split(/[;,]/)[0].replace(/\s+/g, ' ').trim();
+  return first.length > 32 ? `${first.slice(0, 30).trim()}…` : first;
+}
+
+function consonantClass(s) {
+  return String(s || '').replace(/ст|щ|ш|с|х/g, 'S').replace(/ж|з|г|д/g, 'Z').replace(/ч|т|к|ц/g, 'T');
+}
+
+// Returns token → short meaning of the learning word it is a form of ('' if none), for the in-story glosses
+function makeLearningGlosser(list) {
+  const items = (Array.isArray(list) ? list : [])
+    .filter(w => w && w.word && w.meaning)
+    .map(w => ({ info: lemmaStems(w.word), gloss: shortGloss(w.meaning) }))
+    .filter(x => x.gloss && x.info.exact);
+  if (!items.length) return null;
+  const cache = new Map();
+  return text => {
+    const toks = normalizeRuToken(text).split(/[^a-zа-яÀ-ɏ'-]+/).filter(Boolean);
+    const key = toks.join(' ');
+    if (cache.has(key)) return cache.get(key);
+    let found = '';
+    for (const tok of toks) {
+      const hit = items.find(x => tokenMatchesLemma(tok, x.info));
+      if (hit) { found = hit.gloss; break; }
+    }
+    if (!found) {   // stem changes the matcher can't link (писать → пишу): longest shared prefix, min. 3 letters,
+      let bestLen = 2;  // with alternating consonants (с/ш, з/ж, т/ч, к/ч, г/ж, д/ж, ст/щ) treated as equal
+      toks.forEach(tok => items.forEach(x => {
+        const a = consonantClass(x.info.exact), b = consonantClass(tok);
+        let i = 0;
+        while (i < a.length && i < b.length && a[i] === b[i]) i++;
+        if (i > bestLen) { bestLen = i; found = x.gloss; }
+      }));
+    }
+    cache.set(key, found);
+    return found;
+  };
+}

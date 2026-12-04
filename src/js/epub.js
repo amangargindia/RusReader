@@ -124,7 +124,8 @@ function buildZipStore(entries) {
   return new Blob([...localParts, ...centralParts, eocd], { type: 'application/epub+zip' });
 }
 
-function formatInlineToSafeXhtml(line) {
+function formatInlineToSafeXhtml(line, gloss) {
+  const glossOf = typeof gloss === 'function' ? gloss : null;
   const tokenRe = /<u>([^<\n]+?)<\/u>|\[\[([^\[\]\n]+?)\]\]|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/gi;
   let out = '';
   let lastIdx = 0;
@@ -132,7 +133,10 @@ function formatInlineToSafeXhtml(line) {
   while ((m = tokenRe.exec(line)) !== null) {
     if (m.index > lastIdx) out += escapeXml(line.slice(lastIdx, m.index));
     if (m[1] !== undefined) out += `<u>${escapeXml(m[1])}</u>`;
-    else if (m[2] !== undefined) out += `<u>${escapeXml(m[2])}</u>`;
+    else if (m[2] !== undefined) {
+      const g = glossOf ? glossOf(m[2]) : '';
+      out += `<u>${escapeXml(m[2])}</u>${g ? `<span class="gloss"> (${escapeXml(g)})</span>` : ''}`;
+    }
     else if (m[3] !== undefined) out += `<strong>${escapeXml(m[3])}</strong>`;
     else if (m[4] !== undefined) out += `<em>${escapeXml(m[4])}</em>`;
     lastIdx = tokenRe.lastIndex;
@@ -141,13 +145,14 @@ function formatInlineToSafeXhtml(line) {
   return out;
 }
 
-function formatStoryToSafeXhtmlParagraphs(mdText) {
+function formatStoryToSafeXhtmlParagraphs(mdText, learningWords) {
   const parsed = parseInterlinearBlocks(mdText);
+  const gloss = makeLearningGlosser(learningWords);
   const stripBrackets = s => String(s || '').replace(/\[\[|\]\]/g, '');
   if (parsed.isInterlinear) {
     return parsed.blocks.map(b => {
       const parts = [];
-      if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeXhtml(b.target)}</p>`);
+      if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeXhtml(b.target, gloss)}</p>`);
       if (b.en) parts.push(`<p class="line-en">${formatInlineToSafeXhtml(stripBrackets(b.en))}</p>`);
       if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeXhtml).join('<br/>• ')}</p>`);
       return `<div class="line-block">\n      ${parts.join('\n      ')}\n    </div>`;
@@ -161,7 +166,7 @@ function formatStoryToSafeXhtmlParagraphs(mdText) {
 
   const blocks = normalized.split(/\r?\n{2,}/);
   return blocks.map(block => {
-    const lines = block.split(/\r?\n/).map(formatInlineToSafeXhtml);
+    const lines = block.split(/\r?\n/).map(l => formatInlineToSafeXhtml(l, gloss));
     return `<p>${lines.join('<br/>')}</p>`;
   }).join('\n    ') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeXhtml);
 }
@@ -187,7 +192,7 @@ function buildEpubPackage(title, mdText, learningWords, includeGlossary = true, 
 
   const coverData = generateKindleCoverJpeg(title, learningWords, issueDate);
   const hasCover = !!(coverData && coverData.bytes && coverData.bytes.length > 0);
-  const paragraphs = formatStoryToSafeXhtmlParagraphs(mdText);
+  const paragraphs = formatStoryToSafeXhtmlParagraphs(mdText, learningWords);
 
   const learnArr = Array.isArray(learningWords) ? learningWords : [];
   const knownArr = Array.isArray(knownWordsUsed) ? knownWordsUsed : [];
@@ -285,6 +290,7 @@ hr { border: 0; border-top: 1px solid #ccc; margin: 1.5em 0; }
 .pos { font-style: italic; color: #444; }
 .note { font-size: 0.9em; color: #555; }
 .intended-section { margin-top: 1.2em; }
+.gloss { font-size: 0.72em; color: #555; font-style: italic; }
 .grammar-summary { margin-top: 1.2em; padding-top: 0.4em; border-top: 1px solid #888; }
 .grammar-summary h2 { font-size: 1.05em; margin: 0.3em 0; }
 .grammar-summary ul { padding-left: 1.1em; margin: 0; }

@@ -20,6 +20,9 @@ const CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/le
 // the old list) and pushes it; every other device adopts that list. Bump the version to roll out a new sheet.
 const BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
 const BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
+// AI effort slider steps, and how long a story may take at each (more reasoning = slower)
+const LLM_EFFORTS = ['minimal', 'low', 'medium', 'high'];
+const LLM_EFFORT_TIMEOUT_S = { minimal: 150, low: 180, medium: 300, high: 480 };
 
 // Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 const WORD_FIELDS = [
@@ -87,6 +90,7 @@ const DEFAULT_CFG = {
   includeGlossary: true,
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
+  llmEffort: 'low',      // reasoning effort for reasoning models: minimal | low | medium | high (synced with the rules)
   llmKey: '',            // entered in Setup → saved only in this browser
   kindleEmail: 'shukaman5game_0aKyzK@kindle.com',
   kindleRelayMode: 'webhook',
@@ -189,3 +193,28 @@ let dailyRetryAfter = 0;
 let cloudDataStamp = '';     // updatedAt of the cloud data doc as last read (compare-and-set base)
 let cloudPromptStamp = '';
 let pendingManualPlan = null;   // built with "Build Prompt Only", not yet committed
+
+// The only words outside your known/learning lists the story may use: Russian grammar "glue" (dictionary forms;
+// all their forms are allowed). No nouns, verbs or adjectives with real content, so every content word in a
+// story is one you know or are learning. Edit this list to tighten or loosen what the model may add.
+const RU_GRAMMAR_WORDS = [
+  // personal, reflexive, possessive pronouns
+  'я', 'ты', 'он', 'она', 'оно', 'мы', 'вы', 'они', 'себя', 'мой', 'твой', 'его', 'её', 'наш', 'ваш', 'их', 'свой',
+  // demonstrative, question, relative, indefinite, negative pronouns
+  'этот', 'тот', 'такой', 'сам', 'весь', 'каждый', 'другой', 'кто', 'что', 'какой', 'который', 'чей',
+  'кто-то', 'что-то', 'какой-то', 'никто', 'ничто', 'ничего', 'никакой', 'всё', 'все',
+  // prepositions
+  'в', 'на', 'с', 'к', 'по', 'о', 'об', 'из', 'от', 'до', 'за', 'для', 'без', 'под', 'над', 'перед', 'при',
+  'через', 'про', 'у', 'между', 'около', 'после', 'вокруг', 'против', 'среди',
+  // conjunctions
+  'и', 'а', 'но', 'или', 'что', 'чтобы', 'если', 'когда', 'потому что', 'поэтому', 'как', 'хотя', 'пока', 'тоже', 'также', 'то есть',
+  // particles and short answers
+  'не', 'ни', 'да', 'нет', 'же', 'ли', 'бы', 'вот', 'вон', 'только', 'уже', 'ещё', 'даже', 'просто', 'разве', 'ну', 'ведь',
+  // pronominal adverbs (where / when / how), degree and quantity words
+  'здесь', 'тут', 'там', 'сюда', 'туда', 'где', 'куда', 'откуда', 'когда', 'тогда', 'сейчас', 'теперь', 'потом',
+  'всегда', 'никогда', 'иногда', 'почему', 'зачем', 'как', 'так', 'очень', 'много', 'мало', 'немного', 'сколько', 'столько',
+  // numbers
+  'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять', 'десять', 'первый', 'второй', 'третий',
+  // auxiliary / linking verbs
+  'быть', 'это', 'есть'
+];
