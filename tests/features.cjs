@@ -11,6 +11,8 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const browser = await launch();
   const ctx = await browser.newContext();
   let llmCalls = 0, repairCalls = 0, repairAsk = '', judgeCalls = 0, judgeAsk = '';
+  let rejectRetention = true, rejected400 = 0, retentionAfterReject = 0;
+  const cacheKeys = new Set();
   let repairReply = null;   // null: insert two uses of each missing word after block 1; else the literal reply
   // The judge: form → [lemma, kind, meaning]; forms not listed here get their own form as lemma
   let judgeMap = { 'кота': ['кот', 'word', 'cat'], 'шел': ['идти', 'word', 'to go'], 'анна': ['анна', 'name', ''],
@@ -21,6 +23,15 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     if (url.includes('openai.com')) {
       const body = JSON.parse(route.request().postData());
       const last = body.messages[body.messages.length - 1].content;
+      if (body.prompt_cache_key) cacheKeys.add(body.prompt_cache_key);
+      // A model without extended cache retention: the app must drop the parameter, remember that, and carry on
+      if (body.prompt_cache_retention) {
+        if (rejectRetention) {
+          rejected400++;
+          return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { param: 'prompt_cache_retention', message: 'Unsupported parameter: prompt_cache_retention' } }) });
+        }
+        if (rejected400) retentionAfterReject++;
+      }
       if (/morphology/.test(body.messages[0].content)) {
         judgeCalls++;
         judgeAsk = last;
@@ -48,7 +59,8 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
       const blocks = [];
       for (let i = 0; i < n; i++) blocks.push(`Мы идём в [[дом]] и видим кота ${isContinuation ? 'снова' : 'утром'}.\nEN: We go to the house and see a cat.\nGR: "идём" is first person plural of "идти".`);
       const content = (isContinuation ? '' : '# Короткая история\n\n') + blocks.join('\n\n') + '\n\nOff-list words: ' + (isContinuation ? 'кот' : 'none');
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }] }) });
+      const usage = { prompt_tokens: 4000, prompt_tokens_details: { cached_tokens: isContinuation ? 3840 : 0 }, completion_tokens: 500, total_tokens: 4500 };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }], usage }) });
     }
     return route.fulfill({ status: 404, body: '' });
   });
@@ -91,6 +103,10 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   await p.evaluate(() => { cfg.llmKey = 'sk-test-dummy'; cfg.kindleWebhookUrl = ''; cfg.kindleRelayMode = 'webhook'; document.getElementById('inpStoryLength').value = 150; cfg.storyLengthWords = 150; });
   const gen = await p.evaluate(() => generateStoryDirect(false, { forceEmail: false }));
   ok(gen.ok && gen.words >= 135 && llmCalls === 2, 'Short draft extended with a continuation', JSON.stringify(gen) + ` llmCalls=${llmCalls}`);
+  const cache = await p.evaluate(() => ({ status: document.getElementById('storyDeliveryStatus').textContent, saved: localStorage.getItem('lexi_llm_cache_params') }));
+  ok(rejected400 === 1 && retentionAfterReject === 0 && /"gpt-6-luna":"key"/.test(cache.saved || '') && cacheKeys.has('leximeter-story-russian'),
+    'Prompt cache: key sent; a rejected 24h retention is dropped once and remembered', JSON.stringify({ rejected400, retentionAfterReject, saved: cache.saved, keys: Array.from(cacheKeys) }));
+  ok(/9000 tok • 48% of input cached/.test(cache.status), 'Story status sums tokens over all calls and shows the cached share', cache.status);
 
   // ---- Learning words the story never used are added by a surgical patch; the rest of the story is untouched
   const rep = await p.evaluate(() => {
@@ -184,16 +200,27 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const pr = await p.evaluate(() => planPromptSession(true).prompt);
   ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|target \d+;/.test(pr) && (pr.match(/never fewer than 4\)/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
 
-  // ---- All known words are sent: the chosen count as the priority list, the rest as the fallback list
+  // ---- All known words are sent, in a cache-friendly layout: everything stable in the system message
   const kw = await p.evaluate(() => {
     for (let i = 0; i < 40; i++) words.push(normalizeWord({ id: 'kx' + i, word: 'слово' + 'абвгдежзиклмнопрстуфхцчшщэюяабвгдежзиклмн'[i] + 'ка', status: 'known', rank: 900 + i }));
     const known = activeWords().filter(w => w.status === 'known');
-    const pr = planPromptSession(false);
-    const other = (pr.prompt.match(/OTHER KNOWN WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '';
-    const n = other ? other.split(', ').length : 0;
-    return { known: known.length, priority: pr.pickedKnown.length, other: n, rule: /never take one from your own vocabulary/.test(pr.prompt) };
+    document.getElementById('inpTopic').value = 'ТЕМАодин';
+    const a = planPromptSession(false);
+    const listOf = pr => ((pr.messages[0].content.match(/\nKNOWN WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '');
+    const n = listOf(a) ? listOf(a).split(', ').length : 0;
+    // A word that becomes known later is appended at the end: the earlier prefix stays byte-identical
+    words.push(normalizeWord({ id: 'kxnew', word: 'аавокзал', status: 'known', rank: 1, firstKnownAt: '2999-01-01' }));
+    document.getElementById('inpTopic').value = 'ТЕМАдва';
+    const b = planPromptSession(false);
+    document.getElementById('inpTopic').value = '';
+    const sysA = a.messages[0].content, sysB = b.messages[0].content;
+    return { known: known.length, listed: n, rule: /never take one from your own vocabulary/.test(a.prompt),
+      appended: sysB.indexOf(sysA) === 0 && /, аавокзал$/.test(sysB),
+      dynamicOutOfSystem: !/ТЕМА|STORY SETTINGS \(|LEARNING WORDS —|PRIORITY KNOWN WORDS —/.test(sysA),
+      dynamicInUser: /Topic \/ scene: ТЕМАдва/.test(b.messages[1].content) && /STORY SETTINGS/.test(b.messages[1].content) && /PRIORITY KNOWN WORDS —/.test(b.messages[1].content) };
   });
-  ok(kw.known > 0 && kw.priority + kw.other === kw.known && kw.rule, 'Prompt sends every known word (priority + fallback list)', JSON.stringify(kw));
+  ok(kw.known > 0 && kw.listed === kw.known && kw.rule, 'Prompt sends every known word', JSON.stringify(kw));
+  ok(kw.appended && kw.dynamicOutOfSystem && kw.dynamicInUser, 'Prompt caching: stable system prefix, new known words appended, per-story parts only in the user message', JSON.stringify(kw));
 
   // ---- Learning-word glosses in the story view and the EPUB, AI effort slider, repeat range scales with room
   const gl = await p.evaluate(() => {

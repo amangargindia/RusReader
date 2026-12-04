@@ -206,14 +206,7 @@ async function callLlmJudge(userText, signal) {
   };
   if (/^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName)) reqBody.reasoning_effort = llmEffort() === 'none' ? 'none' : 'low';
   else reqBody.temperature = 0;
-  const res = await fetch(cfg.llmUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.llmKey}` },
-    body: JSON.stringify(reqBody),
-    signal
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error((data && data.error && data.error.message) || `LLM API error (${res.status})`);
+  const data = await postChatCompletion(reqBody, signal, 'leximeter-judge');
   return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
 }
 

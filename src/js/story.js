@@ -47,40 +47,104 @@ function abortStoryGeneration() {
   }
 }
 
-async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${cfg.llmKey}`
+// ---- One chat-completions request, with OpenAI prompt caching switched on
+// prompt_cache_key keeps requests that share a prefix on the same cache; prompt_cache_retention "24h" keeps the
+// cached prefix for a day (the default in-memory cache lasts minutes, too short for one story a day). Only sent to
+// api.openai.com. If a model rejects either parameter, the app remembers that per model and stops sending it.
+const LLM_CACHE_PARAMS_KEY = 'lexi_llm_cache_params';
+
+function llmCacheParamsFor(model) {
+  if (!/(^|\/\/)api\.openai\.com\//i.test(cfg.llmUrl || '')) return 'none';
+  try {
+    const m = JSON.parse(localStorage.getItem(LLM_CACHE_PARAMS_KEY) || '{}');
+    return m[model] === 'key' || m[model] === 'none' ? m[model] : 'full';
+  } catch (_) { return 'full'; }
+}
+
+function rememberLlmCacheParams(model, level) {
+  try {
+    const m = JSON.parse(localStorage.getItem(LLM_CACHE_PARAMS_KEY) || '{}');
+    m[model] = level;
+    localStorage.setItem(LLM_CACHE_PARAMS_KEY, JSON.stringify(m));
+  } catch (_) {}
+}
+
+// Token use of one story run, summed over every call (draft, retries, repair, off-list judge)
+let llmUsageRun = null;
+
+function newLlmUsageTally() {
+  return { calls: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, reasoning_tokens: 0, total_tokens: 0 };
+}
+
+function addLlmUsage(u) {
+  if (!llmUsageRun || !u) return;
+  const n = v => (typeof v === 'number' && isFinite(v) ? v : 0);
+  const pd = u.prompt_tokens_details || {}, cd = u.completion_tokens_details || {};
+  llmUsageRun.calls++;
+  llmUsageRun.prompt_tokens += n(u.prompt_tokens);
+  llmUsageRun.cached_tokens += n(pd.cached_tokens);
+  llmUsageRun.completion_tokens += n(u.completion_tokens);
+  llmUsageRun.reasoning_tokens += n(cd.reasoning_tokens);
+  llmUsageRun.total_tokens += n(u.total_tokens) || (n(u.prompt_tokens) + n(u.completion_tokens));
+}
+
+// " • 12345 tok • 80% of input cached" (the cache share is shown once the API reports input tokens)
+function formatLlmUsage(u) {
+  if (!u || !u.total_tokens) return '';
+  const pct = u.prompt_tokens ? Math.round(100 * u.cached_tokens / u.prompt_tokens) : -1;
+  return ` • ${u.total_tokens} tok${pct >= 0 ? ` • ${pct}% of input cached` : ''}`;
+}
+
+async function postChatCompletion(reqBody, signal, cacheKey) {
+  const model = reqBody.model;
+  const send = async body => {
+    const res = await fetch(cfg.llmUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.llmKey}` },
+      body: JSON.stringify(body),
+      signal
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    return { res, data };
   };
+  const withCache = level => {
+    if (!cacheKey || level === 'none') return reqBody;
+    const b = Object.assign({}, reqBody, { prompt_cache_key: cacheKey });
+    if (level === 'full') b.prompt_cache_retention = '24h';
+    return b;
+  };
+  let level = llmCacheParamsFor(model);
+  let out = await send(withCache(level));
+  const errText = d => (d && d.error ? `${d.error.param || ''} ${d.error.message || ''}` : '');
+  // A model that rejects the cache parameters: drop retention first, then the key, and remember what worked
+  while (!out.res.ok && out.res.status === 400 && cacheKey && level !== 'none' && /prompt_cache/i.test(errText(out.data))) {
+    level = level === 'full' && !/prompt_cache_key/i.test(errText(out.data)) ? 'key' : 'none';
+    rememberLlmCacheParams(model, level);
+    out = await send(withCache(level));
+  }
+  const data = out.data;
+  if (!out.res.ok) throw new Error((data && data.error && data.error.message) || `LLM API error (${out.res.status})`);
+  addLlmUsage(data && data.usage);
+  return data || {};
+}
+
+// The story request. plan.messages is [system: cached prefix, user: this story] (prompt.js); a nudge goes at the
+// very end and follow-ups (continuation, repair) come after it, so every call reuses the cached prefix.
+async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
   const modelName = cfg.llmModel || 'gpt-6-luna';
   const isReasoningModel = /^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName);
-  const userContent = extraNudge ? `${plan.prompt}\n\nIMPORTANT: ${extraNudge}` : plan.prompt;
-  const reqBody = {
-    model: modelName,
-    messages: [
-      {
-        role: 'system',
-        content: `You are an experienced ${cfg.language} teacher who writes graded readers for English-speaking learners. You write simple, natural, grammatically flawless ${cfg.language} and explain its grammar (cases, declension, verb aspect) accurately and clearly in English. Follow the FIXED RULES in the user's message exactly: the app parses your output. Every story line is a 3-line block (${cfg.language} sentence / EN: translation / GR: English grammar notes), then a "## Grammar Summary" section.`
-      },
-      { role: 'user', content: userContent }
-    ].concat(followUps)
-  };
+  const base = plan.messages || [{ role: 'user', content: plan.prompt }];
+  const messages = base.map((m, i) => (extraNudge && i === base.length - 1
+    ? { role: m.role, content: `${m.content}\n\nIMPORTANT: ${extraNudge}` }
+    : m));
+  const reqBody = { model: modelName, messages: messages.concat(followUps) };
   if (isReasoningModel) {
     reqBody.reasoning_effort = llmEffort();
   } else {
     reqBody.temperature = 0.7;
   }
-
-  const res = await fetch(cfg.llmUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(reqBody),
-    signal
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error((data && data.error && data.error.message) || `LLM API error (${res.status})`);
-  }
+  const data = await postChatCompletion(reqBody, signal, `leximeter-story-${(cfg.language || 'russian').toLowerCase()}`);
   const rawStory = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '').trim();
   return { rawStory, usage: data.usage };
 }
@@ -223,6 +287,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   }, timeoutS * 1000);
 
   let result = { ok: false, message: '' };
+  llmUsageRun = newLlmUsageTally();
   try {
     const sig = activeAbortCtrl ? activeAbortCtrl.signal : undefined;
     let { rawStory, usage } = await callLlmOnce(plan, sig);
@@ -326,7 +391,10 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
 
     const wordCount = quality.targetWordCount;
     const offInfo = vocab ? ` • off-list ${vocab.offList.length} (${vocab.rate}%)${vocab.undeclared.length ? `, ${vocab.undeclared.length} undeclared` : ''}` : '';
-    const tokenInfo = usage && usage.total_tokens ? ` • ${usage.total_tokens} tok` : '';
+    // Tokens of every call in this run (draft, retries, repair, judge), with the share of input served from cache
+    const runUsage = llmUsageRun && llmUsageRun.calls ? llmUsageRun : null;
+    if (runUsage) usage = runUsage;
+    const tokenInfo = runUsage ? formatLlmUsage(runUsage) : (usage && usage.total_tokens ? ` • ${usage.total_tokens} tok` : '');
     const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab${offInfo}${repairNote}`;
 
     showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, offListChipItems(vocab, parsedStory.offListWords));
@@ -357,6 +425,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   } finally {
     clearTimeout(timeoutId);
     activeAbortCtrl = null;
+    llmUsageRun = null;
     isGenerating = false;
     btn1.disabled = false;
     btn2.disabled = false;

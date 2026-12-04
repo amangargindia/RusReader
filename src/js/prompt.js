@@ -28,22 +28,26 @@ function learningRepeatRange(storyLength, learningCount, targetPct) {
   return { lo, hi: Math.min(10, lo + 2) };
 }
 
-function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, storyLength = 250, learningCount = 5) {
-  const lang = cfg.language || 'Russian';
-  const len = Math.min(1500, Math.max(50, parseInt(storyLength, 10) || 250));
-  const aimLow = Math.round(len * LENGTH_AIM_LOW), aimHigh = Math.round(len * LENGTH_AIM_HIGH);
-  const minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
-  const isBeginnerScaffold = Number(knownCount) < 25;
-  const reps = learningRepeatRange(len, learningCount, targetPct);
+// PROMPT CACHING. The API caches the longest unchanged START of a request (OpenAI: prompts of 1024+ tokens,
+// matched in 128-token steps) and bills cached input tokens at a fraction of the price. One changed character
+// ends the cached part there. So every request is laid out from "never changes" to "changes every story":
+//   system message: role + task → FIXED RULES (no numbers in them) → free grammar words → story style →
+//                   KNOWN WORDS (every known word, in the order they became known: new ones are appended at the end)
+//   user message:   topic, STORY SETTINGS (length, repeats, coverage), learning words, priority known words
+// Nothing that changes per story may move into the system message. Retries, continuations and repairs append to
+// the end of this same request, so they reuse the whole cached prefix.
+
+// Static rules: identical for every story (only the language and the beginner switch change them)
+function buildStaticRulesText(lang, isBeginnerScaffold) {
+  lang = lang || 'Russian';
   const isRussian = /russian/i.test(lang);
   const vocabRule = isBeginnerScaffold
-    ? `3. Beginner Scaffold Vocabulary Rule: the reader knows only ${knownCount} words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
-    : `3. Vocabulary (the reader must understand ~${knownRatio}% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. ${isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed above may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).'} The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).`;
-
+    ? `3. Beginner Scaffold Vocabulary Rule: the reader knows very few words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
+    : `3. Vocabulary (the reader must understand the share of the story given under STORY SETTINGS): every noun, verb, adjective and adverb must be a LEARNING WORD or a KNOWN WORD: mainly the PRIORITY KNOWN WORDS, and another KNOWN WORD only when the priority words cannot make a natural sentence. ${isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed below may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).'} The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).`;
   return [
     `FIXED RULES (the app parses your output: follow them exactly)`,
-    `1. Length: the story must have about ${len} ${lang} words. Count ONLY the ${lang} sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for ${aimLow}–${aimHigh} ${lang} words; fewer than ${minFloor} is rejected.`,
-    `2. Learning words: use EVERY learning word ${reps.lo}–${reps.hi} times (never fewer than ${reps.lo}), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses).`,
+    `1. Length: the story must have the number of ${lang} words given under STORY SETTINGS. Count ONLY the ${lang} sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for the range given there; fewer than its minimum is rejected.`,
+    `2. Learning words: use EVERY learning word as many times as STORY SETTINGS says (never fewer than its minimum), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses).`,
     vocabRule,
     `4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).`,
     `5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[книгу]], [[книги]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ${lang} sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**.`,
@@ -52,11 +56,41 @@ function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, st
     `   EN: <natural English translation of that line>`,
     `   GR: <grammar notes, rule 7>`,
     ...buildGrammarNoteRules(lang),
-    `8. After the last block write the heading "## Grammar Summary", then 4–8 lines starting with "- ": one per case used in the story${/russian/i.test(lang) ? '' : ' (or per main grammar point)'}, plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2–3 example phrases from the story in "quotes", and the endings seen with their declension type.`,
+    `8. After the last block write the heading "## Grammar Summary", then 4–8 lines starting with "- ": one per case used in the story${isRussian ? '' : ' (or per main grammar point)'}, plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2–3 example phrases from the story in "quotes", and the endings seen with their declension type.`,
     isBeginnerScaffold
       ? `9. Nothing else: no vocabulary list or glossary (the app attaches one from its database).`
       : `9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2`
   ].join('\n');
+}
+
+// Per-story numbers: these go in the user message (after everything cacheable)
+function buildStorySettingsText(knownRatio = 93, targetPct = 7, storyLength = 250, learningCount = 5) {
+  const lang = cfg.language || 'Russian';
+  const len = Math.min(1500, Math.max(50, parseInt(storyLength, 10) || 250));
+  const aimLow = Math.round(len * LENGTH_AIM_LOW), aimHigh = Math.round(len * LENGTH_AIM_HIGH);
+  const minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
+  const reps = learningRepeatRange(len, learningCount, targetPct);
+  return [
+    `STORY SETTINGS (this story only):`,
+    `- Length (rule 1): about ${len} ${lang} words. Aim for ${aimLow}–${aimHigh} ${lang} words; fewer than ${minFloor} is rejected.`,
+    `- Learning words (rule 2): use each one ${reps.lo}–${reps.hi} times (never fewer than ${reps.lo}).`,
+    `- Coverage (rule 3): the reader must understand ~${knownRatio}% of the story.`
+  ].join('\n');
+}
+
+// Rules + this story's settings as one text (rules preview, cloud prompt template, self-test)
+function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, storyLength = 250, learningCount = 5) {
+  return buildStaticRulesText(cfg.language || 'Russian', Number(knownCount) < 25) + '\n\n' +
+    buildStorySettingsText(knownRatio, targetPct, storyLength, learningCount);
+}
+
+// Known words in a cache-stable order: the date each first became known, then rank. A newly known word lands at
+// the end of the list, so the cached prefix before it survives; the order is the same on every device.
+function knownWordsInCacheOrder(live) {
+  return live
+    .filter(w => w.status === 'known' && w.word)
+    .sort((a, b) => (a.firstKnownAt || '9999').localeCompare(b.firstKnownAt || '9999') ||
+      (a.rank || 999999) - (b.rank || 999999) || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0));
 }
 
 function refreshFixedPromptPreview() {
@@ -194,51 +228,60 @@ function planPromptSession(reuseLastBatch = false) {
   const totalKnownAvailable = live.filter(w => w.status === 'known').length;
   const storyLen = getStoryLengthWords();
 
+  const lang = cfg.language || 'Russian';
+  const isBeginnerScaffold = totalKnownAvailable < 25;
   const learnListText = activeLearning.length
     ? activeLearning.map(w => {
         const meta = [w.pos, w.meaning].filter(Boolean).join(' — ');
         return meta ? `${w.word} (${meta})` : w.word;
       }).join(', ')
-    : '(none — use only the known words below)';
+    : '(none — use only the known words)';
   const knownListText = pickedKnown.length
     ? pickedKnown.map(w => w.word).join(', ')
     : '(none yet — use basic A1 everyday words to connect the learning words into a full story)';
-  // Every other known word goes along as the fallback list, so the model never has to reach for words you don't know
-  const pickedIds = new Set(pickedKnown.map(w => w.id));
-  const otherKnown = live
-    .filter(w => w.status === 'known' && !pickedIds.has(w.id))
-    .sort((a, b) => (a.rank || 999999) - (b.rank || 999999));
-  const otherKnownText = otherKnown.map(w => w.word).join(', ');
-
+  // Every known word goes along, so the model never has to reach for words you don't know
+  const allKnown = knownWordsInCacheOrder(live);
   const styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
-  const fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen, activeLearning.length);
 
-  const prompt = [
-    `Write a graded ${cfg.language} reader story for an English-speaking learner, with a line-by-line translation and grammar notes.`,
-    topic ? `Topic / scene: ${topic}` : null,
+  // Cached prefix (see the PROMPT CACHING note above): nothing in here may change from one story to the next
+  const system = [
+    `You are an experienced ${lang} teacher who writes graded readers for English-speaking learners. You write simple, natural, grammatically flawless ${lang} and explain its grammar (cases, declension, verb aspect) accurately and clearly in English.`,
+    `TASK: write a graded ${lang} reader story for an English-speaking learner, with a line-by-line translation and grammar notes. Follow the FIXED RULES exactly: the app parses your output. Every story line is a 3-line block (${lang} sentence / EN: translation / GR: English grammar notes), then a "## Grammar Summary" section. The user's message gives this story's settings, its LEARNING WORDS and its PRIORITY KNOWN WORDS.`,
     ``,
+    buildStaticRulesText(lang, isBeginnerScaffold),
+    ``,
+    /russian/i.test(lang) && !isBeginnerScaffold
+      ? `FREE GRAMMAR WORDS — the only other words that may be used (in all their forms), untagged:\n${RU_GRAMMAR_WORDS.filter((w, i, a) => a.indexOf(w) === i).join(', ')}\n`
+      : null,
     `STORY STYLE:`,
     styleSection,
+    allKnown.length ? `` : null,
+    allKnown.length ? `KNOWN WORDS — every word the reader knows, in the order they learned them. Use them in any form, untagged; prefer the PRIORITY KNOWN WORDS from the user's message:` : null,
+    allKnown.length ? allKnown.map(w => w.word).join(', ') : null
+  ].filter(x => x !== null).join('\n');
+
+  // Changes every story: kept after the cached prefix
+  const user = [
+    topic ? `Topic / scene: ${topic}` : null,
+    buildStorySettingsText(knownRatio, targetPct, storyLen, activeLearning.length),
     ``,
     `LEARNING WORDS — the words being taught; tag them [[like this]] (rule 5):`,
     learnListText,
     ``,
-    `PRIORITY KNOWN WORDS — words the reader knows; build the story mainly from these and use them often, untagged:`,
+    `PRIORITY KNOWN WORDS — build the story mainly from these and use them often, untagged:`,
     knownListText,
     ``,
-    otherKnown.length ? `OTHER KNOWN WORDS — the reader also knows these (${otherKnown.length}, most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:` : null,
-    otherKnown.length ? otherKnownText : null,
-    otherKnown.length ? `` : null,
-    /russian/i.test(cfg.language) && totalKnownAvailable >= 25
-      ? `FREE GRAMMAR WORDS — the only other words that may be used (in all their forms), untagged:\n${RU_GRAMMAR_WORDS.filter((w, i, a) => a.indexOf(w) === i).join(', ')}\n`
-      : null,
-    fixedRules
+    `Write the story now, following the FIXED RULES.`
   ].filter(x => x !== null).join('\n');
+
+  const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
+  // The whole prompt as one text: shown for copy-paste and kept in the story history
+  const prompt = `${system}\n\n${user}`;
 
   const title = topic ? `${cfg.language}: ${topic.slice(0, 48)}` : `${cfg.language} Reader (${today})`;
 
   return {
-    prompt, title, activeLearning, pickedKnown, promoted, capMessage, reuseLastBatch, storyLen
+    prompt, messages, title, activeLearning, pickedKnown, promoted, capMessage, reuseLastBatch, storyLen
   };
 }
 
