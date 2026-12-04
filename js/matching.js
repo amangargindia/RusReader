@@ -1,0 +1,201 @@
+// LexiMeter: Russian inflection-aware word matching and verified per-word story usage statistics.
+// Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
+
+function collectUsedKnownWordsFromDb(targetOnlyText, activeLearningObjs, fallbackKnownObjs) {
+  const learnIds = new Set((activeLearningObjs || []).map(w => w.id));
+  const learnWordsLower = new Set((activeLearningObjs || []).map(w => String(w.word || '').toLowerCase()));
+  const toks = tokenizeStoryLower(targetOnlyText);
+
+  const allKnown = activeWords().filter(w =>
+    w.status === 'known' &&
+    !learnIds.has(w.id) &&
+    !learnWordsLower.has(String(w.word || '').toLowerCase())
+  );
+
+  let matched = allKnown.filter(w => wordMatchesInText(w.word, toks));
+  if (!matched.length && Array.isArray(fallbackKnownObjs) && fallbackKnownObjs.length) {
+    matched = fallbackKnownObjs.filter(w => !learnIds.has(w.id));
+  }
+
+  return matched
+    .sort((a, b) => (a.rank || 999999) - (b.rank || 999999) || String(a.word || '').localeCompare(String(b.word || '')))
+    .map(w => ({ id: w.id, word: w.word, meaning: w.meaning || '', pos: w.pos || '', notes: w.notes || '' }));
+}
+
+// Inflection-aware matcher: a token matches when it is a lemma stem + a real Russian ending
+// ("дом" → дома/дому/домой, but not "домашний"; "стол" → столу, but not "столица"/"сто").
+const RU_ENDINGS = new Set(('' +
+  ' а я о е ь й ы и у ю ом ем ой ей ою ею ам ям ами ями ах ях ов ев ий ия ии ию ие ье ья ьи ью ьев ьем ьям ьями ьях ием иям иями иях' +
+  ' ый ая ое ые ого его ому ему ым им ых их ыми ими ую юю яя ее ше' +
+  ' ть ти ться тись чь ешь ет ете ют ут ат ят ишь ит ите л ла ло ли йте ся сь юсь усь ешься ется емся етесь ются утся ится ятся атся ишься имся итесь' +
+  ' лся лась лось лись вший вшая вшее вшие вшись в ющий ющая ющее ющие ущий ащий ящий ющ ущ ащ ящ нный нная нное нные нн' +
+  ' уешь ует уем уете уют уй уйте ени енем ена ен енам енами енах'
+).split(' '));
+
+RU_ENDINGS.add('');
+
+const RU_LEMMA_ENDINGS = ['ться', 'тись', 'чься', 'ть', 'ти', 'чь', 'ый', 'ий', 'ой', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ия', 'ье', 'мя', 'ь', 'й', 'а', 'я', 'о', 'е', 'ы', 'и', 'у', 'ю'];
+
+const RU_VERB_ENDINGS = ['ться', 'тись', 'чься', 'ть', 'ти', 'чь'];
+
+// Endings allowed after a verb stem whose theme vowel was dropped (говор-ю, уч-усь, рис-ую)
+const RU_VERB_FORM_ENDINGS = new Set(('ю у ешь ет ем ете ют ут ат ят ишь ит им ите юсь усь ешься ется емся етесь ются утся ится ятся атся ' +
+  'ишься имся итесь ую уешь ует уем уете уют уй уйте').split(' '));
+
+const stemCache = new Map();
+
+function normalizeRuToken(s) {
+  return String(s || '').toLowerCase().replace(/ё/g, 'е').trim();
+}
+
+function lemmaStems(lemma) {
+  const key = normalizeRuToken(lemma);
+  if (stemCache.has(key)) return stemCache.get(key);
+  const parts = key.split(/[\s/,;()-]+/).filter(Boolean);
+  const target = parts.find(p => p.length > 2) || parts[0] || '';
+  let result;
+  if (target.length <= 2) {
+    result = { exact: target, stems: [], verbStems: [] };
+  } else {
+    const stems = new Set([target]);
+    const verbStems = new Set();
+    const end = RU_LEMMA_ENDINGS.find(e => target.endsWith(e) && target.length - e.length >= 2);
+    if (end) {
+      let stem = target.slice(0, target.length - end.length);
+      if (end === 'мя') stem = target.slice(0, -1);           // время → врем-ени
+      stems.add(stem);
+      if (RU_VERB_ENDINGS.includes(end)) {
+        if (/[аяеиоу]$/.test(stem) && stem.length >= 3) verbStems.add(stem.slice(0, -1)); // говори-ть → говор-ю, учи-ться → уч-усь
+        if (/(ова|ева)$/.test(stem) && stem.length >= 5) verbStems.add(stem.slice(0, -3)); // рисова-ть → рис-ую
+      }
+    }
+    result = { exact: target, stems: [...stems].filter(s => s.length >= 2), verbStems: [...verbStems].filter(s => s.length >= 2) };
+  }
+  stemCache.set(key, result);
+  return result;
+}
+
+function tokenMatchesLemma(tok, info) {
+  if (!info.exact) return false;
+  if (tok === info.exact) return true;
+  for (const st of info.stems) {
+    if (tok.length > st.length && tok.startsWith(st) && tok.length - st.length <= 5 && RU_ENDINGS.has(tok.slice(st.length))) return true;
+  }
+  for (const st of info.verbStems) {
+    if (tok.length > st.length && tok.startsWith(st) && RU_VERB_FORM_ENDINGS.has(tok.slice(st.length))) return true;
+  }
+  return false;
+}
+
+function countWordHits(lemma, lowerTokens) {
+  const info = lemmaStems(lemma);
+  if (!info.exact) return 0;
+  let n = 0;
+  for (const tok of lowerTokens) if (tokenMatchesLemma(tok, info)) n++;
+  return n;
+}
+
+function wordMatchesInText(lemma, lowerTokens) {
+  return countWordHits(lemma, lowerTokens) > 0;
+}
+
+function storyKeyOf(text) {
+  const str = String(text || '');
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return `${str.length}:${h}`;
+}
+
+// Records which batch words REALLY appear in a story (target-language lines only) and how often.
+function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
+  const today = todayStr();
+  const toks = tokenizeStoryLower(targetOnlyBody);
+  const byId = new Map(words.map(w => [w.id, w]));
+  const hitsMap = {};
+  const seen = new Set();
+  let knownHits = 0;
+
+  // The AI wraps every learning-word form in [[...]]. Forms the matcher can't link (stem changes like
+  // писать → пишу) are credited to the learning word sharing the longest prefix (min. 3 letters).
+  const learnWords = (learnIds || []).map(id => byId.get(id)).filter(w => w && !w.deleted);
+  const extraHits = {};
+  const bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
+  let bm;
+  while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
+    const tok = normalizeRuToken(bm[1]).split(/[^a-zа-я\u00C0-\u024F'-]+/)[0];
+    if (!tok || learnWords.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) continue;
+    let best = null, bestLen = 2;
+    for (const w of learnWords) {
+      const lem = lemmaStems(w.word).exact;
+      let i = 0;
+      while (i < lem.length && i < tok.length && lem[i] === tok[i]) i++;
+      if (i > bestLen) { best = w; bestLen = i; }
+    }
+    if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
+  }
+
+  const apply = (id, isKnownSlot) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const w = byId.get(id);
+    if (!w || w.deleted) return;
+    const hits = countWordHits(w.word, toks) + (extraHits[id] || 0);
+    hitsMap[id] = hits;
+    if (!hits) return;
+    w.tally = (w.tally || 0) + 1;
+    w.lastSeen = today;
+    w.storyUses = (w.storyUses || 0) + 1;
+    w.storyHits = (w.storyHits || 0) + hits;
+    w.lastStoryAt = today;
+    if (w.status === 'learning') {
+      w.learnStoryUses = (w.learnStoryUses || 0) + 1;
+      w.learnHits = (w.learnHits || 0) + hits;
+      stampLearningStart(w, today);
+    }
+    touchWord(w);
+    if (isKnownSlot) knownHits++;
+  };
+  (learnIds || []).forEach(id => apply(id, false));
+  (knownIds || []).forEach(id => apply(id, true));
+  lastStoryHits = hitsMap;
+  return knownHits;
+}
+
+function toLearnObj(w) {
+  return {
+    id: w.id, word: w.word, meaning: w.meaning, pos: w.pos, notes: w.notes,
+    isNew: lastPromotedIds.has(w.id),
+    hits: Object.prototype.hasOwnProperty.call(lastStoryHits, w.id) ? lastStoryHits[w.id] : undefined,
+    learnStoryUses: w.learnStoryUses || 0
+  };
+}
+
+function tokenizeStoryLower(storyBody) {
+  const cleaned = String(storyBody || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\[\[|\]\]|<\/?u>|\*/g, ' ');
+  return cleaned.match(/[a-zа-яё\u00C0-\u024F\u0400-\u04FF'-]+/gi) || [];
+}
+
+function harvestContextSentences(storyBody, learningWords) {
+  const sentences = String(storyBody || '')
+    .replace(/\r?\n+/g, ' ')
+    .split(/(?<=[.!?…])\s+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  let captured = 0;
+  for (const lw of learningWords) {
+    const matchSent = sentences.find(s => {
+      const toks = tokenizeStoryLower(s);
+      return wordMatchesInText(lw.word, toks);
+    });
+    if (matchSent) {
+      lw.exampleSentence = matchSent.replace(/\[\[|\]\]/g, '').slice(0, 180);
+      touchWord(lw);
+      captured++;
+    }
+  }
+  return captured;
+}

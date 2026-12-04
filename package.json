@@ -1,0 +1,13 @@
+{
+  "name": "leximeter-rusreader",
+  "private": true,
+  "description": "LexiMeter: comprehensible-input Russian reader with SRS and Kindle delivery",
+  "scripts": {
+    "build": "node tools/build-single.mjs",
+    "test": "node tests/selftest.cjs && node tests/e2e.cjs",
+    "test:single": "node tools/build-single.mjs && node tests/selftest.cjs dist/leximeter.html"
+  },
+  "devDependencies": {
+    "playwright": "^1.40.0"
+  }
+}

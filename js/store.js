@@ -1,0 +1,249 @@
+// LexiMeter: Word model: normalisation, compact pack/unpack, learning/graduation stamps, demo words, local load/save.
+// Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
+
+function activeWords() {
+  return words.filter(w => !w.deleted);
+}
+
+function touchWord(w) {
+  if (w) w.updatedAt = nowIso();
+}
+
+function normalizeWord(raw) {
+  const today = todayStr();
+  const status = ['new', 'learning', 'known'].includes(raw.status) ? raw.status : 'new';
+  const parsedRank = (raw.rank !== undefined && raw.rank !== null && raw.rank !== '' && !isNaN(Number(raw.rank)))
+    ? Number(raw.rank)
+    : null;
+  const efRaw = Number(raw.easeFactor);
+  const easeFactor = (!isNaN(efRaw) && efRaw >= 1.3 && efRaw <= 3.5) ? +efRaw.toFixed(2) : 2.5;
+  const cnt = v => { const x = Number(v); return isFinite(x) && x > 0 ? Math.round(x) : 0; };
+  const str = v => (v === undefined || v === null) ? '' : String(v).trim();
+  const createdAt = raw.createdAt || today;
+  return {
+    id: raw.id ? String(raw.id) : genWordId(),
+    rank: parsedRank,
+    word: str(raw.word),
+    meaning: str(raw.meaning),
+    pos: str(raw.pos),
+    notes: str(raw.notes),
+    exampleSentence: str(raw.exampleSentence),
+    status,
+    source: raw.source || 'core',
+    tally: cnt(raw.tally),
+    reps: cnt(raw.reps),
+    lapses: cnt(raw.lapses),
+    easeFactor,
+    interval: cnt(raw.interval),
+    nextReview: str(raw.nextReview),
+    lastSeen: str(raw.lastSeen),
+    lastReviewed: str(raw.lastReviewed),
+    createdAt,
+    graduatedAt: raw.graduatedAt || (status === 'known' ? (raw.lastSeen || today) : ''),
+    updatedAt: raw.updatedAt || `${createdAt}T00:00:00.000Z`,
+    deleted: raw.deleted === true || raw.deleted === 1 || raw.deleted === 'true' || raw.deleted === '1',
+    priorityCount: cnt(raw.priorityCount),
+    lastPriorityAt: str(raw.lastPriorityAt),
+    storyUses: cnt(raw.storyUses),
+    storyHits: cnt(raw.storyHits),
+    learnStoryUses: cnt(raw.learnStoryUses),
+    learnHits: cnt(raw.learnHits),
+    lastStoryAt: str(raw.lastStoryAt),
+    learningStartedAt: str(raw.learningStartedAt),
+    storiesToLearn: cnt(raw.storiesToLearn),
+    daysToLearn: cnt(raw.daysToLearn),
+    reviewCount: cnt(raw.reviewCount)
+  };
+}
+
+// ---- Compact storage (10,000+ words): column list once, defaults omitted, trailing defaults trimmed ----
+function packWords(list) {
+  const rows = (list || []).map(w => {
+    const row = WORD_FIELDS.map(k => {
+      let v = w[k];
+      if (k === 'updatedAt' && v === `${w.createdAt}T00:00:00.000Z`) return null;
+      if (k === 'deleted') return v ? 1 : null;
+      if (v === undefined || v === '' || (k in WORD_DEFAULTS && v === WORD_DEFAULTS[k])) return null;
+      return v;
+    });
+    while (row.length && row[row.length - 1] === null) row.pop();
+    return row;
+  });
+  return { v: 5, k: WORD_FIELDS, rows };
+}
+
+function unpackWords(packed) {
+  if (!packed || !Array.isArray(packed.rows)) return [];
+  const keys = Array.isArray(packed.k) ? packed.k : WORD_FIELDS;
+  return packed.rows.map(row => {
+    const o = {};
+    keys.forEach((k, i) => {
+      const v = Array.isArray(row) ? row[i] : undefined;
+      if (v !== null && v !== undefined) o[k] = v;
+    });
+    return o;
+  });
+}
+
+// Accepts every format ever written to localStorage / Gist (plain array, {words}, packed v5)
+function extractWordListFromStore(parsed) {
+  if (!parsed) return null;
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed.packed && Array.isArray(parsed.packed.rows)) return unpackWords(parsed.packed);
+  if (Array.isArray(parsed.rows)) return unpackWords(parsed);
+  if (Array.isArray(parsed.words)) return parsed.words;
+  return null;
+}
+
+function stampLearningStart(w, today) {
+  if (!w.learningStartedAt) w.learningStartedAt = today || todayStr();
+}
+
+function stampGraduation(w, today) {
+  const t = today || todayStr();
+  w.storiesToLearn = w.learnStoryUses || 0;
+  w.daysToLearn = w.learningStartedAt ? daysBetween(w.learningStartedAt, t) : 0;
+}
+
+function normalizeWordList(list) {
+  const usedIds = new Set();
+  return (Array.isArray(list) ? list : []).map(item => {
+    const w = normalizeWord(item || {});
+    if (usedIds.has(w.id)) w.id = genWordId();
+    usedIds.add(w.id);
+    return w;
+  }).filter(w => w.word);
+}
+
+function createDemoWords() {
+  const today = todayStr();
+  const future = addDays(today, 5);
+  const starter = [
+    ['дом', 'house / home', 'noun', 'known', 4],
+    ['человек', 'person', 'noun', 'known', 3],
+    ['время', 'time', 'noun', 'known', 2],
+    ['день', 'day', 'noun', 'known', 2],
+    ['жизнь', 'life', 'noun', 'known', 1],
+    ['рука', 'hand / arm', 'noun', 'known', 1],
+    ['город', 'city', 'noun', 'known', 2],
+    ['друг', 'friend', 'noun', 'known', 3],
+    ['вода', 'water', 'noun', 'known', 2],
+    ['книга', 'book', 'noun', 'known', 1],
+    ['работать', 'to work', 'verb', 'known', 2],
+    ['идти', 'to go (on foot)', 'verb', 'known', 3],
+    ['говорить', 'to speak', 'verb', 'known', 2],
+    ['знать', 'to know', 'verb', 'known', 2],
+    ['видеть', 'to see', 'verb', 'known', 1],
+    ['хотеть', 'to want', 'verb', 'known', 2],
+    ['хороший', 'good', 'adj', 'known', 3],
+    ['большой', 'big', 'adj', 'known', 2],
+    ['утро', 'morning', 'noun', 'learning', 0],
+    ['дорога', 'road / way', 'noun', 'learning', 0],
+    ['думать', 'to think', 'verb', 'learning', 0],
+    ['понимать', 'to understand', 'verb', 'new', 0],
+    ['искать', 'to look for', 'verb', 'new', 0],
+    ['ждать', 'to wait', 'verb', 'new', 0],
+    ['погода', 'weather', 'noun', 'new', 0],
+    ['вечер', 'evening', 'noun', 'new', 0],
+    ['письмо', 'letter', 'noun', 'new', 0],
+    ['окно', 'window', 'noun', 'new', 0],
+    ['стол', 'table', 'noun', 'new', 0],
+    ['тихий', 'quiet', 'adj', 'new', 0]
+  ];
+  return starter.map(([word, meaning, pos, status, tally], idx) => normalizeWord({
+    id: `demo_${idx + 1}`,
+    rank: idx + 1,
+    word,
+    meaning,
+    pos,
+    notes: '',
+    exampleSentence: '',
+    status,
+    source: 'demo',
+    tally,
+    reps: status === 'known' ? 3 : 0,
+    lapses: 0,
+    easeFactor: 2.5,
+    interval: status === 'known' ? 7 : 0,
+    nextReview: status === 'known' ? future : (status === 'learning' ? today : ''),
+    lastSeen: status === 'known' ? today : '',
+    lastReviewed: status === 'known' ? today : '',
+    createdAt: today,
+    graduatedAt: status === 'known' ? today : '',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    deleted: false
+  }));
+}
+
+function loadLocal() {
+  const savedCfg = safeGet(STORAGE_CFG) || safeGet('leximeter_cfg_v11') || safeGet('leximeter_cfg_v10') || safeGet('leximeter_cfg_v9') || safeGet('leximeter_cfg_v4');
+  if (savedCfg) {
+    try {
+      const parsed = JSON.parse(savedCfg);
+      cfg = { ...DEFAULT_CFG, ...parsed };
+      if (!cfg.llmKey) {
+        cfg.llmKey = DEFAULT_CFG.llmKey;
+        cfg.llmUrl = DEFAULT_CFG.llmUrl;
+        cfg.llmModel = DEFAULT_CFG.llmModel;
+      }
+      if (!cfg.kindleEmail) cfg.kindleEmail = DEFAULT_CFG.kindleEmail;
+      if (!cfg.kindleWebhookUrl) cfg.kindleWebhookUrl = DEFAULT_CFG.kindleWebhookUrl;
+      if (!cfg.webhookPayloadMode || cfg.webhookPayloadMode === 'dataUri') cfg.webhookPayloadMode = 'both';
+      if (!cfg.brevoSenderEmail) cfg.brevoSenderEmail = DEFAULT_CFG.brevoSenderEmail;
+      if (!cfg.gistId) cfg.gistId = DEFAULT_CFG.gistId;
+      if (!cfg.promptGistId) cfg.promptGistId = DEFAULT_CFG.promptGistId;
+      if (!cfg.gistToken) cfg.gistToken = DEFAULT_CFG.gistToken;
+      if (!cfg.customStylePrompt || cfg.customStylePrompt.trim() === LEGACY_STYLE_PROMPT) {
+        cfg.customStylePrompt = DEFAULT_STYLE_PROMPT;
+      }
+      cfg.learningCap = Math.max(1, parseInt(cfg.learningCap, 10) || 10);
+      cfg.gradReps = Math.max(1, parseInt(cfg.gradReps, 10) || 3);
+      cfg.storyLengthWords = Math.min(1500, Math.max(50, parseInt(cfg.storyLengthWords, 10) || 250));
+    } catch (_) {
+      cfg = { ...DEFAULT_CFG };
+    }
+  } else {
+    cfg = { ...DEFAULT_CFG };
+  }
+
+  // Headless daily runner (GitHub Actions) injects secrets here; never persisted beyond that browser
+  if (typeof window !== 'undefined' && window.__LEXI_OVERRIDES && typeof window.__LEXI_OVERRIDES === 'object') {
+    Object.entries(window.__LEXI_OVERRIDES).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') cfg[k] = v;
+    });
+  }
+
+  const savedWords = safeGet(STORAGE_WORDS) || safeGet('leximeter_words_v4');
+  if (savedWords) {
+    try {
+      const list = extractWordListFromStore(JSON.parse(savedWords));
+      words = list && list.length ? normalizeWordList(list) : createDemoWords();
+    } catch (_) {
+      words = createDemoWords();
+    }
+  } else {
+    words = createDemoWords();
+  }
+
+  hasUnsyncedCloud = safeGet(STORAGE_DIRTY) === '1';
+  hasUnsyncedPrompt = safeGet(STORAGE_PROMPT_DIRTY) === '1';
+}
+
+function markDirty() {
+  hasUnsyncedCloud = true;
+}
+
+function saveLocal(markCloudDirty = false) {
+  if (markCloudDirty) hasUnsyncedCloud = true;
+  const okCfg = safeSet(STORAGE_CFG, JSON.stringify(cfg));
+  const okWords = safeSet(STORAGE_WORDS, JSON.stringify(packWords(words)));
+  safeSet(STORAGE_DIRTY, hasUnsyncedCloud ? '1' : '0');
+  safeSet(STORAGE_PROMPT_DIRTY, hasUnsyncedPrompt ? '1' : '0');
+  if ((!okCfg || !okWords) && !storageWarned) {
+    storageWarned = true;
+    showToast('Browser storage is full: progress is NOT saved locally. Sync to Gist or Download CSV Backup now.');
+  } else if (okCfg && okWords) {
+    storageWarned = false;
+  }
+  updateHeaderAndStats();
+}
