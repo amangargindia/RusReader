@@ -31,7 +31,8 @@ const WORD_FIELDS = [
   'tally', 'reps', 'lapses', 'easeFactor', 'interval', 'nextReview', 'lastSeen', 'lastReviewed',
   'createdAt', 'graduatedAt', 'updatedAt', 'deleted',
   'priorityCount', 'lastPriorityAt', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits',
-  'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount', 'queuedAt'
+  'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount', 'queuedAt',
+  'storyMisses'   // times the word was a target (learning / priority known) but the story did not use it
 ];
 
 const WORD_DEFAULTS = {
@@ -39,13 +40,13 @@ const WORD_DEFAULTS = {
   tally: 0, reps: 0, lapses: 0, easeFactor: 2.5, interval: 0, nextReview: '', lastSeen: '', lastReviewed: '',
   graduatedAt: '', deleted: false,
   priorityCount: 0, lastPriorityAt: '', storyUses: 0, storyHits: 0, learnStoryUses: 0, learnHits: 0,
-  lastStoryAt: '', learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0, queuedAt: '', headword: ''
+  lastStoryAt: '', storyMisses: 0, learningStartedAt: '', storiesToLearn: 0, daysToLearn: 0, reviewCount: 0, queuedAt: '', headword: ''
 };
 
 // Word statuses. dont_know = "Do Not Know" queue: waits (oldest first) for a free Learning slot.
 const WORD_STATUSES = ['new', 'dont_know', 'learning', 'known'];
 
-const COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount'];
+const COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount', 'storyMisses'];
 
 const LEGACY_STYLE_PROMPT = [
   'Write a natural, engaging, complete short story or slice-of-life dialogue (2–3 paragraphs, ~150–250 words) in the target language.',

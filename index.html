@@ -839,6 +839,8 @@ body.eink .gloss { color: #000000 !important; }
             <option value="new">New</option>
             <option value="custom">Custom</option>
             <option value="leeches">Leeches (3+)</option>
+            <option value="used">Used in stories (most first)</option>
+            <option value="unused">Never used in a story</option>
           </select>
         </div>
 
@@ -1442,7 +1444,8 @@ var LLM_EFFORT_TIMEOUT_S = {
 // Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 var WORD_FIELDS = ['id', 'word', 'meaning', 'pos', 'rank', 'status', 'source', 'notes', 'exampleSentence', 'headword',
 // dictionary form as written in the vocab sheet, e.g. "слышать/у- (+a)" for the word "слышать"
-'tally', 'reps', 'lapses', 'easeFactor', 'interval', 'nextReview', 'lastSeen', 'lastReviewed', 'createdAt', 'graduatedAt', 'updatedAt', 'deleted', 'priorityCount', 'lastPriorityAt', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount', 'queuedAt'];
+'tally', 'reps', 'lapses', 'easeFactor', 'interval', 'nextReview', 'lastSeen', 'lastReviewed', 'createdAt', 'graduatedAt', 'updatedAt', 'deleted', 'priorityCount', 'lastPriorityAt', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'lastStoryAt', 'learningStartedAt', 'storiesToLearn', 'daysToLearn', 'reviewCount', 'queuedAt', 'storyMisses' // times the word was a target (learning / priority known) but the story did not use it
+];
 var WORD_DEFAULTS = {
   meaning: '',
   pos: '',
@@ -1468,6 +1471,7 @@ var WORD_DEFAULTS = {
   learnStoryUses: 0,
   learnHits: 0,
   lastStoryAt: '',
+  storyMisses: 0,
   learningStartedAt: '',
   storiesToLearn: 0,
   daysToLearn: 0,
@@ -1478,7 +1482,7 @@ var WORD_DEFAULTS = {
 
 // Word statuses. dont_know = "Do Not Know" queue: waits (oldest first) for a free Learning slot.
 var WORD_STATUSES = ['new', 'dont_know', 'learning', 'known'];
-var COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount'];
+var COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount', 'storyMisses'];
 var LEGACY_STYLE_PROMPT = ['Write a natural, engaging, complete short story or slice-of-life dialogue (2–3 paragraphs, ~150–250 words) in the target language.', 'Give the story a clear beginning, middle, and ending with vivid, everyday scenes that are enjoyable to read on an e-reader.', 'Weave each LEARNING WORD naturally into the story 2–4 times across different contexts so the reader acquires its meaning effortlessly.'].join('\n');
 
 // The previous default (it repeated the "2–4 times" rule that now lives in the fixed rules)
@@ -2159,6 +2163,7 @@ function normalizeWord(raw) {
     lastPriorityAt: str(raw.lastPriorityAt),
     storyUses: cnt(raw.storyUses),
     storyHits: cnt(raw.storyHits),
+    storyMisses: cnt(raw.storyMisses),
     learnStoryUses: cnt(raw.learnStoryUses),
     learnHits: cnt(raw.learnHits),
     lastStoryAt: str(raw.lastStoryAt),
@@ -2464,6 +2469,7 @@ function mergeSingleWord(localW, remoteW) {
     lastPriorityAt: [primary.lastPriorityAt || '', secondary.lastPriorityAt || ''].sort().pop(),
     storyUses: Math.max(primary.storyUses || 0, secondary.storyUses || 0),
     storyHits: Math.max(primary.storyHits || 0, secondary.storyHits || 0),
+    storyMisses: Math.max(primary.storyMisses || 0, secondary.storyMisses || 0),
     learnStoryUses: Math.max(primary.learnStoryUses || 0, secondary.learnStoryUses || 0),
     learnHits: Math.max(primary.learnHits || 0, secondary.learnHits || 0),
     lastStoryAt: [primary.lastStoryAt || '', secondary.lastStoryAt || ''].sort().pop(),
@@ -4330,7 +4336,9 @@ function storyKeyOf(text) {
   return "".concat(str.length, ":").concat(h);
 }
 
-// Records which batch words REALLY appear in a story (target-language lines only) and how often.
+// Counts, for EVERY word in the list (known, learning, queued or new), how often it appears in the story's
+// target-language lines, and records it on the word. Words sent as targets (learning + priority known) that the
+// story did not use get storyMisses + 1. Returns how many priority known words were used.
 function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
   var today = todayStr();
   var toks = tokenizeStoryLower(targetOnlyBody);
@@ -4338,8 +4346,20 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
     return [w.id, w];
   }));
   var hitsMap = {};
-  var seen = new Set();
-  var knownHits = 0;
+  var learnSet = new Set(learnIds || []);
+  var knownSet = new Set(knownIds || []);
+
+  // Tokens grouped by their first two letters, so 10,000 words are checked in a few ms (only plausible tokens)
+  var tokCount = new Map();
+  toks.forEach(function (t) {
+    return tokCount.set(t, (tokCount.get(t) || 0) + 1);
+  });
+  var byPrefix = new Map();
+  tokCount.forEach(function (n, t) {
+    var k = t.slice(0, 2);
+    if (!byPrefix.has(k)) byPrefix.set(k, []);
+    byPrefix.get(k).push([t, n]);
+  });
 
   // The AI wraps every learning-word form in [[...]]. Forms the matcher can't link (stem changes like
   // писать → пишу) are credited to the learning word sharing the longest prefix (min. 3 letters).
@@ -4352,7 +4372,7 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
   var bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
   var bm;
   var _loop5 = function _loop5() {
-    var tok = normalizeRuToken(bm[1]).split(/[^a-zа-я\u00C0-\u024F'-]+/)[0];
+    var tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
     if (!tok || learnWords.some(function (w) {
       return tokenMatchesLemma(tok, lemmaStems(w.word));
     })) return 1; // continue
@@ -4363,9 +4383,10 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
     try {
       for (_iterator9.s(); !(_step9 = _iterator9.n()).done;) {
         var w = _step9.value;
-        var lem = lemmaStems(w.word).exact;
+        var a = consonantClass(lemmaStems(w.word).exact),
+          b = consonantClass(tok);
         var i = 0;
-        while (i < lem.length && i < tok.length && lem[i] === tok[i]) i++;
+        while (i < a.length && i < b.length && a[i] === b[i]) i++;
         if (i > bestLen) {
           best = w;
           bestLen = i;
@@ -4381,14 +4402,28 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
   while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
     if (_loop5()) continue;
   }
-  var apply = function apply(id, isKnownSlot) {
-    if (seen.has(id)) return;
-    seen.add(id);
-    var w = byId.get(id);
-    if (!w || w.deleted) return;
-    var hits = countWordHits(w.word, toks) + (extraHits[id] || 0);
-    hitsMap[id] = hits;
-    if (!hits) return;
+  var knownHits = 0;
+  words.forEach(function (w) {
+    if (!w || w.deleted || !w.word) return;
+    var info = lemmaStems(w.word);
+    var hits = extraHits[w.id] || 0;
+    var cands = info.exact ? byPrefix.get(info.exact.slice(0, 2)) : null;
+    if (cands) cands.forEach(function (_ref7) {
+      var _ref8 = _slicedToArray(_ref7, 2),
+        t = _ref8[0],
+        n = _ref8[1];
+      if (tokenMatchesLemma(t, info)) hits += n;
+    });
+    var isTarget = learnSet.has(w.id) || knownSet.has(w.id);
+    if (isTarget) hitsMap[w.id] = hits;
+    if (!hits) {
+      if (isTarget) {
+        w.storyMisses = (w.storyMisses || 0) + 1;
+        touchWord(w);
+      }
+      return;
+    }
+    hitsMap[w.id] = hits;
     w.tally = (w.tally || 0) + 1;
     w.lastSeen = today;
     w.storyUses = (w.storyUses || 0) + 1;
@@ -4400,13 +4435,7 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
       stampLearningStart(w, today);
     }
     touchWord(w);
-    if (isKnownSlot) knownHits++;
-  };
-  (learnIds || []).forEach(function (id) {
-    return apply(id, false);
-  });
-  (knownIds || []).forEach(function (id) {
-    return apply(id, true);
+    if (knownSet.has(w.id)) knownHits++;
   });
   lastStoryHits = hitsMap;
   return knownHits;
@@ -5515,8 +5544,25 @@ function buildStoryRecord(opts) {
   var learning = (opts.learningObjs || []).map(function (w) {
     return historyWordRef(w, 'learning');
   });
+  var hitsOf = function hitsOf(w) {
+    return lastStoryHits && typeof lastStoryHits[w.id] === 'number' ? lastStoryHits[w.id] : typeof w.hits === 'number' ? w.hits : null;
+  };
   var known = (opts.knownObjs || []).map(function (w) {
-    return historyWordRef(w, 'known');
+    return Object.assign(historyWordRef(w, 'known'), {
+      hits: hitsOf(w)
+    });
+  });
+  // Every other listed word the story used (new / "do not know" words): handy to spot words you met before learning them
+  var linked = new Set(learning.concat(known).map(function (w) {
+    return w.id;
+  }));
+  var other = liveWords().filter(function (w) {
+    return !linked.has(w.id) && lastStoryHits && lastStoryHits[w.id] > 0;
+  }).map(function (w) {
+    return Object.assign(historyWordRef(w, 'other'), {
+      hits: lastStoryHits[w.id],
+      status: w.status
+    });
   });
   return {
     clientId: "".concat(Date.now().toString(36), "-").concat(Math.random().toString(36).slice(2, 10)),
@@ -5543,6 +5589,7 @@ function buildStoryRecord(opts) {
     offListWords: opts.offList || [],
     learningWords: learning,
     knownWords: known,
+    otherWords: other,
     usage: opts.usage || null
   };
 }
@@ -6811,12 +6858,17 @@ function renderWordList() {
   var allFiltered = activeWords().filter(function (w) {
     if (filter === 'custom' && w.source !== 'custom') return false;
     if (filter === 'leeches' && (w.lapses || 0) < 3) return false;
-    if (!['all', 'custom', 'leeches'].includes(filter) && w.status !== filter) return false;
+    if (filter === 'used' && !(w.storyUses > 0)) return false;
+    if (filter === 'unused' && w.storyUses > 0) return false;
+    if (!['all', 'custom', 'leeches', 'used', 'unused'].includes(filter) && w.status !== filter) return false;
     if (q) {
       var hay = "".concat(w.word, " ").concat(w.headword || '', " ").concat(w.meaning || '', " ").concat(w.pos || '', " ").concat(w.notes || '').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
+  });
+  if (filter === 'used') allFiltered.sort(function (a, b) {
+    return (b.storyHits || 0) - (a.storyHits || 0) || (b.storyUses || 0) - (a.storyUses || 0);
   });
   document.getElementById('listCountTag').textContent = "(".concat(allFiltered.length, ")");
   var pageCount = Math.max(1, Math.ceil(allFiltered.length / LIST_PAGE_SIZE));
@@ -6843,7 +6895,7 @@ function renderWordList() {
     new: 'new'
   };
   box.innerHTML = visible.map(function (w) {
-    return "\n        <button type=\"button\" data-wid=\"".concat(escapeHtml(w.id), "\" onclick=\"openWordEditor(this.dataset.wid)\" class=\"word-row\">\n          <div class=\"min-w-0 truncate\">\n            ").concat(w.rank ? "<span class=\"text-10 c-400\" style=\"margin-right: 4px;\">#".concat(w.rank, "</span>") : '', "\n            <span class=\"font-medium c-900\">").concat(escapeHtml(w.word), "</span>\n            ").concat(w.pos ? "<span class=\"tag-mini\" style=\"margin-left: 4px;\">".concat(escapeHtml(w.pos), "</span>") : '', "\n            ").concat(w.meaning ? "<span class=\"c-400\" style=\"margin-left: 6px;\">".concat(escapeHtml(w.meaning), "</span>") : '', "\n          </div>\n          <div class=\"flex items-center gap-15 shrink-0\">\n            ").concat((w.lapses || 0) >= 3 ? "<span class=\"pill pill-rose\" style=\"padding: 1px 6px; font-size: 10px;\" title=\"Leech lapses\">".concat(w.lapses, "!</span>") : '', "\n            ").concat(w.priorityCount ? "<span class=\"text-10 c-400\" title=\"Times sent as priority known word\">\u21BB".concat(w.priorityCount, "</span>") : '', "\n            <span class=\"text-10 c-400\" title=\"Verified Reading Tally\">\xD7").concat(w.tally || 0, "</span>\n            <span class=\"pill ").concat(pillMap[w.status] || 'pill-zinc', "\" style=\"padding: 1px 8px; font-size: 10px;\">").concat(labelMap[w.status] || w.status, "</span>\n          </div>\n        </button>\n      ");
+    return "\n        <button type=\"button\" data-wid=\"".concat(escapeHtml(w.id), "\" onclick=\"openWordEditor(this.dataset.wid)\" class=\"word-row\">\n          <div class=\"min-w-0 truncate\">\n            ").concat(w.rank ? "<span class=\"text-10 c-400\" style=\"margin-right: 4px;\">#".concat(w.rank, "</span>") : '', "\n            <span class=\"font-medium c-900\">").concat(escapeHtml(w.word), "</span>\n            ").concat(w.pos ? "<span class=\"tag-mini\" style=\"margin-left: 4px;\">".concat(escapeHtml(w.pos), "</span>") : '', "\n            ").concat(w.meaning ? "<span class=\"c-400\" style=\"margin-left: 6px;\">".concat(escapeHtml(w.meaning), "</span>") : '', "\n          </div>\n          <div class=\"flex items-center gap-15 shrink-0\">\n            ").concat((w.lapses || 0) >= 3 ? "<span class=\"pill pill-rose\" style=\"padding: 1px 6px; font-size: 10px;\" title=\"Leech lapses\">".concat(w.lapses, "!</span>") : '', "\n            ").concat(w.priorityCount ? "<span class=\"text-10 c-400\" title=\"Times sent as priority known word\">\u21BB".concat(w.priorityCount, "</span>") : '', "\n            <span class=\"text-10 ").concat(w.storyUses ? 'c-700' : 'c-400', "\" title=\"Used ").concat(w.storyHits || 0, " times in ").concat(w.storyUses || 0, " stories").concat(w.storyMisses ? "; sent but not used ".concat(w.storyMisses, "\xD7") : '', "\">").concat(w.storyHits || 0, "\xD7 in ").concat(w.storyUses || 0, " st.").concat(w.storyMisses ? " (\u2212".concat(w.storyMisses, ")") : '', "</span>\n            <span class=\"pill ").concat(pillMap[w.status] || 'pill-zinc', "\" style=\"padding: 1px 8px; font-size: 10px;\">").concat(labelMap[w.status] || w.status, "</span>\n          </div>\n        </button>\n      ");
   }).join('');
 }
 function openWordEditor(wordId) {
@@ -6861,7 +6913,7 @@ function openWordEditor(wordId) {
   document.getElementById('editWordNotes').value = w.notes || '';
   document.getElementById('editWordExample').value = w.exampleSentence || '';
   document.getElementById('editWordStatus').value = w.status;
-  document.getElementById('editWordMeta').innerHTML = ["".concat(escapeHtml(w.source), " \u2022 Tally: ").concat(w.tally || 0, " \u2022 Days: ").concat(w.reps || 0, "/").concat(cfg.gradReps, " \u2022 EF: ").concat((w.easeFactor || 2.5).toFixed(2), " \u2022 Lapses: ").concat(w.lapses || 0, " \u2022 Reviews: ").concat(w.reviewCount || 0, " \u2022 Next SRS: ").concat(escapeHtml(w.nextReview || 'none')), "Sent as priority known word: <strong>".concat(w.priorityCount || 0, "\xD7</strong>").concat(w.lastPriorityAt ? " (last ".concat(escapeHtml(w.lastPriorityAt), ")") : ''), "Used in stories: <strong>".concat(w.storyUses || 0, "</strong> stories / ").concat(w.storyHits || 0, " occurrences").concat(w.lastStoryAt ? " (last ".concat(escapeHtml(w.lastStoryAt), ")") : ''), "While learning: <strong>".concat(w.learnStoryUses || 0, "</strong> stories / ").concat(w.learnHits || 0, " occurrences").concat(w.learningStartedAt ? " \u2022 learning since ".concat(escapeHtml(w.learningStartedAt)) : ''), w.graduatedAt && w.learningStartedAt ? "Learned after <strong>".concat(w.storiesToLearn || 0, "</strong> stories in ").concat(w.daysToLearn || 0, " days (graduated ").concat(escapeHtml(w.graduatedAt), ")") : ''].filter(Boolean).join('<br/>');
+  document.getElementById('editWordMeta').innerHTML = ["".concat(escapeHtml(w.source), " \u2022 Tally: ").concat(w.tally || 0, " \u2022 Days: ").concat(w.reps || 0, "/").concat(cfg.gradReps, " \u2022 EF: ").concat((w.easeFactor || 2.5).toFixed(2), " \u2022 Lapses: ").concat(w.lapses || 0, " \u2022 Reviews: ").concat(w.reviewCount || 0, " \u2022 Next SRS: ").concat(escapeHtml(w.nextReview || 'none')), "Sent as priority known word: <strong>".concat(w.priorityCount || 0, "\xD7</strong>").concat(w.lastPriorityAt ? " (last ".concat(escapeHtml(w.lastPriorityAt), ")") : ''), "Used in stories: <strong>".concat(w.storyUses || 0, "</strong> stories / ").concat(w.storyHits || 0, " occurrences").concat(w.lastStoryAt ? " (last ".concat(escapeHtml(w.lastStoryAt), ")") : ''), "Sent as a target but not used: <strong>".concat(w.storyMisses || 0, "\xD7</strong>"), "While learning: <strong>".concat(w.learnStoryUses || 0, "</strong> stories / ").concat(w.learnHits || 0, " occurrences").concat(w.learningStartedAt ? " \u2022 learning since ".concat(escapeHtml(w.learningStartedAt)) : ''), w.graduatedAt && w.learningStartedAt ? "Learned after <strong>".concat(w.storiesToLearn || 0, "</strong> stories in ").concat(w.daysToLearn || 0, " days (graduated ").concat(escapeHtml(w.graduatedAt), ")") : ''].filter(Boolean).join('<br/>');
   document.getElementById('wordEditorCard').classList.remove('hidden');
 }
 function closeWordEditor() {

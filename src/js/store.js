@@ -63,6 +63,7 @@ function normalizeWord(raw) {
     lastPriorityAt: str(raw.lastPriorityAt),
     storyUses: cnt(raw.storyUses),
     storyHits: cnt(raw.storyHits),
+    storyMisses: cnt(raw.storyMisses),
     learnStoryUses: cnt(raw.learnStoryUses),
     learnHits: cnt(raw.learnHits),
     lastStoryAt: str(raw.lastStoryAt),

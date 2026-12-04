@@ -106,14 +106,26 @@ function storyKeyOf(text) {
   return `${str.length}:${h}`;
 }
 
-// Records which batch words REALLY appear in a story (target-language lines only) and how often.
+// Counts, for EVERY word in the list (known, learning, queued or new), how often it appears in the story's
+// target-language lines, and records it on the word. Words sent as targets (learning + priority known) that the
+// story did not use get storyMisses + 1. Returns how many priority known words were used.
 function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
   const today = todayStr();
   const toks = tokenizeStoryLower(targetOnlyBody);
   const byId = new Map(words.map(w => [w.id, w]));
   const hitsMap = {};
-  const seen = new Set();
-  let knownHits = 0;
+  const learnSet = new Set(learnIds || []);
+  const knownSet = new Set(knownIds || []);
+
+  // Tokens grouped by their first two letters, so 10,000 words are checked in a few ms (only plausible tokens)
+  const tokCount = new Map();
+  toks.forEach(t => tokCount.set(t, (tokCount.get(t) || 0) + 1));
+  const byPrefix = new Map();
+  tokCount.forEach((n, t) => {
+    const k = t.slice(0, 2);
+    if (!byPrefix.has(k)) byPrefix.set(k, []);
+    byPrefix.get(k).push([t, n]);
+  });
 
   // The AI wraps every learning-word form in [[...]]. Forms the matcher can't link (stem changes like
   // писать → пишу) are credited to the learning word sharing the longest prefix (min. 3 letters).
@@ -122,26 +134,32 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
   const bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
   let bm;
   while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
-    const tok = normalizeRuToken(bm[1]).split(/[^a-zа-я\u00C0-\u024F'-]+/)[0];
+    const tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
     if (!tok || learnWords.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) continue;
     let best = null, bestLen = 2;
     for (const w of learnWords) {
-      const lem = lemmaStems(w.word).exact;
+      const a = consonantClass(lemmaStems(w.word).exact), b = consonantClass(tok);
       let i = 0;
-      while (i < lem.length && i < tok.length && lem[i] === tok[i]) i++;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
       if (i > bestLen) { best = w; bestLen = i; }
     }
     if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
   }
 
-  const apply = (id, isKnownSlot) => {
-    if (seen.has(id)) return;
-    seen.add(id);
-    const w = byId.get(id);
-    if (!w || w.deleted) return;
-    const hits = countWordHits(w.word, toks) + (extraHits[id] || 0);
-    hitsMap[id] = hits;
-    if (!hits) return;
+  let knownHits = 0;
+  words.forEach(w => {
+    if (!w || w.deleted || !w.word) return;
+    const info = lemmaStems(w.word);
+    let hits = extraHits[w.id] || 0;
+    const cands = info.exact ? byPrefix.get(info.exact.slice(0, 2)) : null;
+    if (cands) cands.forEach(([t, n]) => { if (tokenMatchesLemma(t, info)) hits += n; });
+    const isTarget = learnSet.has(w.id) || knownSet.has(w.id);
+    if (isTarget) hitsMap[w.id] = hits;
+    if (!hits) {
+      if (isTarget) { w.storyMisses = (w.storyMisses || 0) + 1; touchWord(w); }
+      return;
+    }
+    hitsMap[w.id] = hits;
     w.tally = (w.tally || 0) + 1;
     w.lastSeen = today;
     w.storyUses = (w.storyUses || 0) + 1;
@@ -153,10 +171,8 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
       stampLearningStart(w, today);
     }
     touchWord(w);
-    if (isKnownSlot) knownHits++;
-  };
-  (learnIds || []).forEach(id => apply(id, false));
-  (knownIds || []).forEach(id => apply(id, true));
+    if (knownSet.has(w.id)) knownHits++;
+  });
   lastStoryHits = hitsMap;
   return knownHits;
 }

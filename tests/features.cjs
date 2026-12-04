@@ -138,6 +138,19 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   });
   ok(gl.html && gl.xhtml && gl.effort === 'medium' && gl.rulesEffort === 'medium' && gl.reps10 === 4 && gl.reps2 === 8 && gl.reps1 === 8, 'Learning-word glosses, effort slider, repeat range', JSON.stringify(gl));
 
+  // ---- Story usage is recorded for every word in the list, not just the batch; unused targets get a miss
+  const us = await p.evaluate(() => {
+    const by = w => words.find(x => x.word === w);
+    const known = by('город'), fresh = by('окно'), learn = by('утро'), missed = by('дорога');
+    known.status = 'known'; fresh.status = 'new'; learn.status = 'learning'; missed.status = 'learning';
+    const before = [known, fresh, learn, missed].map(w => [w.storyUses || 0, w.storyHits || 0, w.storyMisses || 0]);
+    recordStoryUsage('Утром я вижу город. В городе есть окно и [[утро]].', [learn.id, missed.id], []);
+    const after = [known, fresh, learn, missed].map(w => [w.storyUses || 0, w.storyHits || 0, w.storyMisses || 0]);
+    return { before, after };
+  });
+  const d = us.after.map((a, i) => a.map((v, j) => v - us.before[i][j]));
+  ok(JSON.stringify(d) === JSON.stringify([[1, 2, 0], [1, 1, 0], [1, 2, 0], [0, 0, 1]]), 'Story usage recorded for all words (known, new, learning) and misses for unused targets', JSON.stringify(d));
+
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
   ok(tabs === 'Read,Sort,Review,Setup', 'Tabs: Read, Sort, Review, Setup', tabs);

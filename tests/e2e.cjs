@@ -315,6 +315,15 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   await page.evaluate(() => runSelfTest());
   console.log('SELFTEST', await page.evaluate(() => document.getElementById('selfTestOutput').innerText.split('\n')[0]));
   console.log('PAGE ERRORS', errors);
+  // ---- usage scan over the full 10k list stays fast
+  const scanMs = await page.evaluate(() => {
+    const t = performance.now();
+    recordStoryUsage(liveWords().slice(0, 300).map(w => w.word).join(' '), [], []);
+    return Math.round(performance.now() - t);
+  });
+  console.log('USAGE SCAN ms (10k words, 300-token story)', scanMs);
+  if (scanMs > 1500) { console.log('FAIL usage scan too slow'); process.exitCode = 1; }
+
   // ---- story history: every generated / daily / pasted story reached the cloud, linked to its word ids
   const hist = cloud.stories.map(x => ({ source: x.source, learn: x.learningWords.length, ids: x.learningWords.every(w => w.id && w.word), blocks: x.blocks.length, summary: x.grammarSummary.length, prompt: x.prompt.length > 100 }));
   console.log('HISTORY', JSON.stringify(hist));

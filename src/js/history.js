@@ -32,7 +32,12 @@ function historyWordRef(w, role) {
 function buildStoryRecord(opts) {
   const parsed = parseInterlinearBlocks(opts.body || '');
   const learning = (opts.learningObjs || []).map(w => historyWordRef(w, 'learning'));
-  const known = (opts.knownObjs || []).map(w => historyWordRef(w, 'known'));
+  const hitsOf = w => (lastStoryHits && typeof lastStoryHits[w.id] === 'number' ? lastStoryHits[w.id] : (typeof w.hits === 'number' ? w.hits : null));
+  const known = (opts.knownObjs || []).map(w => Object.assign(historyWordRef(w, 'known'), { hits: hitsOf(w) }));
+  // Every other listed word the story used (new / "do not know" words): handy to spot words you met before learning them
+  const linked = new Set(learning.concat(known).map(w => w.id));
+  const other = liveWords().filter(w => !linked.has(w.id) && lastStoryHits && lastStoryHits[w.id] > 0)
+    .map(w => Object.assign(historyWordRef(w, 'other'), { hits: lastStoryHits[w.id], status: w.status }));
   return {
     clientId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
     createdAt: nowIso(),
@@ -52,6 +57,7 @@ function buildStoryRecord(opts) {
     offListWords: opts.offList || [],
     learningWords: learning,
     knownWords: known,
+    otherWords: other,
     usage: opts.usage || null
   };
 }

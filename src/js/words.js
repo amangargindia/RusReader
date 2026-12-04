@@ -218,13 +218,17 @@ function renderWordList() {
   const allFiltered = activeWords().filter(w => {
     if (filter === 'custom' && w.source !== 'custom') return false;
     if (filter === 'leeches' && (w.lapses || 0) < 3) return false;
-    if (!['all', 'custom', 'leeches'].includes(filter) && w.status !== filter) return false;
+    if (filter === 'used' && !(w.storyUses > 0)) return false;
+    if (filter === 'unused' && w.storyUses > 0) return false;
+    if (!['all', 'custom', 'leeches', 'used', 'unused'].includes(filter) && w.status !== filter) return false;
     if (q) {
       const hay = `${w.word} ${w.headword || ''} ${w.meaning || ''} ${w.pos || ''} ${w.notes || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  if (filter === 'used') allFiltered.sort((a, b) => (b.storyHits || 0) - (a.storyHits || 0) || (b.storyUses || 0) - (a.storyUses || 0));
 
   document.getElementById('listCountTag').textContent = `(${allFiltered.length})`;
   const pageCount = Math.max(1, Math.ceil(allFiltered.length / LIST_PAGE_SIZE));
@@ -254,7 +258,7 @@ function renderWordList() {
           <div class="flex items-center gap-15 shrink-0">
             ${(w.lapses || 0) >= 3 ? `<span class="pill pill-rose" style="padding: 1px 6px; font-size: 10px;" title="Leech lapses">${w.lapses}!</span>` : ''}
             ${w.priorityCount ? `<span class="text-10 c-400" title="Times sent as priority known word">↻${w.priorityCount}</span>` : ''}
-            <span class="text-10 c-400" title="Verified Reading Tally">×${w.tally || 0}</span>
+            <span class="text-10 ${w.storyUses ? 'c-700' : 'c-400'}" title="Used ${w.storyHits || 0} times in ${w.storyUses || 0} stories${w.storyMisses ? `; sent but not used ${w.storyMisses}×` : ''}">${w.storyHits || 0}× in ${w.storyUses || 0} st.${w.storyMisses ? ` (−${w.storyMisses})` : ''}</span>
             <span class="pill ${pillMap[w.status] || 'pill-zinc'}" style="padding: 1px 8px; font-size: 10px;">${labelMap[w.status] || w.status}</span>
           </div>
         </button>
@@ -278,6 +282,7 @@ function openWordEditor(wordId) {
     `${escapeHtml(w.source)} • Tally: ${w.tally || 0} • Days: ${w.reps || 0}/${cfg.gradReps} • EF: ${(w.easeFactor || 2.5).toFixed(2)} • Lapses: ${w.lapses || 0} • Reviews: ${w.reviewCount || 0} • Next SRS: ${escapeHtml(w.nextReview || 'none')}`,
     `Sent as priority known word: <strong>${w.priorityCount || 0}×</strong>${w.lastPriorityAt ? ` (last ${escapeHtml(w.lastPriorityAt)})` : ''}`,
     `Used in stories: <strong>${w.storyUses || 0}</strong> stories / ${w.storyHits || 0} occurrences${w.lastStoryAt ? ` (last ${escapeHtml(w.lastStoryAt)})` : ''}`,
+    `Sent as a target but not used: <strong>${w.storyMisses || 0}×</strong>`,
     `While learning: <strong>${w.learnStoryUses || 0}</strong> stories / ${w.learnHits || 0} occurrences${w.learningStartedAt ? ` • learning since ${escapeHtml(w.learningStartedAt)}` : ''}`,
     w.graduatedAt && w.learningStartedAt ? `Learned after <strong>${w.storiesToLearn || 0}</strong> stories in ${w.daysToLearn || 0} days (graduated ${escapeHtml(w.graduatedAt)})` : ''
   ].filter(Boolean).join('<br/>');

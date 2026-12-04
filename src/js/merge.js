@@ -38,6 +38,7 @@ function mergeSingleWord(localW, remoteW) {
     lastPriorityAt: [primary.lastPriorityAt || '', secondary.lastPriorityAt || ''].sort().pop(),
     storyUses: Math.max(primary.storyUses || 0, secondary.storyUses || 0),
     storyHits: Math.max(primary.storyHits || 0, secondary.storyHits || 0),
+    storyMisses: Math.max(primary.storyMisses || 0, secondary.storyMisses || 0),
     learnStoryUses: Math.max(primary.learnStoryUses || 0, secondary.learnStoryUses || 0),
     learnHits: Math.max(primary.learnHits || 0, secondary.learnHits || 0),
     lastStoryAt: [primary.lastStoryAt || '', secondary.lastStoryAt || ''].sort().pop(),
