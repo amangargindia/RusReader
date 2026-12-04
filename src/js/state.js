@@ -21,8 +21,10 @@ const CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/le
 const BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
 const BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
 // AI effort slider steps, and how long a story may take at each (more reasoning = slower)
-const LLM_EFFORTS = ['minimal', 'low', 'medium', 'high'];
-const LLM_EFFORT_TIMEOUT_S = { minimal: 150, low: 180, medium: 300, high: 480 };
+const LLM_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const LLM_EFFORT_TIMEOUT_S = { none: 120, low: 180, medium: 300, high: 480, xhigh: 720, max: 900 };
+// Unsynced changes are pushed to the cloud this long after the last edit (and right after every story)
+const AUTO_SYNC_DELAY_MS = 20000;
 
 // Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 const WORD_FIELDS = [
@@ -91,7 +93,7 @@ const DEFAULT_CFG = {
   includeGlossary: true,
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
-  llmEffort: 'low',      // reasoning effort for reasoning models: minimal | low | medium | high (synced with the rules)
+  llmEffort: 'low',      // reasoning_effort: none | low | medium | high | xhigh | max (synced with the rules)
   llmKey: '',            // entered in Setup → saved only in this browser
   kindleEmail: 'shukaman5game_0aKyzK@kindle.com',
   kindleRelayMode: 'webhook',

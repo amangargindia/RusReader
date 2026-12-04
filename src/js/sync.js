@@ -61,6 +61,22 @@ async function manualCloudSync() {
   await syncWithCloud(false, false);
 }
 
+// Background sync: unsynced changes (sorting, reviews, story word counts) reach the cloud on their own,
+// so every device sees them without tapping Sync.
+let autoSyncTimer = null;
+function scheduleAutoSync(delayMs) {
+  if (!cloudReady() || (typeof window !== 'undefined' && window.__LEXI_NO_AUTOSYNC)) return;
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(runAutoSync, delayMs === undefined ? AUTO_SYNC_DELAY_MS : delayMs);
+}
+
+async function runAutoSync() {
+  autoSyncTimer = null;
+  if (!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length)) return;
+  if (isSyncing || isGenerating || dailyRunning) return scheduleAutoSync();   // try again a bit later
+  await syncWithCloud(true, false);
+}
+
 async function startupAutoSync() {
   if (!cloudReady()) return;
   await syncWithCloud(true, false);
@@ -340,7 +356,7 @@ function applyRemoteRules(r) {
   if (r.language) cfg.language = String(r.language);
   if (r.learningCap) cfg.learningCap = int(r.learningCap, 10, 1, 500);
   if (r.gradReps) cfg.gradReps = int(r.gradReps, 3, 1, 50);
-  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0) cfg.llmEffort = r.llmEffort;
+  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0 || r.llmEffort === 'minimal') cfg.llmEffort = r.llmEffort === 'minimal' ? 'none' : r.llmEffort;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);

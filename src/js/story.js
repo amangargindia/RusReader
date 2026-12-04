@@ -203,6 +203,8 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     } else {
       showToast(`Story ready (${wordCount} words)`);
     }
+    // Word counts from this story go to the cloud right away (the daily run syncs on its own)
+    if (opts.source !== 'daily') scheduleAutoSync(1500);
   } catch (err) {
     const msg = err && err.name === 'AbortError'
       ? `Request cancelled or timed out (${timeoutS}s) — tallies unchanged. Try a lower AI effort.`
@@ -313,6 +315,7 @@ function loadManualStoryToEpub() {
       offList: lastOffListWords
     });
   }
+  if (recorded) scheduleAutoSync(1500);
   showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
 }
 

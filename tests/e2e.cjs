@@ -207,6 +207,18 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
       sentCount: sent.length, maxPriority: Math.max(...sent.map(w => w.priorityCount)), sampleSent: JSON.stringify(sent[0]) };
   });
   console.log('STATS', JSON.stringify(stats, null, 1));
+
+  // ---- the story's word counts reach the cloud on their own (no Sync tap)
+  await page.waitForTimeout(2500);
+  await page.waitForFunction(() => !isSyncing && !hasUnsyncedCloud, null, { timeout: 30000 }).catch(() => {});
+  const cloudUses = (() => {
+    const p = cloudData() && cloudData().packed;
+    if (!p) return 0;
+    const i = p.k.indexOf('storyUses');
+    return p.rows.filter(r => r[i] > 0).length;
+  })();
+  console.log('AUTO-SYNC words with story uses in the cloud', cloudUses);
+  if (!cloudUses) { console.log('FAIL story word counts were not auto-synced'); process.exitCode = 1; }
   console.log('WEBHOOK calls', webhookCalls.length, 'filename', webhookCalls[0] && webhookCalls[0].filename);
 
   // ---- EPUB content

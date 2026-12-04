@@ -339,6 +339,7 @@ function saveLocal(markCloudDirty = false) {
     showToast('Browser storage is full: settings are NOT saved locally.');
   }
   scheduleWordsSave();
+  if (hasUnsyncedCloud || hasUnsyncedPrompt) scheduleAutoSync();
   updateHeaderAndStats();
   updateVaultStatusSummary();
 }

@@ -631,8 +631,8 @@ body.eink .gloss { color: #000000 !important; }
             <span class="field-label">AI effort (reasoning)</span>
             <span id="effortValue" class="text-11 c-500">Low</span>
           </span>
-          <input id="inpEffort" type="range" min="0" max="3" step="1" value="1" oninput="onEffortChange()" onchange="onEffortChange()" style="width: 100%;" />
-          <span class="text-11 c-400">Higher = more careful grammar notes and word control, but slower and more tokens.</span>
+          <input id="inpEffort" type="range" min="0" max="5" step="1" value="1" oninput="onEffortChange()" onchange="onEffortChange()" style="width: 100%;" />
+          <span class="text-11 c-400">None → Max. Higher = more careful grammar notes and word control, but slower and more tokens. Medium is the model's default.</span>
         </label>
 
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
@@ -1433,13 +1433,17 @@ var CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/lexi
 var BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
 var BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
 // AI effort slider steps, and how long a story may take at each (more reasoning = slower)
-var LLM_EFFORTS = ['minimal', 'low', 'medium', 'high'];
+var LLM_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 var LLM_EFFORT_TIMEOUT_S = {
-  minimal: 150,
+  none: 120,
   low: 180,
   medium: 300,
-  high: 480
+  high: 480,
+  xhigh: 720,
+  max: 900
 };
+// Unsynced changes are pushed to the cloud this long after the last edit (and right after every story)
+var AUTO_SYNC_DELAY_MS = 20000;
 
 // Every column stored per word (cloud DB, localStorage & CSV backup). Order = compact pack order.
 var WORD_FIELDS = ['id', 'word', 'meaning', 'pos', 'rank', 'status', 'source', 'notes', 'exampleSentence', 'headword',
@@ -1512,7 +1516,7 @@ var DEFAULT_CFG = {
   llmUrl: 'https://api.openai.com/v1/chat/completions',
   llmModel: 'gpt-6-luna',
   llmEffort: 'low',
-  // reasoning effort for reasoning models: minimal | low | medium | high (synced with the rules)
+  // reasoning_effort: none | low | medium | high | xhigh | max (synced with the rules)
   llmKey: '',
   // entered in Setup → saved only in this browser
   kindleEmail: 'shukaman5game_0aKyzK@kindle.com',
@@ -2422,6 +2426,7 @@ function saveLocal() {
     showToast('Browser storage is full: settings are NOT saved locally.');
   }
   scheduleWordsSave();
+  if (hasUnsyncedCloud || hasUnsyncedPrompt) scheduleAutoSync();
   updateHeaderAndStats();
   updateVaultStatusSummary();
 }
@@ -3249,27 +3254,64 @@ function _manualCloudSync() {
     }, _callee4);
   }));
   return _manualCloudSync.apply(this, arguments);
+} // Background sync: unsynced changes (sorting, reviews, story word counts) reach the cloud on their own,
+// so every device sees them without tapping Sync.
+var autoSyncTimer = null;
+function scheduleAutoSync(delayMs) {
+  if (!cloudReady() || typeof window !== 'undefined' && window.__LEXI_NO_AUTOSYNC) return;
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(runAutoSync, delayMs === undefined ? AUTO_SYNC_DELAY_MS : delayMs);
 }
-function startupAutoSync() {
-  return _startupAutoSync.apply(this, arguments);
+function runAutoSync() {
+  return _runAutoSync.apply(this, arguments);
 }
-function _startupAutoSync() {
-  _startupAutoSync = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee5() {
+function _runAutoSync() {
+  _runAutoSync = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee5() {
     return _regenerator().w(function (_context5) {
       while (1) switch (_context5.n) {
         case 0:
-          if (cloudReady()) {
+          autoSyncTimer = null;
+          if (!(!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length))) {
             _context5.n = 1;
             break;
           }
           return _context5.a(2);
         case 1:
-          _context5.n = 2;
-          return syncWithCloud(true, false);
+          if (!(isSyncing || isGenerating || dailyRunning)) {
+            _context5.n = 2;
+            break;
+          }
+          return _context5.a(2, scheduleAutoSync());
         case 2:
+          _context5.n = 3;
+          return syncWithCloud(true, false);
+        case 3:
           return _context5.a(2);
       }
     }, _callee5);
+  }));
+  return _runAutoSync.apply(this, arguments);
+}
+function startupAutoSync() {
+  return _startupAutoSync.apply(this, arguments);
+}
+function _startupAutoSync() {
+  _startupAutoSync = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee6() {
+    return _regenerator().w(function (_context6) {
+      while (1) switch (_context6.n) {
+        case 0:
+          if (cloudReady()) {
+            _context6.n = 1;
+            break;
+          }
+          return _context6.a(2);
+        case 1:
+          _context6.n = 2;
+          return syncWithCloud(true, false);
+        case 2:
+          return _context6.a(2);
+      }
+    }, _callee6);
   }));
   return _startupAutoSync.apply(this, arguments);
 }
@@ -3295,83 +3337,15 @@ function pushPromptToCloud() {
   return _pushPromptToCloud.apply(this, arguments);
 }
 function _pushPromptToCloud() {
-  _pushPromptToCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee6() {
+  _pushPromptToCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee7() {
     var silent,
       send,
       r,
       cur,
-      _args6 = arguments,
+      _args7 = arguments,
       _t4;
-    return _regenerator().w(function (_context6) {
-      while (1) switch (_context6.p = _context6.n) {
-        case 0:
-          silent = _args6.length > 0 && _args6[0] !== undefined ? _args6[0] : false;
-          if (cloudReady()) {
-            _context6.n = 1;
-            break;
-          }
-          return _context6.a(2, false);
-        case 1:
-          send = function send() {
-            return cloudRequest('POST', 'prompt', {
-              doc: 'prompt',
-              content: buildPromptPayload(),
-              baseUpdatedAt: cloudPromptStamp || null
-            });
-          };
-          _context6.p = 2;
-          _context6.n = 3;
-          return send();
-        case 3:
-          r = _context6.v;
-          _context6.n = 8;
-          break;
-        case 4:
-          _context6.p = 4;
-          _t4 = _context6.v;
-          if (_t4.conflict) {
-            _context6.n = 5;
-            break;
-          }
-          throw _t4;
-        case 5:
-          _context6.n = 6;
-          return cloudRequest('GET', 'prompt');
-        case 6:
-          cur = _context6.v;
-          // refresh the base, then write ours (it is the newer edit)
-          cloudPromptStamp = cur.updatedAt || '';
-          _context6.n = 7;
-          return send();
-        case 7:
-          r = _context6.v;
-        case 8:
-          cloudPromptStamp = r.updatedAt || '';
-          hasUnsyncedPrompt = false;
-          saveLocal(false);
-          updatePromptSyncPill();
-          if (!silent) showToast('Prompt synced to the cloud');
-          return _context6.a(2, true);
-      }
-    }, _callee6, null, [[2, 4]]);
-  }));
-  return _pushPromptToCloud.apply(this, arguments);
-}
-function syncPromptCloud() {
-  return _syncPromptCloud.apply(this, arguments);
-}
-function _syncPromptCloud() {
-  _syncPromptCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee7() {
-    var silent,
-      r,
-      parsed,
-      remoteTs,
-      localTs,
-      remotePrompt,
-      inp,
-      _args7 = arguments;
     return _regenerator().w(function (_context7) {
-      while (1) switch (_context7.n) {
+      while (1) switch (_context7.p = _context7.n) {
         case 0:
           silent = _args7.length > 0 && _args7[0] !== undefined ? _args7[0] : false;
           if (cloudReady()) {
@@ -3380,52 +3354,120 @@ function _syncPromptCloud() {
           }
           return _context7.a(2, false);
         case 1:
-          _context7.n = 2;
+          send = function send() {
+            return cloudRequest('POST', 'prompt', {
+              doc: 'prompt',
+              content: buildPromptPayload(),
+              baseUpdatedAt: cloudPromptStamp || null
+            });
+          };
+          _context7.p = 2;
+          _context7.n = 3;
+          return send();
+        case 3:
+          r = _context7.v;
+          _context7.n = 8;
+          break;
+        case 4:
+          _context7.p = 4;
+          _t4 = _context7.v;
+          if (_t4.conflict) {
+            _context7.n = 5;
+            break;
+          }
+          throw _t4;
+        case 5:
+          _context7.n = 6;
+          return cloudRequest('GET', 'prompt');
+        case 6:
+          cur = _context7.v;
+          // refresh the base, then write ours (it is the newer edit)
+          cloudPromptStamp = cur.updatedAt || '';
+          _context7.n = 7;
+          return send();
+        case 7:
+          r = _context7.v;
+        case 8:
+          cloudPromptStamp = r.updatedAt || '';
+          hasUnsyncedPrompt = false;
+          saveLocal(false);
+          updatePromptSyncPill();
+          if (!silent) showToast('Prompt synced to the cloud');
+          return _context7.a(2, true);
+      }
+    }, _callee7, null, [[2, 4]]);
+  }));
+  return _pushPromptToCloud.apply(this, arguments);
+}
+function syncPromptCloud() {
+  return _syncPromptCloud.apply(this, arguments);
+}
+function _syncPromptCloud() {
+  _syncPromptCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee8() {
+    var silent,
+      r,
+      parsed,
+      remoteTs,
+      localTs,
+      remotePrompt,
+      inp,
+      _args8 = arguments;
+    return _regenerator().w(function (_context8) {
+      while (1) switch (_context8.n) {
+        case 0:
+          silent = _args8.length > 0 && _args8[0] !== undefined ? _args8[0] : false;
+          if (cloudReady()) {
+            _context8.n = 1;
+            break;
+          }
+          return _context8.a(2, false);
+        case 1:
+          _context8.n = 2;
           return cloudRequest('GET', 'prompt');
         case 2:
-          r = _context7.v;
+          r = _context8.v;
           cloudPromptStamp = r.updatedAt || '';
           parsed = r.content;
           if (!(!parsed || !String(parsed.editableStylePrompt || '').trim())) {
-            _context7.n = 4;
+            _context8.n = 4;
             break;
           }
-          _context7.n = 3;
+          _context8.n = 3;
           return pushPromptToCloud(silent);
         case 3:
-          return _context7.a(2, _context7.v);
+          return _context8.a(2, _context8.v);
         case 4:
           remoteTs = Date.parse(parsed.updatedAt || '') || 0;
           localTs = Date.parse(cfg.promptUpdatedAt || '') || 0;
           if (!(hasUnsyncedPrompt && localTs >= remoteTs)) {
-            _context7.n = 6;
+            _context8.n = 6;
             break;
           }
-          _context7.n = 5;
+          _context8.n = 5;
           return pushPromptToCloud(silent);
         case 5:
-          return _context7.a(2, _context7.v);
+          return _context8.a(2, _context8.v);
         case 6:
           remotePrompt = String(parsed.editableStylePrompt).trim();
           cfg.customStylePrompt = upgradeLegacyStylePrompt(remotePrompt);
           cfg.promptUpdatedAt = parsed.updatedAt || nowIso();
           hasUnsyncedPrompt = false;
           if (!(cfg.customStylePrompt !== remotePrompt)) {
-            _context7.n = 7;
+            _context8.n = 7;
             break;
           }
           // the cloud still holds an old built-in default: upgrade it there too
           cfg.promptUpdatedAt = nowIso();
-          _context7.n = 7;
+          _context8.n = 7;
           return pushPromptToCloud(true);
         case 7:
           inp = document.getElementById('editablePromptInput');
           if (inp) inp.value = cfg.customStylePrompt;
           refreshFixedPromptPreview();
           updatePromptSyncPill();
-          return _context7.a(2, true);
+          return _context8.a(2, true);
       }
-    }, _callee7);
+    }, _callee8);
   }));
   return _syncPromptCloud.apply(this, arguments);
 } // ---- Bundled vocab sheet (data/russian_10000.csv) ------------------------------------------
@@ -3433,29 +3475,29 @@ function loadBundledVocabText() {
   return _loadBundledVocabText.apply(this, arguments);
 }
 function _loadBundledVocabText() {
-  _loadBundledVocabText = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee8() {
+  _loadBundledVocabText = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee9() {
     var res;
-    return _regenerator().w(function (_context8) {
-      while (1) switch (_context8.n) {
+    return _regenerator().w(function (_context9) {
+      while (1) switch (_context9.n) {
         case 0:
-          _context8.n = 1;
+          _context9.n = 1;
           return fetch(BUNDLED_VOCAB_URL, {
             cache: 'no-cache'
           });
         case 1:
-          res = _context8.v;
+          res = _context9.v;
           if (res.ok) {
-            _context8.n = 2;
+            _context9.n = 2;
             break;
           }
           throw new Error("Vocab sheet HTTP ".concat(res.status));
         case 2:
-          _context8.n = 3;
+          _context9.n = 3;
           return res.text();
         case 3:
-          return _context8.a(2, _context8.v);
+          return _context9.a(2, _context9.v);
       }
-    }, _callee8);
+    }, _callee9);
   }));
   return _loadBundledVocabText.apply(this, arguments);
 }
@@ -3482,18 +3524,18 @@ function applyBundledVocab() {
   return _applyBundledVocab.apply(this, arguments);
 }
 function _applyBundledVocab() {
-  _applyBundledVocab = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee9() {
+  _applyBundledVocab = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee0() {
     var fresh, custom, _t5;
-    return _regenerator().w(function (_context9) {
-      while (1) switch (_context9.n) {
+    return _regenerator().w(function (_context0) {
+      while (1) switch (_context0.n) {
         case 0:
           _t5 = buildWordsFromVocabCsv;
-          _context9.n = 1;
+          _context0.n = 1;
           return loadBundledVocabText();
         case 1:
-          fresh = _t5(_context9.v);
+          fresh = _t5(_context0.v);
           if (!(fresh.length < 100)) {
-            _context9.n = 2;
+            _context0.n = 2;
             break;
           }
           throw new Error('Vocab sheet looks empty');
@@ -3509,9 +3551,9 @@ function _applyBundledVocab() {
           lastPromptBatch = null;
           listPage = 0;
         case 3:
-          return _context9.a(2);
+          return _context0.a(2);
       }
-    }, _callee9);
+    }, _callee0);
   }));
   return _applyBundledVocab.apply(this, arguments);
 }
@@ -3609,7 +3651,7 @@ function syncWithCloud() {
   return _syncWithCloud.apply(this, arguments);
 }
 function _syncWithCloud() {
-  _syncWithCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee0() {
+  _syncWithCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee1() {
     var silent,
       forceReplaceRemote,
       shouldPushData,
@@ -3619,57 +3661,57 @@ function _syncWithCloud() {
       actionLabel,
       msg,
       _msg,
-      _args0 = arguments,
+      _args1 = arguments,
       _t6,
       _t7,
       _t8;
-    return _regenerator().w(function (_context0) {
-      while (1) switch (_context0.p = _context0.n) {
+    return _regenerator().w(function (_context1) {
+      while (1) switch (_context1.p = _context1.n) {
         case 0:
-          silent = _args0.length > 0 && _args0[0] !== undefined ? _args0[0] : false;
-          forceReplaceRemote = _args0.length > 1 && _args0[1] !== undefined ? _args0[1] : false;
+          silent = _args1.length > 0 && _args1[0] !== undefined ? _args1[0] : false;
+          forceReplaceRemote = _args1.length > 1 && _args1[1] !== undefined ? _args1[1] : false;
           if (cloudReady()) {
-            _context0.n = 1;
+            _context1.n = 1;
             break;
           }
           if (!silent) showToast('Unlock your keys (PIN) to enable cloud sync');
-          return _context0.a(2, false);
+          return _context1.a(2, false);
         case 1:
           if (!isSyncing) {
-            _context0.n = 2;
+            _context1.n = 2;
             break;
           }
-          return _context0.a(2, false);
+          return _context1.a(2, false);
         case 2:
           if (!silent) showCloudFeedback('');
           isSyncing = true;
           setSyncBusy('Syncing...');
-          _context0.p = 3;
+          _context1.p = 3;
           shouldPushData = false;
           attempt = 1;
         case 4:
           shouldPushData = forceReplaceRemote || hasUnsyncedCloud;
-          _context0.n = 5;
+          _context1.n = 5;
           return fetchRemoteData();
         case 5:
-          remoteParsed = _context0.v;
+          remoteParsed = _context1.v;
           if (!(!forceReplaceRemote && needsBundledVocab(remoteParsed))) {
-            _context0.n = 9;
+            _context1.n = 9;
             break;
           }
           setSyncBusy('Loading vocab...');
-          _context0.p = 6;
-          _context0.n = 7;
+          _context1.p = 6;
+          _context1.n = 7;
           return applyBundledVocab();
         case 7:
           if (remoteParsed && !Array.isArray(remoteParsed)) mergeRemoteData(remoteParsed, true);
           forceReplaceRemote = true;
           shouldPushData = true;
-          _context0.n = 9;
+          _context1.n = 9;
           break;
         case 8:
-          _context0.p = 8;
-          _t6 = _context0.v;
+          _context1.p = 8;
+          _t6 = _context1.v;
           console.log('[vocab] could not load the bundled sheet:', _t6 && _t6.message);
         case 9:
           if (!remoteParsed || Array.isArray(remoteParsed)) {
@@ -3678,21 +3720,21 @@ function _syncWithCloud() {
             if (mergeRemoteData(remoteParsed)) shouldPushData = true;
           }
           if (shouldPushData) {
-            _context0.n = 10;
+            _context1.n = 10;
             break;
           }
-          return _context0.a(3, 15);
+          return _context1.a(3, 15);
         case 10:
-          _context0.p = 10;
-          _context0.n = 11;
+          _context1.p = 10;
+          _context1.n = 11;
           return pushRemoteData(buildDataPayload());
         case 11:
-          return _context0.a(3, 15);
+          return _context1.a(3, 15);
         case 12:
-          _context0.p = 12;
-          _t7 = _context0.v;
+          _context1.p = 12;
+          _t7 = _context1.v;
           if (!(!_t7.conflict || attempt >= 4)) {
-            _context0.n = 13;
+            _context1.n = 13;
             break;
           }
           throw _t7;
@@ -3700,13 +3742,13 @@ function _syncWithCloud() {
           forceReplaceRemote = false; // re-read the other device's save and merge it in
         case 14:
           attempt++;
-          _context0.n = 4;
+          _context1.n = 4;
           break;
         case 15:
-          _context0.n = 16;
+          _context1.n = 16;
           return syncPromptCloud(true);
         case 16:
-          _context0.n = 17;
+          _context1.n = 17;
           return flushStoryOutbox();
         case 17:
           hasUnsyncedCloud = false;
@@ -3718,25 +3760,25 @@ function _syncWithCloud() {
           msg = "".concat(actionLabel, " ").concat(liveCount, " words, rules & prompt (").concat(new Date().toLocaleTimeString(), ").");
           showCloudFeedback(msg, false);
           if (!silent || shouldPushData) showToast("".concat(actionLabel, " (").concat(liveCount, " words)"));
-          return _context0.a(2, true);
+          return _context1.a(2, true);
         case 18:
-          _context0.p = 18;
-          _t8 = _context0.v;
+          _context1.p = 18;
+          _t8 = _context1.v;
           _msg = _t8.message || 'Cloud sync failed';
           if (!silent) {
             showCloudFeedback(_msg, true);
             showToast(_msg);
           }
-          return _context0.a(2, false);
+          return _context1.a(2, false);
         case 19:
-          _context0.p = 19;
+          _context1.p = 19;
           isSyncing = false;
           updateHeaderAndStats();
-          return _context0.f(19);
+          return _context1.f(19);
         case 20:
-          return _context0.a(2);
+          return _context1.a(2);
       }
-    }, _callee0, null, [[10, 12], [6, 8], [3, 18, 19, 20]]);
+    }, _callee1, null, [[10, 12], [6, 8], [3, 18, 19, 20]]);
   }));
   return _syncWithCloud.apply(this, arguments);
 }
@@ -3768,7 +3810,7 @@ function applyRemoteRules(r) {
   if (r.language) cfg.language = String(r.language);
   if (r.learningCap) cfg.learningCap = int(r.learningCap, 10, 1, 500);
   if (r.gradReps) cfg.gradReps = int(r.gradReps, 3, 1, 50);
-  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0) cfg.llmEffort = r.llmEffort;
+  if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0 || r.llmEffort === 'minimal') cfg.llmEffort = r.llmEffort === 'minimal' ? 'none' : r.llmEffort;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);
@@ -3963,6 +4005,7 @@ function onStoryLengthChange() {
   refreshFixedPromptPreview();
 }
 function llmEffort() {
+  if (cfg.llmEffort === 'minimal') return 'none'; // older setting name
   return LLM_EFFORTS.indexOf(cfg.llmEffort) >= 0 ? cfg.llmEffort : 'low';
 }
 function renderEffortSlider() {
@@ -3970,11 +4013,11 @@ function renderEffortSlider() {
   var label = document.getElementById('effortValue');
   var e = llmEffort();
   if (el) el.value = String(LLM_EFFORTS.indexOf(e));
-  if (label) label.textContent = "".concat(e.charAt(0).toUpperCase()).concat(e.slice(1), " (up to ").concat(Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10, " min)");
+  if (label) label.textContent = "".concat(e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1), " (up to ").concat(Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10, " min)");
 }
 function onEffortChange() {
   var el = document.getElementById('inpEffort');
-  var e = LLM_EFFORTS[Math.min(3, Math.max(0, parseInt(el && el.value, 10) || 0))];
+  var e = LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(el && el.value, 10) || 0))];
   if (e === cfg.llmEffort) return renderEffortSlider();
   cfg.llmEffort = e;
   cfg.rulesUpdatedAt = nowIso();
@@ -4650,10 +4693,10 @@ function saveAndSyncPrompt() {
   return _saveAndSyncPrompt.apply(this, arguments);
 }
 function _saveAndSyncPrompt() {
-  _saveAndSyncPrompt = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee1() {
+  _saveAndSyncPrompt = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10() {
     var _t9;
-    return _regenerator().w(function (_context1) {
-      while (1) switch (_context1.p = _context1.n) {
+    return _regenerator().w(function (_context10) {
+      while (1) switch (_context10.p = _context10.n) {
         case 0:
           cfg.customStylePrompt = document.getElementById('editablePromptInput').value.trim() || DEFAULT_STYLE_PROMPT;
           cfg.promptUpdatedAt = nowIso();
@@ -4661,29 +4704,29 @@ function _saveAndSyncPrompt() {
           hasUnsyncedPrompt = true;
           saveLocal(false);
           if (cloudReady()) {
-            _context1.n = 1;
+            _context10.n = 1;
             break;
           }
           hasUnsyncedPrompt = false;
           saveLocal(false);
           updatePromptSyncPill();
-          return _context1.a(2, showToast('Prompt saved locally'));
+          return _context10.a(2, showToast('Prompt saved locally'));
         case 1:
-          _context1.p = 1;
-          _context1.n = 2;
+          _context10.p = 1;
+          _context10.n = 2;
           return pushPromptToCloud(false);
         case 2:
           updateHeaderAndStats();
-          _context1.n = 4;
+          _context10.n = 4;
           break;
         case 3:
-          _context1.p = 3;
-          _t9 = _context1.v;
+          _context10.p = 3;
+          _t9 = _context10.v;
           showToast(_t9.message || 'Could not sync prompt to the cloud');
         case 4:
-          return _context1.a(2);
+          return _context10.a(2);
       }
-    }, _callee1, null, [[1, 3]]);
+    }, _callee10, null, [[1, 3]]);
   }));
   return _saveAndSyncPrompt.apply(this, arguments);
 }
@@ -4964,7 +5007,7 @@ function callLlmOnce(_x6, _x7) {
   return _callLlmOnce.apply(this, arguments);
 }
 function _callLlmOnce() {
-  _callLlmOnce = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10(plan, signal) {
+  _callLlmOnce = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11(plan, signal) {
     var extraNudge,
       followUps,
       headers,
@@ -4975,12 +5018,12 @@ function _callLlmOnce() {
       res,
       data,
       rawStory,
-      _args10 = arguments;
-    return _regenerator().w(function (_context10) {
-      while (1) switch (_context10.n) {
+      _args11 = arguments;
+    return _regenerator().w(function (_context11) {
+      while (1) switch (_context11.n) {
         case 0:
-          extraNudge = _args10.length > 2 && _args10[2] !== undefined ? _args10[2] : '';
-          followUps = _args10.length > 3 && _args10[3] !== undefined ? _args10[3] : [];
+          extraNudge = _args11.length > 2 && _args11[2] !== undefined ? _args11[2] : '';
+          followUps = _args11.length > 3 && _args11[3] !== undefined ? _args11[3] : [];
           headers = {
             'Content-Type': 'application/json',
             Authorization: "Bearer ".concat(cfg.llmKey)
@@ -5003,7 +5046,7 @@ function _callLlmOnce() {
           } else {
             reqBody.temperature = 0.7;
           }
-          _context10.n = 1;
+          _context11.n = 1;
           return fetch(cfg.llmUrl, {
             method: 'POST',
             headers: headers,
@@ -5011,24 +5054,24 @@ function _callLlmOnce() {
             signal: signal
           });
         case 1:
-          res = _context10.v;
-          _context10.n = 2;
+          res = _context11.v;
+          _context11.n = 2;
           return res.json();
         case 2:
-          data = _context10.v;
+          data = _context11.v;
           if (res.ok) {
-            _context10.n = 3;
+            _context11.n = 3;
             break;
           }
           throw new Error(data && data.error && data.error.message || "LLM API error (".concat(res.status, ")"));
         case 3:
           rawStory = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '').trim();
-          return _context10.a(2, {
+          return _context11.a(2, {
             rawStory: rawStory,
             usage: data.usage
           });
       }
-    }, _callee10);
+    }, _callee11);
   }));
   return _callLlmOnce.apply(this, arguments);
 }
@@ -5036,7 +5079,7 @@ function generateStoryDirect() {
   return _generateStoryDirect.apply(this, arguments);
 }
 function _generateStoryDirect() {
-  _generateStoryDirect = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11() {
+  _generateStoryDirect = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12() {
     var reuseLastBatch,
       opts,
       plan,
@@ -5071,41 +5114,41 @@ function _generateStoryDirect() {
       vocabInfo,
       wantEmail,
       msg,
-      _args11 = arguments,
+      _args12 = arguments,
       _t0,
       _t1;
-    return _regenerator().w(function (_context11) {
-      while (1) switch (_context11.p = _context11.n) {
+    return _regenerator().w(function (_context12) {
+      while (1) switch (_context12.p = _context12.n) {
         case 0:
-          reuseLastBatch = _args11.length > 0 && _args11[0] !== undefined ? _args11[0] : false;
-          opts = _args11.length > 1 && _args11[1] !== undefined ? _args11[1] : {};
+          reuseLastBatch = _args12.length > 0 && _args12[0] !== undefined ? _args12[0] : false;
+          opts = _args12.length > 1 && _args12[1] !== undefined ? _args12[1] : {};
           if (!isGenerating) {
-            _context11.n = 1;
+            _context12.n = 1;
             break;
           }
-          return _context11.a(2, {
+          return _context12.a(2, {
             ok: false,
             message: 'A story is already being generated'
           });
         case 1:
           if (cfg.llmKey) {
-            _context11.n = 2;
+            _context12.n = 2;
             break;
           }
           showToast('Add your OpenAI / LLM API key in Setup Section 3 first');
           if (!opts.forceEmail) switchTab('setup');
-          return _context11.a(2, {
+          return _context12.a(2, {
             ok: false,
             message: 'No LLM API key configured'
           });
         case 2:
           plan = planPromptSession(reuseLastBatch);
           if (!(!plan.activeLearning.length && !plan.pickedKnown.length)) {
-            _context11.n = 3;
+            _context12.n = 3;
             break;
           }
           showToast('Sort or import some words first');
-          return _context11.a(2, {
+          return _context12.a(2, {
             ok: false,
             message: 'No learning or known words to build a story from'
           });
@@ -5127,12 +5170,12 @@ function _generateStoryDirect() {
             ok: false,
             message: ''
           };
-          _context11.p = 4;
+          _context12.p = 4;
           sig = activeAbortCtrl ? activeAbortCtrl.signal : undefined;
-          _context11.n = 5;
+          _context12.n = 5;
           return callLlmOnce(plan, sig);
         case 5:
-          _yield$callLlmOnce = _context11.v;
+          _yield$callLlmOnce = _context12.v;
           rawStory = _yield$callLlmOnce.rawStory;
           usage = _yield$callLlmOnce.usage;
           parsedStory = extractTitleBodyAndOffList(rawStory, plan.title);
@@ -5141,16 +5184,16 @@ function _generateStoryDirect() {
           attempt = 1;
         case 6:
           if (!(attempt <= maxQualityRetries && (quality.tooShort || quality.grNotEnglish))) {
-            _context11.n = 11;
+            _context12.n = 11;
             break;
           }
           if (!(quality.tooShort && !quality.grNotEnglish && quality.targetWordCount >= Math.floor(plan.storyLen * 0.45))) {
-            _context11.n = 8;
+            _context12.n = 8;
             break;
           }
           neededExtra = Math.max(80, plan.storyLen - quality.targetWordCount + Math.round(plan.storyLen * 0.12));
           btn1.textContent = "Extending story ".concat(attempt, "/").concat(maxQualityRetries, " (").concat(quality.targetWordCount, "/").concat(plan.storyLen, "w)...");
-          _context11.n = 7;
+          _context12.n = 7;
           return callLlmOnce(plan, sig, '', [{
             role: 'assistant',
             content: rawStory
@@ -5159,7 +5202,7 @@ function _generateStoryDirect() {
             content: "Great start (".concat(quality.targetWordCount, " ").concat(cfg.language, " words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ").concat(neededExtra, " MORE ").concat(cfg.language, " words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (").concat(cfg.language, " sentence with [[learning]] words, EN: ..., GR: detailed notes strictly in English). Then write a new \"## Grammar Summary\" that covers the WHOLE story (earlier part included), and, only if needed, the Off-list words line.")
           }]);
         case 7:
-          contRes = _context11.v;
+          contRes = _context12.v;
           if (contRes.rawStory) {
             mergedRaw = mergeStoryWithContinuation(rawStory, contRes.rawStory, plan.title);
             mergedParsed = extractTitleBodyAndOffList(mergedRaw, plan.title);
@@ -5171,7 +5214,7 @@ function _generateStoryDirect() {
               quality = mergedQuality;
             }
           }
-          return _context11.a(3, 10);
+          return _context12.a(3, 10);
         case 8:
           fixes = [];
           if (quality.grNotEnglish) {
@@ -5181,10 +5224,10 @@ function _generateStoryDirect() {
             fixes.push("Your previous draft only had ".concat(quality.targetWordCount, " ").concat(cfg.language, " words\u2014short by ").concat(quality.shortBy, " words. The ").concat(plan.storyLen, "-word minimum applies STRICTLY to the ").concat(cfg.language, " story sentences ALONE (do NOT count EN: or GR: lines toward the limit). Write a longer story with AT LEAST ").concat(plan.storyLen, " ").concat(cfg.language, " words (aim for ").concat(Math.round(plan.storyLen * 1.15), " ").concat(cfg.language, " words) across the story sentences."));
           }
           btn1.textContent = "Retrying ".concat(attempt, "/").concat(maxQualityRetries, " (").concat(quality.targetWordCount, "/").concat(plan.storyLen, "w)...");
-          _context11.n = 9;
+          _context12.n = 9;
           return callLlmOnce(plan, sig, fixes.join(' '));
         case 9:
-          retryRes = _context11.v;
+          retryRes = _context12.v;
           if (retryRes.rawStory) {
             retryParsed = extractTitleBodyAndOffList(retryRes.rawStory, plan.title);
             retryQuality = checkInterlinearQuality(retryParsed.body, plan.storyLen);
@@ -5200,23 +5243,23 @@ function _generateStoryDirect() {
           }
         case 10:
           attempt++;
-          _context11.n = 6;
+          _context12.n = 6;
           break;
         case 11:
           if (!(!parsedStory.body || parsedStory.body.trim().length < 25)) {
-            _context11.n = 12;
+            _context12.n = 12;
             break;
           }
           throw new Error('AI returned an empty story — check model or try again');
         case 12:
           if (!quality.grNotEnglish) {
-            _context11.n = 13;
+            _context12.n = 13;
             break;
           }
           throw new Error("Grammar notes were still not in English after ".concat(maxQualityRetries, " retries \u2014 tallies unchanged. Try again."));
         case 13:
           if (!quality.tooShort) {
-            _context11.n = 14;
+            _context12.n = 14;
             break;
           }
           throw new Error("Story fell short of minimum (".concat(quality.targetWordCount, "/").concat(quality.minExpectedWords, " ").concat(cfg.language, " words after ").concat(maxQualityRetries, " retries) \u2014 tallies unchanged. Try again."));
@@ -5230,7 +5273,7 @@ function _generateStoryDirect() {
           tokenInfo = usage && usage.total_tokens ? " \u2022 ".concat(usage.total_tokens, " tok") : '';
           vocabInfo = " \u2022 ".concat(lastGeneratedLearningObjs.length, " learn + ").concat(lastGeneratedKnownObjs.length, " known in DB vocab");
           showStoryOutput(parsedStory.title, parsedStory.body, "".concat(wordCount, " ").concat(cfg.language, " words").concat(vocabInfo).concat(tokenInfo), parsedStory.offListWords);
-          _context11.n = 15;
+          _context12.n = 15;
           return recordStoryHistory({
             source: opts.source || 'generated',
             title: parsedStory.title,
@@ -5257,25 +5300,27 @@ function _generateStoryDirect() {
           // Generate & Email Kindle / daily run: forceEmail true • Generate Story Here: false
           wantEmail = opts.forceEmail === undefined ? cfg.autoEmailKindle !== false : !!opts.forceEmail;
           if (!(wantEmail && hasKindleEmailConfigured())) {
-            _context11.n = 17;
+            _context12.n = 17;
             break;
           }
           _t0 = result;
-          _context11.n = 16;
+          _context12.n = 16;
           return emailCurrentStoryToKindle();
         case 16:
-          _t0.emailed = _context11.v;
+          _t0.emailed = _context12.v;
           if (!result.emailed) result.message = document.getElementById('storyDeliveryStatus').textContent || 'Kindle email failed';
-          _context11.n = 18;
+          _context12.n = 18;
           break;
         case 17:
           showToast("Story ready (".concat(wordCount, " words)"));
         case 18:
-          _context11.n = 20;
+          // Word counts from this story go to the cloud right away (the daily run syncs on its own)
+          if (opts.source !== 'daily') scheduleAutoSync(1500);
+          _context12.n = 20;
           break;
         case 19:
-          _context11.p = 19;
-          _t1 = _context11.v;
+          _context12.p = 19;
+          _t1 = _context12.v;
           msg = _t1 && _t1.name === 'AbortError' ? "Request cancelled or timed out (".concat(timeoutS, "s) \u2014 tallies unchanged. Try a lower AI effort.") : _t1.message || 'Story generation failed — tallies unchanged';
           showToast(msg);
           result = {
@@ -5283,7 +5328,7 @@ function _generateStoryDirect() {
             message: msg
           };
         case 20:
-          _context11.p = 20;
+          _context12.p = 20;
           clearTimeout(timeoutId);
           activeAbortCtrl = null;
           isGenerating = false;
@@ -5291,11 +5336,11 @@ function _generateStoryDirect() {
           btn2.disabled = false;
           btn1.textContent = 'Generate & Send to Kindle';
           if (cancelRow) cancelRow.classList.add('hidden');
-          return _context11.f(20);
+          return _context12.f(20);
         case 21:
-          return _context11.a(2, result);
+          return _context12.a(2, result);
       }
-    }, _callee11, null, [[4, 19, 20, 21]]);
+    }, _callee12, null, [[4, 19, 20, 21]]);
   }));
   return _generateStoryDirect.apply(this, arguments);
 }
@@ -5390,6 +5435,7 @@ function loadManualStoryToEpub() {
       offList: lastOffListWords
     });
   }
+  if (recorded) scheduleAutoSync(1500);
   showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
 }
 function formatInlineToSafeHtml(line, gloss) {
@@ -5597,28 +5643,28 @@ function recordStoryHistory(_x8) {
   return _recordStoryHistory.apply(this, arguments);
 }
 function _recordStoryHistory() {
-  _recordStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(opts) {
+  _recordStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(opts) {
     var list, _t10;
-    return _regenerator().w(function (_context12) {
-      while (1) switch (_context12.p = _context12.n) {
+    return _regenerator().w(function (_context13) {
+      while (1) switch (_context13.p = _context13.n) {
         case 0:
-          _context12.p = 0;
+          _context13.p = 0;
           list = loadStoryOutbox();
           list.push(buildStoryRecord(opts));
           saveStoryOutbox(list);
-          _context12.n = 1;
+          _context13.n = 1;
           return flushStoryOutbox();
         case 1:
-          _context12.n = 3;
+          _context13.n = 3;
           break;
         case 2:
-          _context12.p = 2;
-          _t10 = _context12.v;
+          _context13.p = 2;
+          _t10 = _context13.v;
           console.log('[history] could not save story:', _t10 && _t10.message);
         case 3:
-          return _context12.a(2);
+          return _context13.a(2);
       }
-    }, _callee12, null, [[0, 2]]);
+    }, _callee13, null, [[0, 2]]);
   }));
   return _recordStoryHistory.apply(this, arguments);
 } // Sends queued story records to the cloud, oldest first. Safe to call often (records are idempotent by clientId).
@@ -5626,33 +5672,33 @@ function flushStoryOutbox() {
   return _flushStoryOutbox.apply(this, arguments);
 }
 function _flushStoryOutbox() {
-  _flushStoryOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13() {
+  _flushStoryOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14() {
     var list, sent, _t11;
-    return _regenerator().w(function (_context13) {
-      while (1) switch (_context13.p = _context13.n) {
+    return _regenerator().w(function (_context14) {
+      while (1) switch (_context14.p = _context14.n) {
         case 0:
           if (!(storyOutboxFlushing || !cloudReady())) {
-            _context13.n = 1;
+            _context14.n = 1;
             break;
           }
-          return _context13.a(2, 0);
+          return _context14.a(2, 0);
         case 1:
           list = loadStoryOutbox();
           if (list.length) {
-            _context13.n = 2;
+            _context14.n = 2;
             break;
           }
-          return _context13.a(2, 0);
+          return _context14.a(2, 0);
         case 2:
           storyOutboxFlushing = true;
           sent = 0;
-          _context13.p = 3;
+          _context14.p = 3;
         case 4:
           if (!list.length) {
-            _context13.n = 6;
+            _context14.n = 6;
             break;
           }
-          _context13.n = 5;
+          _context14.n = 5;
           return cloudRequest('POST', 'story', {
             doc: 'story',
             content: list[0]
@@ -5663,23 +5709,23 @@ function _flushStoryOutbox() {
             return r.clientId !== list[0].clientId;
           });
           saveStoryOutbox(list);
-          _context13.n = 4;
+          _context14.n = 4;
           break;
         case 6:
-          _context13.n = 8;
+          _context14.n = 8;
           break;
         case 7:
-          _context13.p = 7;
-          _t11 = _context13.v;
+          _context14.p = 7;
+          _t11 = _context14.v;
           console.log('[history] will retry later:', _t11 && _t11.message);
         case 8:
-          _context13.p = 8;
+          _context14.p = 8;
           storyOutboxFlushing = false;
-          return _context13.f(8);
+          return _context14.f(8);
         case 9:
-          return _context13.a(2, sent);
+          return _context14.a(2, sent);
       }
-    }, _callee13, null, [[3, 7, 8, 9]]);
+    }, _callee14, null, [[3, 7, 8, 9]]);
   }));
   return _flushStoryOutbox.apply(this, arguments);
 }
@@ -5687,25 +5733,25 @@ function downloadStoryHistory() {
   return _downloadStoryHistory.apply(this, arguments);
 }
 function _downloadStoryHistory() {
-  _downloadStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14() {
+  _downloadStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15() {
     var r, stories, blob, a, _t12;
-    return _regenerator().w(function (_context14) {
-      while (1) switch (_context14.p = _context14.n) {
+    return _regenerator().w(function (_context15) {
+      while (1) switch (_context15.p = _context15.n) {
         case 0:
           if (cloudReady()) {
-            _context14.n = 1;
+            _context15.n = 1;
             break;
           }
-          return _context14.a(2, showToast('Unlock your keys (PIN) first'));
+          return _context15.a(2, showToast('Unlock your keys (PIN) first'));
         case 1:
-          _context14.p = 1;
-          _context14.n = 2;
+          _context15.p = 1;
+          _context15.n = 2;
           return flushStoryOutbox();
         case 2:
-          _context14.n = 3;
+          _context15.n = 3;
           return cloudRequest('GET', 'stories');
         case 3:
-          r = _context14.v;
+          r = _context15.v;
           stories = Array.isArray(r.content) ? r.content : [];
           blob = new Blob([JSON.stringify({
             exportedAt: nowIso(),
@@ -5724,16 +5770,16 @@ function _downloadStoryHistory() {
             a.remove();
           }, 1000);
           showToast("Downloaded ".concat(stories.length, " saved stories"));
-          _context14.n = 5;
+          _context15.n = 5;
           break;
         case 4:
-          _context14.p = 4;
-          _t12 = _context14.v;
+          _context15.p = 4;
+          _t12 = _context15.v;
           showToast(_t12.message || 'Could not load the story history');
         case 5:
-          return _context14.a(2);
+          return _context15.a(2);
       }
-    }, _callee14, null, [[1, 4]]);
+    }, _callee15, null, [[1, 4]]);
   }));
   return _downloadStoryHistory.apply(this, arguments);
 } // ---- js/cover.js ----
@@ -6335,38 +6381,38 @@ function sendEpubBlobToKindle(_x9, _x0, _x1) {
   return _sendEpubBlobToKindle.apply(this, arguments);
 }
 function _sendEpubBlobToKindle() {
-  _sendEpubBlobToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(epubBlob, filename, title) {
+  _sendEpubBlobToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(epubBlob, filename, title) {
     var base64Data, _res, errMsg, j, bodyObj, reqHeaders, res, _t13;
-    return _regenerator().w(function (_context15) {
-      while (1) switch (_context15.p = _context15.n) {
+    return _regenerator().w(function (_context16) {
+      while (1) switch (_context16.p = _context16.n) {
         case 0:
           if (!(!epubBlob || epubBlob.size < 200)) {
-            _context15.n = 1;
+            _context16.n = 1;
             break;
           }
           throw new Error('Generated EPUB is empty — aborting send');
         case 1:
-          _context15.n = 2;
+          _context16.n = 2;
           return blobToBase64(epubBlob);
         case 2:
-          base64Data = _context15.v;
+          base64Data = _context16.v;
           if (!(!base64Data || base64Data.length < 100)) {
-            _context15.n = 3;
+            _context16.n = 3;
             break;
           }
           throw new Error('Base64 EPUB encoding failed');
         case 3:
           if (!(cfg.kindleRelayMode === 'brevo')) {
-            _context15.n = 11;
+            _context16.n = 11;
             break;
           }
           if (!(!cfg.kindleEmail || !cfg.brevoApiKey || !cfg.brevoSenderEmail)) {
-            _context15.n = 4;
+            _context16.n = 4;
             break;
           }
           throw new Error('Enter @kindle.com email and Brevo API Key in Setup Section 3');
         case 4:
-          _context15.n = 5;
+          _context16.n = 5;
           return fetch('https://api.brevo.com/v3/smtp/email', {
             method: 'POST',
             headers: {
@@ -6391,30 +6437,30 @@ function _sendEpubBlobToKindle() {
             })
           });
         case 5:
-          _res = _context15.v;
+          _res = _context16.v;
           if (_res.ok) {
-            _context15.n = 10;
+            _context16.n = 10;
             break;
           }
           errMsg = "Brevo HTTP ".concat(_res.status);
-          _context15.p = 6;
-          _context15.n = 7;
+          _context16.p = 6;
+          _context16.n = 7;
           return _res.json();
         case 7:
-          j = _context15.v;
+          j = _context16.v;
           if (j && j.message) errMsg += ": ".concat(j.message);
-          _context15.n = 9;
+          _context16.n = 9;
           break;
         case 8:
-          _context15.p = 8;
-          _t13 = _context15.v;
+          _context16.p = 8;
+          _t13 = _context16.v;
         case 9:
           throw new Error(errMsg);
         case 10:
-          return _context15.a(2, true);
+          return _context16.a(2, true);
         case 11:
           if (cfg.kindleWebhookUrl) {
-            _context15.n = 12;
+            _context16.n = 12;
             break;
           }
           throw new Error('Enter your Activepieces Webhook URL in Setup Section 3');
@@ -6426,23 +6472,23 @@ function _sendEpubBlobToKindle() {
           if (cfg.webhookSecret && cfg.webhookSecret.trim()) {
             reqHeaders['X-Lexi-Secret'] = cfg.webhookSecret.trim();
           }
-          _context15.n = 13;
+          _context16.n = 13;
           return fetch(cfg.kindleWebhookUrl, {
             method: 'POST',
             headers: reqHeaders,
             body: JSON.stringify(bodyObj)
           });
         case 13:
-          res = _context15.v;
+          res = _context16.v;
           if (res.ok) {
-            _context15.n = 14;
+            _context16.n = 14;
             break;
           }
           throw new Error("Activepieces Webhook HTTP ".concat(res.status));
         case 14:
-          return _context15.a(2, true);
+          return _context16.a(2, true);
       }
-    }, _callee15, null, [[6, 8]]);
+    }, _callee16, null, [[6, 8]]);
   }));
   return _sendEpubBlobToKindle.apply(this, arguments);
 }
@@ -6450,17 +6496,17 @@ function emailCurrentStoryToKindle() {
   return _emailCurrentStoryToKindle.apply(this, arguments);
 }
 function _emailCurrentStoryToKindle() {
-  _emailCurrentStoryToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16() {
+  _emailCurrentStoryToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17() {
     var btn, statusEl, includeGlossary, epubBlob, safeName, dest, _t14;
-    return _regenerator().w(function (_context16) {
-      while (1) switch (_context16.p = _context16.n) {
+    return _regenerator().w(function (_context17) {
+      while (1) switch (_context17.p = _context17.n) {
         case 0:
           if (lastGeneratedStory) {
-            _context16.n = 1;
+            _context17.n = 1;
             break;
           }
           showToast('Generate or paste a story first');
-          return _context16.a(2, false);
+          return _context17.a(2, false);
         case 1:
           btn = document.getElementById('emailKindleNowBtn');
           statusEl = document.getElementById('storyDeliveryStatus');
@@ -6468,34 +6514,34 @@ function _emailCurrentStoryToKindle() {
             btn.disabled = true;
             btn.textContent = 'Sending...';
           }
-          _context16.p = 2;
+          _context17.p = 2;
           includeGlossary = document.getElementById('chkIncludeGlossary').checked;
           epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs);
           safeName = transliterateToAsciiFilename(lastGeneratedTitle);
-          _context16.n = 3;
+          _context17.n = 3;
           return sendEpubBlobToKindle(epubBlob, safeName, lastGeneratedTitle);
         case 3:
           dest = cfg.kindleEmail || DEFAULT_CFG.kindleEmail;
           if (statusEl) statusEl.textContent = "Emailed ".concat(safeName, " (").concat(Math.round(epubBlob.size / 1024), " KB) to ").concat(dest, " \u2014 arrives in ~1\u20132 mins!");
           showToast("Sent EPUB to ".concat(dest, "!"));
-          return _context16.a(2, true);
+          return _context17.a(2, true);
         case 4:
-          _context16.p = 4;
-          _t14 = _context16.v;
+          _context17.p = 4;
+          _t14 = _context17.v;
           if (statusEl) statusEl.textContent = _t14.message || 'Could not email Kindle';
           showToast(_t14.message || 'Kindle email failed');
-          return _context16.a(2, false);
+          return _context17.a(2, false);
         case 5:
-          _context16.p = 5;
+          _context17.p = 5;
           if (btn) {
             btn.disabled = false;
             btn.textContent = 'Email Kindle';
           }
-          return _context16.f(5);
+          return _context17.f(5);
         case 6:
-          return _context16.a(2);
+          return _context17.a(2);
       }
-    }, _callee16, null, [[2, 4, 5, 6]]);
+    }, _callee17, null, [[2, 4, 5, 6]]);
   }));
   return _emailCurrentStoryToKindle.apply(this, arguments);
 }
@@ -6503,21 +6549,21 @@ function sendTestKindleEmail() {
   return _sendTestKindleEmail.apply(this, arguments);
 }
 function _sendTestKindleEmail() {
-  _sendTestKindleEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17() {
+  _sendTestKindleEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
     var testWords, testKnown, testStory, blob, dest, _t15;
-    return _regenerator().w(function (_context17) {
-      while (1) switch (_context17.p = _context17.n) {
+    return _regenerator().w(function (_context18) {
+      while (1) switch (_context18.p = _context18.n) {
         case 0:
-          _context17.n = 1;
+          _context18.n = 1;
           return saveLlmSettings();
         case 1:
           if (hasKindleEmailConfigured()) {
-            _context17.n = 2;
+            _context18.n = 2;
             break;
           }
-          return _context17.a(2, showToast('Check your Activepieces Webhook URL in Setup Section 3'));
+          return _context18.a(2, showToast('Check your Activepieces Webhook URL in Setup Section 3'));
         case 2:
-          _context17.p = 2;
+          _context18.p = 2;
           testWords = [{
             word: 'утро',
             pos: 'noun',
@@ -6547,21 +6593,21 @@ function _sendTestKindleEmail() {
           }];
           testStory = ['Это [[утро]] тихое и светлое.', 'EN: This morning is quiet and bright.', 'GR: "утро" is neuter nominative singular, so both adjectives take neuter "-ое" endings.', '', 'Я иду из дома по новой [[дороге]] в город и [[думаю]] о дне.', 'EN: I walk from home along the new road into the city and think about the day.', 'GR: "по новой дороге" uses dative singular after "по"; "о дне" uses prepositional case after "о".'].join('\n');
           blob = buildEpubBlob('Утренняя дорога (Test)', testStory, testWords, true, testKnown);
-          _context17.n = 3;
+          _context18.n = 3;
           return sendEpubBlobToKindle(blob, 'leximeter-test.epub', 'LexiMeter Test Delivery');
         case 3:
           dest = cfg.kindleEmail || DEFAULT_CFG.kindleEmail;
           showToast("Test EPUB (".concat(Math.round(blob.size / 1024), " KB) sent to ").concat(dest, "!"));
-          _context17.n = 5;
+          _context18.n = 5;
           break;
         case 4:
-          _context17.p = 4;
-          _t15 = _context17.v;
+          _context18.p = 4;
+          _t15 = _context18.v;
           showToast(_t15.message || 'Test email failed');
         case 5:
-          return _context17.a(2);
+          return _context18.a(2);
       }
-    }, _callee17, null, [[2, 4]]);
+    }, _callee18, null, [[2, 4]]);
   }));
   return _sendTestKindleEmail.apply(this, arguments);
 }
@@ -6569,7 +6615,7 @@ function shareOrDownloadKindle() {
   return _shareOrDownloadKindle.apply(this, arguments);
 }
 function _shareOrDownloadKindle() {
-  _shareOrDownloadKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
+  _shareOrDownloadKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
     var mode,
       includeGlossary,
       epubBlob,
@@ -6577,36 +6623,36 @@ function _shareOrDownloadKindle() {
       file,
       url,
       a,
-      _args18 = arguments,
+      _args19 = arguments,
       _t16;
-    return _regenerator().w(function (_context18) {
-      while (1) switch (_context18.p = _context18.n) {
+    return _regenerator().w(function (_context19) {
+      while (1) switch (_context19.p = _context19.n) {
         case 0:
-          mode = _args18.length > 0 && _args18[0] !== undefined ? _args18[0] : 'share';
+          mode = _args19.length > 0 && _args19[0] !== undefined ? _args19[0] : 'share';
           if (lastGeneratedStory) {
-            _context18.n = 1;
+            _context19.n = 1;
             break;
           }
-          return _context18.a(2, showToast('Generate or paste a story first'));
+          return _context19.a(2, showToast('Generate or paste a story first'));
         case 1:
           includeGlossary = document.getElementById('chkIncludeGlossary').checked;
           epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs);
           safeName = transliterateToAsciiFilename(lastGeneratedTitle);
           if (!(mode === 'share' && typeof File !== 'undefined' && navigator.canShare)) {
-            _context18.n = 6;
+            _context19.n = 6;
             break;
           }
-          _context18.p = 2;
+          _context19.p = 2;
           file = new File([epubBlob], safeName, {
             type: 'application/epub+zip'
           });
           if (!navigator.canShare({
             files: [file]
           })) {
-            _context18.n = 4;
+            _context19.n = 4;
             break;
           }
-          _context18.n = 3;
+          _context19.n = 3;
           return navigator.share({
             title: lastGeneratedTitle,
             text: 'Send to Kindle',
@@ -6614,18 +6660,18 @@ function _shareOrDownloadKindle() {
           });
         case 3:
           document.getElementById('storyDeliveryStatus').textContent = 'EPUB shared — pick Kindle in your Share Sheet!';
-          return _context18.a(2);
+          return _context19.a(2);
         case 4:
-          _context18.n = 6;
+          _context19.n = 6;
           break;
         case 5:
-          _context18.p = 5;
-          _t16 = _context18.v;
+          _context19.p = 5;
+          _t16 = _context19.v;
           if (!(_t16 && _t16.name === 'AbortError')) {
-            _context18.n = 6;
+            _context19.n = 6;
             break;
           }
-          return _context18.a(2);
+          return _context19.a(2);
         case 6:
           url = URL.createObjectURL(epubBlob);
           a = document.createElement('a');
@@ -6638,9 +6684,9 @@ function _shareOrDownloadKindle() {
           document.getElementById('storyDeliveryStatus').textContent = "Downloaded ".concat(safeName, " \u2014 upload at amazon.com/sendtokindle");
           showToast('EPUB with lock screen cover downloaded');
         case 7:
-          return _context18.a(2);
+          return _context19.a(2);
       }
-    }, _callee18, null, [[2, 5]]);
+    }, _callee19, null, [[2, 5]]);
   }));
   return _shareOrDownloadKindle.apply(this, arguments);
 } // ---- js/words.js ----
@@ -7355,10 +7401,10 @@ function saveCoreRules() {
   return _saveCoreRules.apply(this, arguments);
 }
 function _saveCoreRules() {
-  _saveCoreRules = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
+  _saveCoreRules = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
     var today, autoGraduated;
-    return _regenerator().w(function (_context19) {
-      while (1) switch (_context19.n) {
+    return _regenerator().w(function (_context20) {
+      while (1) switch (_context20.n) {
         case 0:
           cfg.language = document.getElementById('cfgLang').value.trim() || 'Russian';
           cfg.learningCap = Math.max(1, parseInt(document.getElementById('cfgCap').value, 10) || 10);
@@ -7381,15 +7427,15 @@ function _saveCoreRules() {
           renderAllViews();
           showToast(autoGraduated ? "Rules saved (".concat(autoGraduated, " word(s) graduated!)") : 'Rules saved');
           if (!cloudReady()) {
-            _context19.n = 1;
+            _context20.n = 1;
             break;
           }
-          _context19.n = 1;
+          _context20.n = 1;
           return syncWithCloud(true, false);
         case 1:
-          return _context19.a(2);
+          return _context20.a(2);
       }
-    }, _callee19);
+    }, _callee20);
   }));
   return _saveCoreRules.apply(this, arguments);
 }
@@ -7397,9 +7443,9 @@ function saveLlmSettings() {
   return _saveLlmSettings.apply(this, arguments);
 }
 function _saveLlmSettings() {
-  _saveLlmSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
-    return _regenerator().w(function (_context20) {
-      while (1) switch (_context20.n) {
+  _saveLlmSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
+    return _regenerator().w(function (_context21) {
+      while (1) switch (_context21.n) {
         case 0:
           cfg.llmUrl = document.getElementById('cfgLlmUrl').value.trim() || DEFAULT_CFG.llmUrl;
           cfg.llmModel = document.getElementById('cfgLlmModel').value.trim() || DEFAULT_CFG.llmModel;
@@ -7415,9 +7461,9 @@ function _saveLlmSettings() {
           updateLlmPill();
           showToast('AI & Kindle settings saved');
         case 1:
-          return _context20.a(2);
+          return _context21.a(2);
       }
-    }, _callee20);
+    }, _callee21);
   }));
   return _saveLlmSettings.apply(this, arguments);
 }
@@ -7425,28 +7471,28 @@ function saveCloudSettings() {
   return _saveCloudSettings.apply(this, arguments);
 }
 function _saveCloudSettings() {
-  _saveCloudSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
-    return _regenerator().w(function (_context21) {
-      while (1) switch (_context21.n) {
+  _saveCloudSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22() {
+    return _regenerator().w(function (_context22) {
+      while (1) switch (_context22.n) {
         case 0:
           cfg.gistToken = document.getElementById('cfgGistToken').value.trim();
           updatePromptSyncPill();
           saveLocal(false);
           if (!cloudReady()) {
-            _context21.n = 2;
+            _context22.n = 2;
             break;
           }
-          _context21.n = 1;
+          _context22.n = 1;
           return syncWithCloud(false, false);
         case 1:
-          _context21.n = 3;
+          _context22.n = 3;
           break;
         case 2:
           showToast('Sync key cleared: cloud sync is off on this device');
         case 3:
-          return _context21.a(2);
+          return _context22.a(2);
       }
-    }, _callee21);
+    }, _callee22);
   }));
   return _saveCloudSettings.apply(this, arguments);
 } // ---- Vocab limit: only the top N words of the sheet are in play -----------------------------
@@ -7468,10 +7514,10 @@ function saveVocabLimit(_x10) {
   return _saveVocabLimit.apply(this, arguments);
 }
 function _saveVocabLimit() {
-  _saveVocabLimit = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22(preset) {
+  _saveVocabLimit = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23(preset) {
     var inp;
-    return _regenerator().w(function (_context22) {
-      while (1) switch (_context22.n) {
+    return _regenerator().w(function (_context23) {
+      while (1) switch (_context23.n) {
         case 0:
           inp = document.getElementById('cfgVocabLimit');
           if (preset !== undefined) inp.value = preset || '';
@@ -7485,15 +7531,15 @@ function _saveVocabLimit() {
           renderVocabLimitInfo();
           showToast(cfg.vocabLimit ? "Vocab limited to the top ".concat(cfg.vocabLimit.toLocaleString(), " words") : 'Vocab limit off: all words in play');
           if (!cloudReady()) {
-            _context22.n = 1;
+            _context23.n = 1;
             break;
           }
-          _context22.n = 1;
+          _context23.n = 1;
           return syncWithCloud(true, false);
         case 1:
-          return _context22.a(2);
+          return _context23.a(2);
       }
-    }, _callee22);
+    }, _callee23);
   }));
   return _saveVocabLimit.apply(this, arguments);
 }
@@ -7826,9 +7872,9 @@ function saveDailySettings() {
   return _saveDailySettings.apply(this, arguments);
 }
 function _saveDailySettings() {
-  _saveDailySettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23() {
-    return _regenerator().w(function (_context23) {
-      while (1) switch (_context23.n) {
+  _saveDailySettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24() {
+    return _regenerator().w(function (_context24) {
+      while (1) switch (_context24.n) {
         case 0:
           cfg.dailyEnabled = document.getElementById('cfgDailyEnabled').checked;
           cfg.dailyTime = document.getElementById('cfgDailyTime').value || '07:30';
@@ -7841,17 +7887,17 @@ function _saveDailySettings() {
           renderDailyStatus();
           showToast(cfg.dailyEnabled ? "Daily delivery set for ".concat(cfg.dailyTime) : 'Daily delivery switched off');
           if (!cloudReady()) {
-            _context23.n = 1;
+            _context24.n = 1;
             break;
           }
-          _context23.n = 1;
+          _context24.n = 1;
           return syncWithCloud(true, false);
         case 1:
           checkDailyDelivery();
         case 2:
-          return _context23.a(2);
+          return _context24.a(2);
       }
-    }, _callee23);
+    }, _callee24);
   }));
   return _saveDailySettings.apply(this, arguments);
 }
@@ -7859,31 +7905,31 @@ function waitForSyncIdle() {
   return _waitForSyncIdle.apply(this, arguments);
 }
 function _waitForSyncIdle() {
-  _waitForSyncIdle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24() {
+  _waitForSyncIdle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee25() {
     var maxMs,
       t0,
-      _args24 = arguments;
-    return _regenerator().w(function (_context24) {
-      while (1) switch (_context24.n) {
+      _args25 = arguments;
+    return _regenerator().w(function (_context25) {
+      while (1) switch (_context25.n) {
         case 0:
-          maxMs = _args24.length > 0 && _args24[0] !== undefined ? _args24[0] : 90000;
+          maxMs = _args25.length > 0 && _args25[0] !== undefined ? _args25[0] : 90000;
           t0 = Date.now();
         case 1:
           if (!(isSyncing && Date.now() - t0 < maxMs)) {
-            _context24.n = 3;
+            _context25.n = 3;
             break;
           }
-          _context24.n = 2;
+          _context25.n = 2;
           return new Promise(function (r) {
             return setTimeout(r, 250);
           });
         case 2:
-          _context24.n = 1;
+          _context25.n = 1;
           break;
         case 3:
-          return _context24.a(2);
+          return _context25.a(2);
       }
-    }, _callee24);
+    }, _callee25);
   }));
   return _waitForSyncIdle.apply(this, arguments);
 }
@@ -7891,25 +7937,25 @@ function syncForDaily() {
   return _syncForDaily.apply(this, arguments);
 }
 function _syncForDaily() {
-  _syncForDaily = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee25() {
-    return _regenerator().w(function (_context25) {
-      while (1) switch (_context25.n) {
+  _syncForDaily = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee26() {
+    return _regenerator().w(function (_context26) {
+      while (1) switch (_context26.n) {
         case 0:
           if (cloudReady()) {
-            _context25.n = 1;
+            _context26.n = 1;
             break;
           }
-          return _context25.a(2, true);
+          return _context26.a(2, true);
         case 1:
-          _context25.n = 2;
+          _context26.n = 2;
           return waitForSyncIdle();
         case 2:
-          _context25.n = 3;
+          _context26.n = 3;
           return syncWithCloud(true, false);
         case 3:
-          return _context25.a(2, _context25.v);
+          return _context26.a(2, _context26.v);
       }
-    }, _callee25);
+    }, _callee26);
   }));
   return _syncForDaily.apply(this, arguments);
 }
@@ -7917,7 +7963,7 @@ function runDailyDelivery() {
   return _runDailyDelivery.apply(this, arguments);
 }
 function _runDailyDelivery() {
-  _runDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee26() {
+  _runDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee27() {
     var opts,
       today,
       hasGist,
@@ -7927,20 +7973,20 @@ function _runDailyDelivery() {
       res,
       stamp,
       msg,
-      _args26 = arguments,
+      _args27 = arguments,
       _t17,
       _t18,
       _t19,
       _t20;
-    return _regenerator().w(function (_context26) {
-      while (1) switch (_context26.p = _context26.n) {
+    return _regenerator().w(function (_context27) {
+      while (1) switch (_context27.p = _context27.n) {
         case 0:
-          opts = _args26.length > 0 && _args26[0] !== undefined ? _args26[0] : {};
+          opts = _args27.length > 0 && _args27[0] !== undefined ? _args27[0] : {};
           if (!(dailyRunning || isGenerating)) {
-            _context26.n = 1;
+            _context27.n = 1;
             break;
           }
-          return _context26.a(2, {
+          return _context27.a(2, {
             ok: false,
             busy: true,
             message: 'Busy: a story is already being generated'
@@ -7954,9 +8000,9 @@ function _runDailyDelivery() {
           log = function log(m) {
             if (opts.headless) console.log('[daily]', m);
           };
-          _context26.p = 2;
+          _context27.p = 2;
           if (!(opts.headless && !hasGist)) {
-            _context26.n = 3;
+            _context27.n = 3;
             break;
           }
           throw new Error('Headless run needs the sync key: set the VAULT_PIN secret');
@@ -7964,49 +8010,49 @@ function _runDailyDelivery() {
           log('Syncing with the cloud...');
           _t17 = hasGist;
           if (!_t17) {
-            _context26.n = 5;
+            _context27.n = 5;
             break;
           }
-          _context26.n = 4;
+          _context27.n = 4;
           return syncForDaily();
         case 4:
-          _t17 = !_context26.v;
+          _t17 = !_context27.v;
         case 5:
           if (!_t17) {
-            _context26.n = 6;
+            _context27.n = 6;
             break;
           }
           throw new Error('Could not sync with the cloud (needed to prevent double delivery)');
         case 6:
           log("Words loaded: ".concat(activeWords().length));
           if (!(opts.headless && !cfg.dailyEnabled && !opts.force)) {
-            _context26.n = 7;
+            _context27.n = 7;
             break;
           }
-          return _context26.a(2, {
+          return _context27.a(2, {
             ok: true,
             skipped: true,
             message: 'Daily delivery is switched off in the app'
           });
         case 7:
           if (!(!opts.force && cfg.dailyLastDate === today)) {
-            _context26.n = 8;
+            _context27.n = 8;
             break;
           }
-          return _context26.a(2, {
+          return _context27.a(2, {
             ok: true,
             skipped: true,
             message: "Already delivered today (".concat(today, ")")
           });
         case 8:
           if (cfg.llmKey) {
-            _context26.n = 9;
+            _context27.n = 9;
             break;
           }
           throw new Error('No LLM API key configured');
         case 9:
           if (hasKindleEmailConfigured()) {
-            _context26.n = 10;
+            _context27.n = 10;
             break;
           }
           throw new Error('Kindle delivery (webhook / Brevo) is not configured');
@@ -8017,25 +8063,25 @@ function _runDailyDelivery() {
           cfg.dailyLastResult = "".concat(today, ": generating...");
           claimed = true;
           saveLocal(true);
-          _context26.n = 11;
+          _context27.n = 11;
           return syncForDaily();
         case 11:
           log('Generating story...');
-          _context26.n = 12;
+          _context27.n = 12;
           return generateStoryDirect(false, {
             forceEmail: true,
             source: 'daily'
           });
         case 12:
-          res = _context26.v;
+          res = _context27.v;
           if (res.ok) {
-            _context26.n = 13;
+            _context27.n = 13;
             break;
           }
           throw new Error(res.message || 'Story generation failed');
         case 13:
           if (res.emailed) {
-            _context26.n = 14;
+            _context27.n = 14;
             break;
           }
           throw new Error("Story generated but Kindle email failed: ".concat(res.message || ''));
@@ -8047,28 +8093,28 @@ function _runDailyDelivery() {
           log('Pushing tallies to the cloud...');
           _t18 = hasGist;
           if (!_t18) {
-            _context26.n = 16;
+            _context27.n = 16;
             break;
           }
-          _context26.n = 15;
+          _context27.n = 15;
           return syncForDaily();
         case 15:
-          _t18 = !_context26.v;
+          _t18 = !_context27.v;
         case 16:
           if (!_t18) {
-            _context26.n = 17;
+            _context27.n = 17;
             break;
           }
           throw new Error('Story sent, but the final cloud sync failed (stats are saved on this device)');
         case 17:
           showToast('Daily story delivered to Kindle');
-          return _context26.a(2, {
+          return _context27.a(2, {
             ok: true,
             message: cfg.dailyLastResult
           });
         case 18:
-          _context26.p = 18;
-          _t19 = _context26.v;
+          _context27.p = 18;
+          _t19 = _context27.v;
           msg = _t19 && _t19.message || String(_t19);
           if (claimed && cfg.dailyLastResult.endsWith('generating...')) {
             cfg.dailyLastDate = prevDate === today ? '' : prevDate; // release the claim so it can retry
@@ -8077,33 +8123,33 @@ function _runDailyDelivery() {
           if (claimed) cfg.dailyUpdatedAt = nowIso();
           saveLocal(claimed);
           if (!(claimed && hasGist)) {
-            _context26.n = 22;
+            _context27.n = 22;
             break;
           }
-          _context26.p = 19;
-          _context26.n = 20;
+          _context27.p = 19;
+          _context27.n = 20;
           return syncForDaily();
         case 20:
-          _context26.n = 22;
+          _context27.n = 22;
           break;
         case 21:
-          _context26.p = 21;
-          _t20 = _context26.v;
+          _context27.p = 21;
+          _t20 = _context27.v;
         case 22:
           showToast("Daily delivery failed: ".concat(msg));
-          return _context26.a(2, {
+          return _context27.a(2, {
             ok: false,
             message: msg
           });
         case 23:
-          _context26.p = 23;
+          _context27.p = 23;
           dailyRunning = false;
           renderDailyStatus();
-          return _context26.f(23);
+          return _context27.f(23);
         case 24:
-          return _context26.a(2);
+          return _context27.a(2);
       }
-    }, _callee26, null, [[19, 21], [2, 18, 23, 24]]);
+    }, _callee27, null, [[19, 21], [2, 18, 23, 24]]);
   }));
   return _runDailyDelivery.apply(this, arguments);
 }
@@ -8111,31 +8157,31 @@ function runDailyNowManual() {
   return _runDailyNowManual.apply(this, arguments);
 }
 function _runDailyNowManual() {
-  _runDailyNowManual = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee27() {
+  _runDailyNowManual = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee28() {
     var btn, res;
-    return _regenerator().w(function (_context27) {
-      while (1) switch (_context27.n) {
+    return _regenerator().w(function (_context28) {
+      while (1) switch (_context28.n) {
         case 0:
           btn = document.getElementById('dailyRunNowBtn');
           if (btn) {
             btn.disabled = true;
             btn.textContent = 'Running...';
           }
-          _context27.n = 1;
+          _context28.n = 1;
           return runDailyDelivery({
             force: true
           });
         case 1:
-          res = _context27.v;
+          res = _context28.v;
           if (btn) {
             btn.disabled = false;
             btn.textContent = 'Run Daily Delivery Now';
           }
           if (res.ok) showToast(res.message || 'Delivered');
         case 2:
-          return _context27.a(2);
+          return _context28.a(2);
       }
-    }, _callee27);
+    }, _callee28);
   }));
   return _runDailyNowManual.apply(this, arguments);
 }
@@ -8143,39 +8189,39 @@ function checkDailyDelivery() {
   return _checkDailyDelivery.apply(this, arguments);
 }
 function _checkDailyDelivery() {
-  _checkDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee28() {
+  _checkDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee29() {
     var res;
-    return _regenerator().w(function (_context28) {
-      while (1) switch (_context28.n) {
+    return _regenerator().w(function (_context29) {
+      while (1) switch (_context29.n) {
         case 0:
           renderDailyStatus();
           if (!(typeof window !== 'undefined' && window.__LEXI_HEADLESS)) {
-            _context28.n = 1;
+            _context29.n = 1;
             break;
           }
-          return _context28.a(2);
+          return _context29.a(2);
         case 1:
           if (!(dailyRunning || isGenerating || Date.now() < dailyRetryAfter)) {
-            _context28.n = 2;
+            _context29.n = 2;
             break;
           }
-          return _context28.a(2);
+          return _context29.a(2);
         case 2:
           if (isDailyDueNow()) {
-            _context28.n = 3;
+            _context29.n = 3;
             break;
           }
-          return _context28.a(2);
+          return _context29.a(2);
         case 3:
-          _context28.n = 4;
+          _context29.n = 4;
           return runDailyDelivery({});
         case 4:
-          res = _context28.v;
+          res = _context29.v;
           if (!res.ok) dailyRetryAfter = Date.now() + (res.busy ? 2 : 15) * 60000;
         case 5:
-          return _context28.a(2);
+          return _context29.a(2);
       }
-    }, _callee28);
+    }, _callee29);
   }));
   return _checkDailyDelivery.apply(this, arguments);
 } // Clock in the delivery time zone (the one saved with the schedule), whatever zone this browser runs in
@@ -8208,31 +8254,31 @@ function dailyScheduleCheck() {
   return _dailyScheduleCheck.apply(this, arguments);
 }
 function _dailyScheduleCheck() {
-  _dailyScheduleCheck = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee29() {
+  _dailyScheduleCheck = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee30() {
     var timeZone, now, _parseDailyTime5, _parseDailyTime6, h, m, due;
-    return _regenerator().w(function (_context29) {
-      while (1) switch (_context29.n) {
+    return _regenerator().w(function (_context30) {
+      while (1) switch (_context30.n) {
         case 0:
           if (cloudReady()) {
-            _context29.n = 1;
+            _context30.n = 1;
             break;
           }
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: false,
             message: 'No sync key: the VAULT_PIN secret did not unlock the vault'
           });
         case 1:
-          _context29.n = 2;
+          _context30.n = 2;
           return waitForSyncIdle();
         case 2:
-          _context29.n = 3;
+          _context30.n = 3;
           return syncWithCloud(true, false);
         case 3:
-          if (_context29.v) {
-            _context29.n = 4;
+          if (_context30.v) {
+            _context30.n = 4;
             break;
           }
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: false,
             message: 'Could not sync with the cloud'
           });
@@ -8241,7 +8287,7 @@ function _dailyScheduleCheck() {
           now = zonedNow(timeZone);
           _parseDailyTime5 = parseDailyTime(), _parseDailyTime6 = _slicedToArray(_parseDailyTime5, 2), h = _parseDailyTime6[0], m = _parseDailyTime6[1];
           due = !!(cfg.dailyEnabled && now && cfg.dailyLastDate !== now.date && now.min >= h * 60 + m);
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: true,
             due: due,
             timeZone: timeZone,
@@ -8251,7 +8297,7 @@ function _dailyScheduleCheck() {
             today: now && now.date
           });
       }
-    }, _callee29);
+    }, _callee30);
   }));
   return _dailyScheduleCheck.apply(this, arguments);
 } // ---- js/boot.js ----
