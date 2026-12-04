@@ -5,7 +5,7 @@
 // The API key is never in the repo: the network proxy injects it (or set OPENAI_API_KEY for a local run).
 //
 // Usage: node tests/real.cjs [stories=3] [outDir]      → prints per-call token / cache stats and a quality summary,
-//        writes report.json and story-N.txt to outDir (default: a temp dir).
+//        writes report.json and story-N.txt (+ story-N-proofread.txt: the proofreader's reply) to outDir (default: a temp dir).
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -43,6 +43,7 @@ function callKind(body) {
   if (/morphology/.test(sys)) return 'judge';
   const last = body.messages[body.messages.length - 1].content;
   const lastText = typeof last === 'string' ? last : JSON.stringify(last);
+  if (/^PROOFREAD\./.test(lastText)) return 'proofread';
   if (body.messages.length > 2 && /@@ REPLACE/.test(lastText)) return 'repair';
   if (body.messages.length > 2) return 'continue';
   if (/IMPORTANT: /.test(lastText)) return 'retry';
@@ -62,6 +63,7 @@ function callKind(body) {
 
   const calls = [];
   let story = 0;
+  const proofReplies = {};   // story → the proofreader's raw reply (saved as story-N-proofread.txt)
   await ctx.route('**/*', async route => {
     const req = route.request();
     const url = req.url();
@@ -72,6 +74,7 @@ function callKind(body) {
       const t0 = Date.now();
       const res = await route.fetch({ timeout: 900000 });   // a story call can take minutes
       const json = await res.json().catch(() => null);
+      if (callKind(body) === 'proofread' && json && json.choices) proofReplies[story] = (proofReplies[story] || '') + json.choices[0].message.content + '\n';
       const u = (json && json.usage) || {};
       const pd = u.prompt_tokens_details || {}, cd = u.completion_tokens_details || {};
       calls.push({ story, kind: callKind(body), status: res.status(), ms: Date.now() - t0,
@@ -146,6 +149,7 @@ function callKind(body) {
       title: info.title, status: info.status, learning: info.learning, offList: info.offList, offRate: info.offRate, undeclared: info.undeclared };
     stories.push(s);
     fs.writeFileSync(path.join(OUT, `story-${story}.txt`), `# ${info.title}\n\n${info.body}\n`);
+    if (proofReplies[story]) fs.writeFileSync(path.join(OUT, `story-${story}-proofread.txt`), proofReplies[story]);
     console.log(`STORY ${story}: ${res.ok ? 'ok' : 'FAILED ' + res.message} • ${res.words} words • ${s.seconds}s • calls: ${s.calls}`);
     console.log(`  status: ${info.status}`);
     console.log(`  learning hits: ${info.learning.map(w => `${w.word}×${w.hits}`).join(', ')}`);
