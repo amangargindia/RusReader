@@ -186,6 +186,18 @@ function onPromptCacheChange() {
   saveLocal(true);
 }
 
+function renderProofreadToggle() {
+  const el = document.getElementById('chkProofread');
+  if (el) el.checked = cfg.proofread !== false;
+}
+
+function onProofreadChange() {
+  const el = document.getElementById('chkProofread');
+  cfg.proofread = !el || el.checked;
+  cfg.rulesUpdatedAt = nowIso();
+  saveLocal(true);
+}
+
 function onEffortChange() {
   const el = document.getElementById('inpEffort');
   const e = LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(el && el.value, 10) || 0))];

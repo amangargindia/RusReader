@@ -266,6 +266,108 @@ GR: <grammar notes in English>
   };
 }
 
+// Proofreading pass: the model rereads the finished story as an editor and fixes only what is wrong. The ask is
+// deliberately general (no list of specific mistakes): a list only covers the mistakes someone has already seen.
+// The model replies with "@@ REPLACE n" blocks (and "@@ SUMMARY" for the Grammar Summary); the app applies them to
+// its own copy, one block for one block, and undoes any fix that brings in a word outside the lists or would leave a
+// learning word with fewer than 3 uses (or fewer than before, if it had less). Returns null when nothing was changed.
+const PROOFREAD_MIN_USES = 3;
+
+async function proofreadStory(plan, parsedStory, sig, onStatus, vocab) {
+  if (cfg.proofread === false) return null;
+  const learn = (plan.activeLearning || []).filter(w => w && w.word);
+  const oldParsed = parseInterlinearBlocks(parsedStory.body);
+  if (!oldParsed.isInterlinear || !oldParsed.blocks.length) return null;
+  const n = oldParsed.blocks.length;
+  const lang = cfg.language || 'Russian';
+  if (onStatus) onStatus('Proofreading...');
+
+  const ask = `PROOFREAD. Below is the finished draft of the story, as numbered blocks. Before it goes to the learner, check it the way a careful native ${lang} editor and teacher would.
+
+Read the whole story first, then judge every block on its own:
+- The ${lang} sentence: is it correct ${lang} in every respect, does each word mean here what it is meant to mean, would a native speaker naturally say it this way, and does it make sense in the story?
+- EN: is it an accurate translation of this sentence?
+- GR: is every statement in it true of this sentence?
+Then check the Grammar Summary the same way: every statement must be true and must match the story.
+Also check the story as a whole: if a sentence contradicts another one or does not follow from what came before, fix that sentence.
+
+Fix only what is wrong. Leave correct blocks alone and do not rewrite for style. A fix is a corrected version of the same block, with the same role in the story.
+The same rules as before apply to a fixed block: the same word lists, the same [[learning word]] tagging, the same GR detail, and GR in English. Keep each [[learning]] word the block has if it can be used correctly there; if it cannot, it is better to write the sentence correctly without it than to keep a wrong sentence.
+
+${numberedStoryBlocks(parsedStory.body)}
+
+Reply with fixes only, in this exact format, or with the single line NO CHANGES if everything is correct:
+@@ REPLACE <n>
+<${lang} sentence>
+EN: <translation>
+GR: <grammar notes in English>
+
+@@ SUMMARY
+- <every line of the corrected Grammar Summary>
+
+Use @@ SUMMARY only if the Grammar Summary needs a fix.`;
+
+  const res = await callLlmOnce(plan, sig, '', [{ role: 'user', content: ask }]);
+  if (!res.rawStory || /^\s*NO CHANGES\s*$/i.test(res.rawStory)) return null;
+  const reply = parseProofreadReply(res.rawStory);
+  let edits = reply.edits.filter(e => e.at >= 1 && e.at <= n && e.blocks.length === 1);
+  const isEnglishLine = l => (l.match(/[a-zA-Z]/g) || []).length > (l.match(/[Ѐ-ӿ]/g) || []).length;
+  const summary = reply.summary && reply.summary.filter(isEnglishLine).length * 2 > reply.summary.length ? reply.summary : null;
+  if (!edits.length && !summary) return null;
+
+  const build = list => {
+    const byAt = {};
+    list.forEach(e => { byAt[e.at] = e.blocks[0]; });
+    return serializeInterlinearBlocks(oldParsed.blocks.map((b, i) => byAt[i + 1] || b), summary || oldParsed.summary);
+  };
+
+  // Learning words: a fix may drop a use only while the word keeps at least PROOFREAD_MIN_USES (or all it had)
+  const hitsBefore = countLearningHits(extractTargetOnlyText(parsedStory.body), learn);
+  for (;;) {
+    const hits = countLearningHits(extractTargetOnlyText(build(edits)), learn);
+    const short = learn.find(w => hits[w.id] < Math.min(hitsBefore[w.id] || 0, PROOFREAD_MIN_USES));
+    if (!short) break;
+    const one = [short];
+    const dropping = edits.filter(e => (countLearningHits(oldParsed.blocks[e.at - 1].target, one)[short.id] || 0) >
+      (countLearningHits(e.blocks[0].target, one)[short.id] || 0));
+    if (!dropping.length) break;
+    const drop = dropping[dropping.length - 1];
+    edits = edits.filter(e => e !== drop);
+  }
+
+  // Off-list words: a fixed block may not contain a word outside the lists that its original did not have
+  const declared = parsedStory.offListWords || [];
+  const badForms = (det, block) => {
+    const out = new Set();
+    if (det) det.offList.concat(det.unresolved).forEach(r => { if (r.blocks.indexOf(block) >= 0) out.add(r.form); });
+    return out;
+  };
+  const before = vocab || detectOffList(parsedStory.body, learn, declared);
+  let after = edits.length ? await checkStoryVocabulary(learn, build(edits), declared, sig, true) : before;
+  const introducesWord = e => {
+    const had = badForms(before, e.at);
+    return Array.from(badForms(after, e.at)).some(f => !had.has(f));
+  };
+  if (edits.some(introducesWord)) {
+    edits = edits.filter(e => !introducesWord(e));
+    after = edits.length ? detectOffList(build(edits), learn, declared) : before;
+  }
+  if (!edits.length && !summary) return null;
+
+  const body = build(edits);
+  const quality = checkInterlinearQuality(body, plan.storyLen);
+  if (quality.tooShort || quality.grNotEnglish) return null;
+  return {
+    parsedStory: { title: parsedStory.title, body, offListWords: declared.slice() },
+    quality,
+    vocab: after,
+    rawOutput: `--- Proofread (${edits.length} block${edits.length === 1 ? '' : 's'} fixed${summary ? ', summary fixed' : ''}) ---\n${res.rawStory}`,
+    usage: res.usage,
+    fixedBlocks: edits.map(e => e.at),
+    summaryFixed: !!summary
+  };
+}
+
 async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   if (isGenerating) return { ok: false, message: 'A story is already being generated' };
   if (!cfg.llmKey) {
@@ -389,6 +491,20 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
       }
     } catch (err) {
       // A failed repair keeps the good story as it was, unless the person cancelled
+      if (storyCancelRequested) throw err;
+    }
+    try {
+      const proof = await proofreadStory(plan, parsedStory, sig, setStatus, vocab);
+      if (proof) {
+        parsedStory = proof.parsedStory;
+        quality = proof.quality;
+        historyRaw = `${historyRaw}\n\n${proof.rawOutput}`;
+        if (proof.vocab) vocab = proof.vocab;
+        const nb = proof.fixedBlocks.length;
+        repairNote += ` • proofread: ${nb} sentence${nb === 1 ? '' : 's'} fixed${proof.summaryFixed ? ' + summary' : ''}`;
+      }
+    } catch (err) {
+      // A failed proofread keeps the story as it was, unless the person cancelled
       if (storyCancelRequested) throw err;
     }
     lastVocabCheck = vocab;

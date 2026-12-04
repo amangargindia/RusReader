@@ -13,7 +13,8 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   let llmCalls = 0, repairCalls = 0, repairAsk = '', judgeCalls = 0, judgeAsk = '';
   const storyBodies = [], judgeBodies = [];
   let rejectCache = false, rejected400 = 0;
-  let repairReply = null;   // null: insert two uses of each missing word after block 1; else the literal reply
+  let repairReply = null;
+  let proofCalls = 0, proofAsk = '', proofReply = 'NO CHANGES';   // the proofreading pass   // null: insert two uses of each missing word after block 1; else the literal reply
   // The judge: form → [lemma, kind, meaning]; forms not listed here get their own form as lemma
   let judgeMap = { 'кота': ['кот', 'word', 'cat'], 'шел': ['идти', 'word', 'to go'], 'анна': ['анна', 'name', ''],
     'людей': ['человек', 'word', 'person'], 'кошку': ['кошка', 'word', 'cat'], 'вижу': ['видеть', 'word', 'to see'] };
@@ -41,6 +42,11 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
           results.push({ n: Number(m[1]), form: m[2], lemma: j[0], kind: j[1], meaning: j[2] });
         });
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }) });
+      }
+      if (/^PROOFREAD\./.test(last)) {
+        proofCalls++;
+        proofAsk = last;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: proofReply } }] }) });
       }
       if (body.messages.length > 2 && /@@ REPLACE/.test(last)) {
         repairCalls++;
@@ -334,6 +340,38 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     'Undeclared off-list sentence replaced surgically (other 9 sentences untouched)', JSON.stringify(goodFix));
   ok(!swapFix.kept && repairCalls === r0 + 2, 'A patch that swaps one off-list word for another is rejected', JSON.stringify(swapFix));
   repairReply = null;
+
+  // ---- Proofreading pass: only the named blocks change; fixes that lose a learning word or add an off-list word are undone
+  const proof = async (reply, opts) => {
+    proofReply = reply;
+    return p.evaluate(async o => {
+      cfg.proofread = o.off ? false : true;
+      const learn = [words.find(w => w.word === 'дорога')];
+      const body = Array.from({ length: 6 }, (_, i) => i < 3 ? `Мы видим [[дорогу]] и дом ${i + 1}.\nEN: We see the road and house ${i + 1}.\nGR: acc.`
+        : `Мы видим дом ${i + 1}.\nEN: We see house ${i + 1}.\nGR: acc.`).join('\n\n') + '\n\n## Grammar Summary\n- Old summary line.';
+      const plan = { prompt: 'p', storyLen: 10, activeLearning: learn, messages: [{ role: 'user', content: 'write' }] };
+      const parsed = extractTitleBodyAndOffList('# T\n\n' + body, 'T');
+      const fix = await proofreadStory(plan, parsed, undefined, null, null);
+      cfg.proofread = true;
+      if (!fix) return { kept: false };
+      const pb = parseInterlinearBlocks(fix.parsedStory.body);
+      return { kept: true, blocks: pb.blocks.map(b => b.target), en: pb.blocks.map(b => b.en), summary: pb.summary, fixed: fix.fixedBlocks, summaryFixed: fix.summaryFixed };
+    }, opts || {});
+  };
+  const pc0 = proofCalls;
+  const pNone = await proof('NO CHANGES');
+  const pOff = await proof('@@ REPLACE 4\nМы видим дом.\nEN: x.\nGR: y.', { off: true });
+  ok(!pNone.kept && !pOff.kept && proofCalls === pc0 + 1 && /numbered blocks/.test(proofAsk) && /^1\. Мы видим \[\[дорогу\]\] и дом 1\.\nEN: We see/m.test(proofAsk) && /## Grammar Summary\n- Old summary line\./.test(proofAsk),
+    'Proofread: sends every block with EN/GR and the summary; NO CHANGES keeps the story; the Setup switch turns it off', JSON.stringify({ pNone, pOff, calls: proofCalls - pc0 }));
+  const pGood = await proof('@@ REPLACE 5\nМы видим большой дом.\nEN: We see a big house.\nGR: "большой" agrees with "дом".\n\n@@ REPLACE 5\nДубль.\nEN: d.\nGR: d.\n\n@@ REPLACE 99\nX.\nEN: x.\nGR: x.\n\n@@ SUMMARY\n- Accusative: "дорогу".\n- New second line.');
+  ok(pGood.kept && pGood.fixed.join() === '5' && pGood.blocks[4] === 'Мы видим большой дом.' && pGood.en[4] === 'We see a big house.' &&
+    pGood.blocks.filter((b, i) => i !== 4 && b === (i < 3 ? `Мы видим [[дорогу]] и дом ${i + 1}.` : `Мы видим дом ${i + 1}.`)).length === 5 &&
+    pGood.summaryFixed && pGood.summary.join('|') === 'Accusative: "дорогу".|New second line.',
+    'Proofread: the named block and the summary are replaced, every other block kept verbatim, bad block numbers ignored', JSON.stringify(pGood));
+  const pDrop = await proof('@@ REPLACE 1\nМы видим дом.\nEN: We see the house.\nGR: acc.\n\n@@ REPLACE 6\nМы видим кота.\nEN: We see a cat.\nGR: acc.\n\n@@ REPLACE 4\nМы видим большой дом.\nEN: We see a big house.\nGR: acc.');
+  ok(pDrop.kept && pDrop.fixed.join() === '4' && pDrop.blocks[0] === 'Мы видим [[дорогу]] и дом 1.' && pDrop.blocks[5] === 'Мы видим дом 6.',
+    'Proofread: a fix that leaves a learning word with too few uses, or adds an off-list word, is undone; the good fix stays', JSON.stringify(pDrop));
+  proofReply = 'NO CHANGES';
 
   // ---- Progress: review / status events, milestones, daily activity, undo (progress.js)
   const prog = await p.evaluate(() => {

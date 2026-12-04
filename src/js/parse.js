@@ -216,6 +216,38 @@ function parseRepairPatch(rawReply) {
   return { edits, offListWords: cleaned.offListWords };
 }
 
+// The full story as numbered blocks (sentence, EN, GR) plus its Grammar Summary: what the proofreader reads
+function numberedStoryBlocks(mdText) {
+  const parsed = parseInterlinearBlocks(mdText);
+  const blocks = parsed.blocks.map((b, i) => [`${i + 1}. ${b.target || '(no sentence)'}`, b.en ? `EN: ${b.en}` : '', b.gr ? `GR: ${b.gr}` : '']
+    .filter(Boolean).join('\n')).join('\n\n');
+  return parsed.summary.length ? `${blocks}\n\n## Grammar Summary\n${parsed.summary.map(l => `- ${l}`).join('\n')}` : blocks;
+}
+
+// Proofreader reply → { edits: one-block REPLACE edits, summary: new Grammar Summary lines or null }.
+// "@@ SUMMARY" starts a replacement Grammar Summary; INSERT edits and declared off-list words are ignored.
+function parseProofreadReply(rawReply) {
+  const text = String(rawReply || '').replace(/^`{3}[a-zA-Z]*\r?\n/, '').replace(/\r?\n`{3}\s*$/, '');
+  const lines = text.split(/\r?\n/);
+  const rest = [];
+  let summary = null, inSummary = false;
+  lines.forEach(line => {
+    if (/^[ \t]*(?:\*\*)?@@[ \t]*SUMMARY\b/i.test(line)) { inSummary = true; summary = []; return; }
+    if (/^[ \t]*(?:\*\*)?@@/.test(line)) inSummary = false;
+    if (inSummary) {
+      if (/^\s*(?:\*\*|__)?off[\s-]*list\s+words/i.test(line) || /^\s*#+\s*grammar summary/i.test(line)) return;
+      const l = line.trim().replace(/^[-*•]\s*/, '').replace(/\[\[|\]\]/g, '').trim();
+      if (l) summary.push(l);
+    } else {
+      rest.push(line);
+    }
+  });
+  const patch = parseRepairPatch(rest.join('\n'));
+  const seen = {};
+  const edits = patch.edits.filter(e => e.op === 'replace' && !seen[e.at] && (seen[e.at] = true)).map(e => ({ op: 'replace', at: e.at, blocks: e.blocks.slice(0, 1) }));
+  return { edits, summary: summary && summary.length ? summary : null };
+}
+
 // Applies edits to the story's blocks (numbered from 1; INSERT AFTER 0 = before the first block).
 // At most maxEdits edits and maxReplace replaced blocks; edits naming a missing block or a block already
 // replaced are skipped. The Grammar Summary is kept as it was.

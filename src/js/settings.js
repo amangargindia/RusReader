@@ -22,6 +22,7 @@ function hydrateSettingsUI() {
   document.getElementById('inpStoryLength').value = cfg.storyLengthWords || 250;
   renderEffortSlider();
   renderPromptCacheToggle();
+  renderProofreadToggle();
   document.getElementById('inpNewCount').value = (cfg.promptNewCount === undefined || cfg.promptNewCount === null) ? 5 : cfg.promptNewCount;
   document.getElementById('inpKnownCount').value = cfg.promptKnownCount || 35;
   document.getElementById('inpTargetPct').value = cfg.promptTargetPct || 7;

@@ -362,6 +362,7 @@ function buildRulesPayload() {
     storyLengthWords: cfg.storyLengthWords || 250,
     llmEffort: llmEffort(),
     promptCaching: cfg.promptCaching !== false,
+    proofread: cfg.proofread !== false,
     promptNewCount: cfg.promptNewCount,
     promptKnownCount: cfg.promptKnownCount,
     promptTargetPct: cfg.promptTargetPct,
@@ -383,6 +384,7 @@ function applyRemoteRules(r) {
   if (r.gradReps) cfg.gradReps = int(r.gradReps, 3, 1, 50);
   if (LLM_EFFORTS.indexOf(r.llmEffort) >= 0 || r.llmEffort === 'minimal') cfg.llmEffort = r.llmEffort === 'minimal' ? 'none' : r.llmEffort;
   if (typeof r.promptCaching === 'boolean') cfg.promptCaching = r.promptCaching;
+  if (typeof r.proofread === 'boolean') cfg.proofread = r.proofread;
   if (r.storyLengthWords) cfg.storyLengthWords = int(r.storyLengthWords, 250, 50, 1500);
   if (r.promptNewCount !== undefined) cfg.promptNewCount = int(r.promptNewCount, 5, 0, 20);
   if (r.promptKnownCount !== undefined) cfg.promptKnownCount = int(r.promptKnownCount, 35, 1, 200);

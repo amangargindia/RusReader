@@ -137,6 +137,11 @@
           <span class="text-xs">Prompt caching <span class="c-400">(OpenAI: the fixed rules and your known-word list are cached for 30 min; the retries, extension and repair of a story then cost ~90% less input. Off = no cache charges at all.)</span></span>
         </label>
 
+        <label class="flex items-center gap-2">
+          <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
+          <span class="text-xs">Proofread each story <span class="c-400">(one more AI call after the story is written: it checks every sentence, translation and grammar note and fixes only the wrong ones, with the same word lists. Adds roughly 10–20% to a story's cost.)</span></span>
+        </label>
+
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
             <span class="field-label">Priority Selection</span>
