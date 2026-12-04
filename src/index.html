@@ -457,93 +457,13 @@
     <!-- ==================== TAB 4: IMPORT, LLM, KINDLE & CLOUD SYNC ==================== -->
     <section id="tab-setup" class="tab-panel hidden stack-4">
 
-      <!-- 1. 1-Tap CSV File Upload & Export -->
+      <!-- 1. Word list (bundled sheet) & backup -->
       <div class="card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">1. Import Your CSV File (1-Tap)</h2>
-          <span class="text-11 c-400">Smart Merge supported</span>
-        </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Select any <code>.csv</code> or Google Sheets export. Auto-detects Word, Meaning, Part of Speech, Rank, Status, and Notes.</p>
-
-        <input id="csvFileInput" type="file" onchange="handleCsvFileUpload(event)" class="hidden" />
-        <p id="csvParseStatus" class="hidden text-11 c-500" style="margin: 0;"></p>
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
-          <button type="button" onclick="document.getElementById('csvFileInput').click()" class="btn btn-full btn-dark">
-            Choose CSV File
-          </button>
-          <button type="button" onclick="exportCsvBackup()" class="btn btn-full btn-outline">
-            Download CSV Backup
-          </button>
-        </div>
-
-        <textarea id="csvPasteInput" rows="3" placeholder="Or paste CSV rows here (rank, word, meaning, pos, notes)..." class="textarea text-xs"></textarea>
-        <button type="button" onclick="parseCsvFromTextarea()" class="btn btn-full btn-soft">Parse Pasted CSV</button>
-
-        <!-- Column Picker & Live Preview -->
-        <div id="csvMapperBox" class="hidden subcard stack-3">
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              <div id="csvFileName" class="text-xs font-semibold c-900">file.csv</div>
-              <div id="csvRowSummary" class="text-11 c-500">0 rows detected</div>
-            </div>
-            <button type="button" onclick="cancelCsvImport()" class="text-xs c-500 underline">Cancel</button>
-          </div>
-
-          <div class="grid grid-cols-2 sm-grid-cols-3 gap-2">
-            <label>
-              <span class="field-label">Word column</span>
-              <select id="csvColWord" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Meaning column</span>
-              <select id="csvColMeaning" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Part of Speech</span>
-              <select id="csvColPos" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Rank column</span>
-              <select id="csvColRank" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Status column</span>
-              <select id="csvColStatus" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Notes column</span>
-              <select id="csvColNotes" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-            <label>
-              <span class="field-label">Examples column</span>
-              <select id="csvColExample" onchange="renderCsvPreview()" class="select" style="background: #fff;"></select>
-            </label>
-          </div>
-
-          <div class="grid grid-cols-1 sm-grid-cols-2 gap-2 items-center">
-            <label class="chk-label">
-              <input id="chkCsvHeader" type="checkbox" checked onchange="refreshCsvMapper()" />
-              <span>Row 1 is header</span>
-            </label>
-            <label>
-              <span class="field-label">Import Mode</span>
-              <select id="csvImportMode" class="select" style="background: #fff;">
-                <option value="merge">Smart Merge (update metadata, keep SRS)</option>
-                <option value="append">Append New Words Only</option>
-                <option value="replace">Replace Entire List</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="card stack-1" style="padding: 10px;">
-            <div class="text-10 font-semibold uppercase c-400">Preview (first 5 words)</div>
-            <div id="csvPreviewRows" class="text-xs c-700 stack-1"></div>
-          </div>
-
-          <button id="csvConfirmBtn" type="button" onclick="confirmCsvImport()" class="btn btn-full btn-emerald">
-            Import Words
-          </button>
-        </div>
+        <h2 class="h2">1. Word List</h2>
+        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">The word list is the built-in Russian 10,000 sheet, synced to every device. Download a full backup with all SRS progress and stats.</p>
+        <button type="button" onclick="exportCsvBackup()" class="btn btn-full btn-outline">
+          Download CSV Backup
+        </button>
       </div>
 
       <!-- 2. Language & Adaptive SRS Rules (synced to the cloud) -->
@@ -726,7 +646,7 @@
           <h2 class="h2">Daily Auto-Delivery to Kindle</h2>
           <span id="dailyStatusPill" class="pill pill-zinc">Off</span>
         </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Every day at your chosen time, LexiMeter builds a new story with the Prompt tab settings (new words, known words, rotation, topic), emails the EPUB to your Kindle and syncs all tallies to the cloud. Only one delivery per day across all your devices.</p>
+        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Every day at your chosen time, LexiMeter builds a new story with the Prompt tab settings (new words, known words, rotation, topic), emails the EPUB to your Kindle and syncs all tallies to the cloud. Only one delivery per day across all your devices. It runs on GitHub, so your phone and Kindle can be off.</p>
         <label class="chk-label">
           <input id="cfgDailyEnabled" type="checkbox" />
           <span>Send me a new story every day</span>
@@ -746,8 +666,6 @@
           <button type="button" onclick="saveDailySettings()" class="btn btn-full btn-dark">Save Daily Schedule</button>
           <button id="dailyRunNowBtn" type="button" onclick="runDailyNowManual()" class="btn btn-full btn-outline">Run Daily Delivery Now</button>
         </div>
-        <button type="button" onclick="downloadDailyWorkflowYml()" class="btn btn-full btn-outline-dark">Download 24/7 GitHub Cron (.yml)</button>
-        <p class="text-11 c-400 leading-relaxed" style="margin: 0;">The app can only send while it is open in a browser. For delivery while your phone and Kindle are off, put the downloaded <code>daily_kindle.yml</code> into <code>.github/workflows/</code> of your RusReader repo. It opens <a href="https://amangargindia.github.io/RusReader/" class="underline">the live app</a> in a headless browser on GitHub at your time and runs exactly this delivery.</p>
       </div>
 
       <!-- 4. Cloud Sync via Supabase (Conflict-Safe Merge) -->

@@ -150,10 +150,6 @@ let listPage = 0;
 
 let editingWordId = null;
 
-let pendingCsvRows = [];
-
-let pendingCsvName = '';
-
 let toastTimer = null;
 
 let idCounter = 0;

@@ -1,4 +1,4 @@
-// LexiMeter: CSV import (encoding/delimiter/header detection, column mapping, full-backup restore) and CSV export.
+// LexiMeter: CSV parsing for the bundled vocab sheet (delimiter/header/column detection) and CSV backup export.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
 function detectDelimiter(text) {
@@ -26,25 +26,6 @@ function detectDelimiter(text) {
     if (score > bestScore) { bestScore = score; best = d; }
   }
   return best;
-}
-
-function decodeCsvBuffer(buf) {
-  const b = new Uint8Array(buf);
-  if (typeof TextDecoder === 'undefined') return null;
-  if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b.subarray(2));
-  if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b.subarray(2));
-  if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) return new TextDecoder('utf-8').decode(b.subarray(3));
-  // UTF-16 without BOM: lots of zero bytes in one parity
-  const n = Math.min(b.length, 4000);
-  let zEven = 0, zOdd = 0;
-  for (let i = 0; i < n; i++) if (b[i] === 0) { if (i % 2) zOdd++; else zEven++; }
-  if (zOdd > n * 0.2) return new TextDecoder('utf-16le').decode(b);
-  if (zEven > n * 0.2) return new TextDecoder('utf-16be').decode(b);
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(b);
-  } catch (_) {
-    try { return new TextDecoder('windows-1251').decode(b); } catch (__) { return new TextDecoder('utf-8').decode(b); }
-  }
 }
 
 function parseCsvText(rawText) {
@@ -132,100 +113,6 @@ function looksLikeHeaderRow(rows) {
   return false;
 }
 
-function getCsvFullBackupMap(headerRow) {
-  const hdr = (headerRow || []).map(c => String(c || '').trim());
-  const map = {};
-  WORD_FIELDS.forEach(f => {
-    const i = hdr.indexOf(f);
-    if (i >= 0) map[f] = i;
-  });
-  const isFull = map.word !== undefined && map.status !== undefined && (map.updatedAt !== undefined || map.reps !== undefined || map.nextReview !== undefined);
-  return isFull ? map : null;
-}
-
-function handleCsvFileUpload(event) {
-  const file = event.target.files && event.target.files[0];
-  event.target.value = '';
-  if (!file) return;
-  pendingCsvName = file.name;
-  const statusEl = document.getElementById('csvParseStatus');
-  const setStatus = (msg, isErr) => {
-    if (!statusEl) return;
-    statusEl.textContent = msg;
-    statusEl.className = `text-11 ${isErr ? 'c-rose' : 'c-500'}`;
-    statusEl.classList.toggle('hidden', !msg);
-  };
-  setStatus(`Reading ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)...`);
-
-  const finish = text => loadCsvTextIntoMapper(text, file.name, setStatus);
-
-  const reader = new FileReader();
-  reader.onerror = () => {
-    setStatus('Could not read file.', true);
-    showToast('Could not read CSV file');
-  };
-  if (typeof TextDecoder !== 'undefined' && reader.readAsArrayBuffer) {
-    reader.onload = () => {
-      let text = null;
-      try { text = decodeCsvBuffer(reader.result); } catch (_) { text = null; }
-      if (text === null) {
-        const r2 = new FileReader();
-        r2.onload = () => finish(String(r2.result || ''));
-        r2.readAsText(file, 'UTF-8');
-      } else {
-        finish(text);
-      }
-    };
-    reader.readAsArrayBuffer(file);
-  } else {
-    reader.onload = () => finish(String(reader.result || ''));
-    reader.readAsText(file, 'UTF-8');
-  }
-}
-
-// Shared by the file picker and the "Parse Pasted CSV" box
-function loadCsvTextIntoMapper(text, fileName, setStatus) {
-  try {
-    if (!text || !text.trim()) {
-      setStatus('File is empty or could not be decoded.', true);
-      return showToast('CSV file appears empty');
-    }
-    if (/^PK\u0003\u0004/.test(text) || /\.(xlsx|xls|numbers|ods)$/i.test(fileName)) {
-      setStatus('This is a spreadsheet file, not CSV. In Google Sheets/Excel use File → Download → .csv', true);
-      return showToast('Please export as .csv first');
-    }
-    const rows = parseCsvText(text);
-    if (!rows.length) {
-      setStatus('No rows found in file.', true);
-      return showToast('CSV file appears empty');
-    }
-    pendingCsvRows = rows;
-    document.getElementById('chkCsvHeader').checked = looksLikeHeaderRow(rows);
-    document.getElementById('csvImportMode').value = isDemoDataset(words) ? 'replace' : 'merge';
-    document.getElementById('csvFileName').textContent = pendingCsvName;
-    document.getElementById('csvMapperBox').classList.remove('hidden');
-    refreshCsvMapper();
-    setStatus(`Parsed ${rows.length.toLocaleString()} rows. Check the columns below, then tap Import.`);
-  } catch (err) {
-    setStatus(`Could not parse file: ${err.message || err}`, true);
-    showToast('Could not parse CSV');
-  }
-}
-
-function parseCsvFromTextarea() {
-  const box = document.getElementById('csvPasteInput');
-  const txt = box ? box.value : '';
-  if (!txt.trim()) return showToast('Paste CSV content first');
-  pendingCsvName = 'Pasted CSV';
-  const statusEl = document.getElementById('csvParseStatus');
-  loadCsvTextIntoMapper(txt, 'pasted.csv', (msg, isErr) => {
-    if (!statusEl) return;
-    statusEl.textContent = msg;
-    statusEl.className = `text-11 ${isErr ? 'c-rose' : 'c-500'}`;
-    statusEl.classList.toggle('hidden', !msg);
-  });
-}
-
 // Dictionary-style headwords carry grammar after the word: "в (во)", "ладонь (f)", "слышать/у- (+a)",
 // "говорить/сказать", "калоша or галоша". The first form is the word the app matches in stories;
 // the full text is kept in `headword` so nothing from the sheet is lost.
@@ -302,39 +189,6 @@ function detectCsvColumns(rows, hasHeader) {
   return { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol, exampleCol };
 }
 
-function refreshCsvMapper() {
-  if (!pendingCsvRows.length) return;
-  const hasHeader = document.getElementById('chkCsvHeader').checked;
-  const { maxCols, wordCol, meaningCol, posCol, rankCol, statusCol, notesCol, exampleCol } = detectCsvColumns(pendingCsvRows, hasHeader);
-  const dataCount = hasHeader ? Math.max(0, pendingCsvRows.length - 1) : pendingCsvRows.length;
-  const fullMap = hasHeader ? getCsvFullBackupMap(pendingCsvRows[0]) : null;
-  document.getElementById('csvRowSummary').textContent = `${dataCount.toLocaleString()} rows • ${maxCols} columns detected` +
-    (fullMap ? ` • LexiMeter full backup: all ${Object.keys(fullMap).length} SRS & stats columns will be restored` : '');
-
-  const labels = [];
-  for (let c = 0; c < maxCols; c++) {
-    const hdr = hasHeader && pendingCsvRows[0][c] ? pendingCsvRows[0][c] : `Col ${c + 1}`;
-    const sample = (pendingCsvRows[hasHeader ? 1 : 0] || [])[c] || '';
-    labels.push({ c, text: `${hdr}${sample ? ' (e.g. ' + sample.slice(0, 16) + ')' : ''}` });
-  }
-
-  const fillSel = (id, selected, allowNone) => {
-    const sel = document.getElementById(id);
-    sel.innerHTML = (allowNone ? '<option value="-1">None</option>' : '') +
-      labels.map(l => `<option value="${l.c}">${escapeHtml(l.text)}</option>`).join('');
-    sel.value = String(selected >= 0 ? selected : -1);
-  };
-
-  fillSel('csvColWord', wordCol, false);
-  fillSel('csvColMeaning', meaningCol, true);
-  fillSel('csvColPos', posCol, true);
-  fillSel('csvColRank', rankCol, true);
-  fillSel('csvColStatus', statusCol, true);
-  fillSel('csvColNotes', notesCol, true);
-  fillSel('csvColExample', exampleCol, true);
-  renderCsvPreview();
-}
-
 function normalizeImportedStatus(rawVal) {
   const v = String(rawVal || '').trim().toLowerCase();
   if (!v) return 'new';
@@ -342,67 +196,6 @@ function normalizeImportedStatus(rawVal) {
   if (['learning', 'studying', 'active', 'in progress', 'learn', 'учу'].includes(v)) return 'learning';
   if (['dont_know', 'do not know', "don't know", 'dont know', 'unknown', 'queued', 'queue', 'не знаю'].includes(v)) return 'dont_know';
   return 'new';
-}
-
-function renderCsvPreview() {
-  const hasHeader = document.getElementById('chkCsvHeader').checked;
-  const wIdx = parseInt(document.getElementById('csvColWord').value, 10);
-  const mIdx = parseInt(document.getElementById('csvColMeaning').value, 10);
-  const pIdx = parseInt(document.getElementById('csvColPos').value, 10);
-  const rIdx = parseInt(document.getElementById('csvColRank').value, 10);
-  const sIdx = parseInt(document.getElementById('csvColStatus').value, 10);
-
-  const dataRows = hasHeader ? pendingCsvRows.slice(1) : pendingCsvRows;
-  const seen = new Set();
-  let uniqueCount = 0;
-  const preview = [];
-
-  for (const r of dataRows) {
-    const hw = splitHeadword(r[wIdx]);
-    const wordVal = hw.word;
-    if (!wordVal) continue;
-    const posVal = pIdx >= 0 ? (r[pIdx] || '').trim() : '';
-    const key = `${wordVal.toLowerCase()}||${posVal.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    uniqueCount++;
-
-    if (preview.length < 5) {
-      const rawRank = rIdx >= 0 ? parseInt(r[rIdx], 10) : NaN;
-      preview.push({
-        rank: !isNaN(rawRank) ? rawRank : uniqueCount,
-        word: wordVal,
-        headword: hw.headword,
-        meaning: mIdx >= 0 ? (r[mIdx] || '').trim() : '',
-        pos: posVal,
-        status: sIdx >= 0 ? normalizeImportedStatus(r[sIdx]) : 'new'
-      });
-    }
-  }
-
-  const box = document.getElementById('csvPreviewRows');
-  box.innerHTML = preview.length
-    ? preview.map(p => `
-            <div class="flex items-center justify-between gap-2">
-              <div class="truncate">
-                <span class="c-400" style="margin-right: 4px;">#${p.rank}</span>
-                <strong class="c-900">${escapeHtml(p.word)}</strong>
-                ${p.headword ? `<span class="c-400" style="margin-left: 4px;">${escapeHtml(p.headword)}</span>` : ''}
-                ${p.pos ? `<span class="tag-mini" style="margin-left: 4px;">${escapeHtml(p.pos)}</span>` : ''}
-                ${p.meaning ? ` <span class="c-500">— ${escapeHtml(p.meaning)}</span>` : ''}
-              </div>
-              <span class="tag-mini shrink-0">${p.status}</span>
-            </div>
-          `).join('')
-    : '<div class="c-rose">No valid words found in selected column</div>';
-
-  document.getElementById('csvConfirmBtn').textContent = `Import ${uniqueCount} Words`;
-}
-
-function cancelCsvImport() {
-  pendingCsvRows = [];
-  pendingCsvName = '';
-  document.getElementById('csvMapperBox').classList.add('hidden');
 }
 
 function applyCsvImportRows(existingWords, dataRows, opts) {
@@ -534,59 +327,6 @@ function applyCsvImportRows(existingWords, dataRows, opts) {
   }
 
   return { words: working, addedCount, updatedCount, cappedCount };
-}
-
-async function confirmCsvImport() {
-  if (!pendingCsvRows.length) return;
-  const hasHeader = document.getElementById('chkCsvHeader').checked;
-  const mode = document.getElementById('csvImportMode').value;
-  const dataRows = hasHeader ? pendingCsvRows.slice(1) : pendingCsvRows;
-  const fullMap = hasHeader ? getCsvFullBackupMap(pendingCsvRows[0]) : null;
-  const btn = document.getElementById('csvConfirmBtn');
-  if (btn) { btn.disabled = true; btn.textContent = `Importing ${dataRows.length.toLocaleString()} rows...`; }
-  await new Promise(r => setTimeout(r, 30));
-
-  const res = applyCsvImportRows(words, dataRows, {
-    fullMap,
-    wIdx: parseInt(document.getElementById('csvColWord').value, 10),
-    mIdx: parseInt(document.getElementById('csvColMeaning').value, 10),
-    pIdx: parseInt(document.getElementById('csvColPos').value, 10),
-    rIdx: parseInt(document.getElementById('csvColRank').value, 10),
-    sIdx: parseInt(document.getElementById('csvColStatus').value, 10),
-    nIdx: parseInt(document.getElementById('csvColNotes').value, 10),
-    eIdx: parseInt(document.getElementById('csvColExample').value, 10),
-    mode,
-    gradReps: cfg.gradReps,
-    learningCap: cfg.learningCap
-  });
-
-  if (btn) btn.disabled = false;
-  if (!res.addedCount && !res.updatedCount) {
-    renderCsvPreview();
-    return showToast('Nothing changed: all words already exist (or check the Word column)');
-  }
-
-  words = res.words;
-  // A replaced list gets a new version: other devices adopt it on their next sync instead of merging old words back
-  if (mode === 'replace') cfg.vocabVersion = `v${Date.now().toString(36)}`;
-  currentSortIndex = 0;
-  isSortRevealed = false;
-  lastPromptBatch = null;
-  cancelCsvImport();
-  saveLocal(true);
-  renderAllViews();
-
-  const summary = mode === 'merge'
-    ? `Smart Merge: +${res.addedCount.toLocaleString()} new, ${res.updatedCount.toLocaleString()} updated (SRS preserved)`
-    : `Imported ${res.addedCount.toLocaleString()} words!`;
-  const capNote = res.cappedCount ? ` ${res.cappedCount} "learning" rows queued as Do Not Know (learning cap ${cfg.learningCap}): they move into Learning as slots free up.` : '';
-  const stEl = document.getElementById('csvParseStatus');
-  if (stEl) { stEl.textContent = summary + capNote; stEl.className = 'text-11 c-emerald'; }
-  showToast(summary);
-
-  if (cloudReady()) {
-    await syncWithCloud(true, mode === 'replace');
-  }
 }
 
 function exportCsvBackup() {

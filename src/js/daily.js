@@ -1,4 +1,4 @@
-// LexiMeter: Daily auto-delivery scheduler, headless runner entry point and GitHub workflow generator.
+// LexiMeter: Daily auto-delivery scheduler and the entry points the GitHub cron job (headless browser) calls.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
 function parseDailyTime() {
@@ -78,7 +78,7 @@ async function runDailyDelivery(opts = {}) {
   let claimed = false;
   const log = m => { if (opts.headless) console.log('[daily]', m); };
   try {
-    if (opts.headless && !hasGist) throw new Error('Headless run needs the GitHub token (sync key): set VAULT_PIN or GIST_TOKEN');
+    if (opts.headless && !hasGist) throw new Error('Headless run needs the sync key: set the VAULT_PIN secret');
     log('Syncing with the cloud...');
     if (hasGist && !(await syncForDaily())) throw new Error('Could not sync with the cloud (needed to prevent double delivery)');
     log(`Words loaded: ${activeWords().length}`);
@@ -146,104 +146,27 @@ async function checkDailyDelivery() {
   if (!res.ok) dailyRetryAfter = Date.now() + (res.busy ? 2 : 15) * 60000;
 }
 
-function buildDailyWorkflowYml() {
-  const [h, m] = parseDailyTime();
-  const offsetMin = -new Date().getTimezoneOffset();
-  const utcMin = (((h * 60 + m - offsetMin) % 1440) + 1440) % 1440;
-  const uh = Math.floor(utcMin / 60);
-  const um = utcMin % 60;
-  let tz = 'UTC';
-  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (_) {}
-  const hhmm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  const script = [
-    "import { chromium } from 'playwright';",
-    'const env = process.env;',
-    'const overrides = {};',
-    'if (env.VAULT_PIN) overrides.__vaultPin = env.VAULT_PIN;',
-    'if (env.GIST_TOKEN) overrides.gistToken = env.GIST_TOKEN;',
-    'if (env.OPENAI_API_KEY) overrides.llmKey = env.OPENAI_API_KEY;',
-    'if (env.KINDLE_WEBHOOK_URL) overrides.kindleWebhookUrl = env.KINDLE_WEBHOOK_URL;',
-    'const browser = await chromium.launch();',
-    "const context = await browser.newContext({ timezoneId: env.APP_TZ || 'UTC' });",
-    'await context.addInitScript(o => { window.__LEXI_HEADLESS = true; window.__LEXI_OVERRIDES = o; }, overrides);',
-    'const page = await context.newPage();',
-    "page.on('console', m => console.log('[app]', m.text()));",
-    "page.on('pageerror', e => console.log('[app error]', e.message));",
-    "const url = new URL(env.APP_URL || 'https://amangargindia.github.io/RusReader/');",
-    "url.searchParams.set('daily', String(Date.now()));",
-    "await page.goto(url.toString(), { waitUntil: 'load', timeout: 60000 });",
-    "await page.waitForFunction(() => typeof window.runDailyDelivery === 'function', null, { timeout: 30000 });",
-    "const result = await page.evaluate(force => window.runDailyDelivery({ headless: true, force }), env.FORCE === 'true');",
-    "console.log('Result: ' + JSON.stringify(result));",
-    'await browser.close();',
-    'process.exit(result && result.ok ? 0 : 1);'
-  ];
-  const lines = [
-    `# LexiMeter daily Kindle delivery (generated ${todayStr()})`,
-    `# Delivers at ${hhmm} ${tz}  =  ${String(uh).padStart(2, '0')}:${String(um).padStart(2, '0')} UTC  (GitHub may start scheduled runs 5-30 min late)`,
-    '# 1. Save this file in your RusReader repo as  .github/workflows/daily_kindle.yml',
-    '# 2. REQUIRED repo secrets (Settings > Secrets and variables > Actions > New repository secret):',
-    '#    EITHER  VAULT_PIN  (your vault PIN: unlocks the encrypted keys built into the site)',
-    '#    OR      GIST_TOKEN (GitHub token = cloud sync key), OPENAI_API_KEY, KINDLE_WEBHOOK_URL   (these override the vault)',
-    '# 3. Actions tab > "LexiMeter Daily Kindle Story" > Run workflow, to test it once.',
-    '# It skips automatically if a story was already delivered today from any device.',
-    'name: LexiMeter Daily Kindle Story',
-    'on:',
-    '  schedule:',
-    `    - cron: '${um} ${uh} * * *'`,
-    '  workflow_dispatch:',
-    '    inputs:',
-    '      force:',
-    "        description: 'Send even if a story was already delivered today'",
-    '        type: boolean',
-    '        default: false',
-    'permissions:',
-    '  contents: read',
-    'concurrency:',
-    '  group: leximeter-daily',
-    '  cancel-in-progress: false',
-    'jobs:',
-    '  deliver:',
-    '    runs-on: ubuntu-latest',
-    '    timeout-minutes: 20',
-    '    steps:',
-    '      - uses: actions/setup-node@v4',
-    '        with:',
-    "          node-version: '20'",
-    '      - name: Install headless Chromium',
-    '        run: |',
-    '          npm init -y > /dev/null',
-    '          npm install playwright@1 > /dev/null',
-    '          npx playwright install --with-deps chromium',
-    '      - name: Write runner',
-    '        run: |',
-    "          cat > run_daily.mjs <<'EOF'",
-    ...script.map(l => '          ' + l),
-    '          EOF',
-    '      - name: Generate story, email Kindle, sync cloud',
-    '        env:',
-    `          APP_URL: '${APP_URL}'`,
-    `          APP_TZ: '${tz}'`,
-    '          VAULT_PIN: ${{ secrets.VAULT_PIN }}',
-    '          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}',
-    '          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}',
-    '          KINDLE_WEBHOOK_URL: ${{ secrets.KINDLE_WEBHOOK_URL }}',
-    '          FORCE: ${{ github.event.inputs.force }}',
-    '        run: node run_daily.mjs'
-  ];
-  return lines.join('\n') + '\n';
+// Clock in the delivery time zone (the one saved with the schedule), whatever zone this browser runs in
+function zonedNow(tz) {
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date()).forEach(p => { parts[p.type] = p.value; });
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, min: (parseInt(parts.hour, 10) % 24) * 60 + parseInt(parts.minute, 10) };
+  } catch (_) {
+    return null;
+  }
 }
 
-function downloadDailyWorkflowYml() {
-  const yml = buildDailyWorkflowYml();
-  const blob = new Blob([yml], { type: 'text/yaml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'daily_kindle.yml';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-  showToast('daily_kindle.yml downloaded: add it to .github/workflows/ in RusReader');
+// Called by the GitHub job (.github/workflows/daily_kindle.yml) every 15 minutes: syncs, then says whether
+// today's story is due in the schedule's time zone. GitHub runs late, so a missed time is always caught up.
+async function dailyScheduleCheck() {
+  if (!cloudReady()) return { ok: false, message: 'No sync key: the VAULT_PIN secret did not unlock the vault' };
+  await waitForSyncIdle();
+  if (!(await syncWithCloud(true, false))) return { ok: false, message: 'Could not sync with the cloud' };
+  const timeZone = cfg.timeZone || 'UTC';
+  const now = zonedNow(timeZone);
+  const [h, m] = parseDailyTime();
+  const due = !!(cfg.dailyEnabled && now && cfg.dailyLastDate !== now.date && now.min >= h * 60 + m);
+  return { ok: true, due, timeZone, enabled: !!cfg.dailyEnabled, time: cfg.dailyTime, lastDate: cfg.dailyLastDate, today: now && now.date };
 }

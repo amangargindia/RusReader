@@ -1,0 +1,55 @@
+# Daily Kindle story, delivered even while your phone and Kindle are off.
+# Checks every 15 minutes; the delivery time and on/off switch are the ones set in the app
+# (Setup tab > Daily Auto-Delivery). Only one story per day across all devices.
+# Needs one repository secret: VAULT_PIN (Settings > Secrets and variables > Actions).
+name: Daily Kindle Story
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send a story now, even if one was already delivered today'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: leximeter-daily
+  cancel-in-progress: false
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check for the VAULT_PIN secret
+        id: pin
+        env:
+          VAULT_PIN: ${{ secrets.VAULT_PIN }}
+        run: |
+          if [ -n "$VAULT_PIN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Add the VAULT_PIN repository secret to enable daily Kindle delivery."; fi
+      - uses: actions/checkout@v4
+        if: steps.pin.outputs.set == 'true'
+        with:
+          sparse-checkout: tools/daily_runner.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        if: steps.pin.outputs.set == 'true'
+        with:
+          node-version: '20'
+      - name: Install Playwright
+        if: steps.pin.outputs.set == 'true'
+        run: |
+          mkdir -p runner && cd runner
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1 > /dev/null
+          if ! command -v google-chrome > /dev/null; then npx playwright install --with-deps chromium; fi
+          cp ../tools/daily_runner.mjs .
+      - name: Send today's story if it is due
+        if: steps.pin.outputs.set == 'true'
+        working-directory: runner
+        env:
+          VAULT_PIN: ${{ secrets.VAULT_PIN }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: node daily_runner.mjs

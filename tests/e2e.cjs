@@ -37,8 +37,6 @@ for (let i = 1; i <= 10000; i++) {
 }
 const csvPath = path.join(DIR, '10,000 most common russian words_2.csv');
 fs.writeFileSync(csvPath, rows.join('\r\n'));
-const utf16Path = path.join(DIR, 'utf16 list.csv');
-fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(rows.slice(1, 200).join('\n').replace(/,/g, '\t'), 'utf16le')]));
 
 (async () => {
   const browser = await require('./launch.cjs')();
@@ -122,22 +120,16 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
     console.log('FAIL bundled vocab bootstrap'); process.exitCode = 1;
   }
 
-  // ---- 1. CSV import (10k, banner row, quoted commas)
-  await page.evaluate(() => switchTab('setup'));
+  // ---- 1. Load a 10k sheet (banner row, quoted commas) through the same parser as the bundled vocab sheet
   let t0 = Date.now();
-  await page.setInputFiles('#csvFileInput', csvPath);
-  await page.waitForFunction(() => !document.getElementById('csvMapperBox').classList.contains('hidden'));
-  await page.selectOption('#csvImportMode', 'replace');
-  const mapper = await page.evaluate(() => ({
-    summary: document.getElementById('csvRowSummary').textContent,
-    header: document.getElementById('chkCsvHeader').checked,
-    word: document.getElementById('csvColWord').value, meaning: document.getElementById('csvColMeaning').value,
-    pos: document.getElementById('csvColPos').value, rank: document.getElementById('csvColRank').value,
-    status: document.getElementById('csvParseStatus').textContent, btn: document.getElementById('csvConfirmBtn').textContent,
-    preview: document.getElementById('csvPreviewRows').innerText.slice(0, 200)
-  }));
-  console.log('MAPPER', JSON.stringify(mapper));
-  await page.click('#csvConfirmBtn');
+  await page.evaluate(async text => {
+    words = buildWordsFromVocabCsv(text);
+    cfg.vocabVersion = `v${Date.now().toString(36)}`;
+    saveLocal(true);
+    renderAllViews();
+    await waitForSyncIdle();
+    await syncWithCloud(true, true);
+  }, fs.readFileSync(csvPath, 'utf8'));
   await page.waitForFunction(() => activeWords().length >= 10000, null, { timeout: 30000 });
   console.log('IMPORT ms', Date.now() - t0);
   const afterImport = await page.evaluate(() => ({
@@ -180,12 +172,6 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   });
   console.log('VOCAB LIMIT', JSON.stringify(lim), 'cloud rules.vocabLimit', cloudData().rules.vocabLimit);
   if (!lim.at1000 || lim.at1000.n !== 1001 || !lim.at1000.keptKnown || lim.all !== 10000) { console.log('FAIL vocab limit'); process.exitCode = 1; }
-
-  // ---- UTF-16 tab file
-  await page.setInputFiles('#csvFileInput', utf16Path);
-  await page.waitForTimeout(300);
-  console.log('UTF16', await page.evaluate(() => document.getElementById('csvRowSummary').textContent + ' | ' + document.getElementById('csvPreviewRows').innerText.split('\n')[0]));
-  await page.evaluate(() => cancelCsvImport());
 
   // ---- search perf
   t0 = Date.now();
@@ -287,6 +273,9 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   const p2 = await ctx2.newPage();
   await p2.goto(APP);
   const headless = await p2.evaluate(() => runDailyDelivery({ headless: true }));
+  const sched = await p2.evaluate(() => dailyScheduleCheck());
+  console.log('SCHEDULE CHECK', JSON.stringify(sched));
+  if (!sched.ok || sched.due || !sched.enabled) { console.log('FAIL schedule check (already sent today, must not be due)'); process.exitCode = 1; }
   console.log('HEADLESS', JSON.stringify(headless), 'words', await p2.evaluate(() => activeWords().length));
 
   // ---- A device that still has an old word list adopts a list another device replaced (no old words merged back)
@@ -314,21 +303,10 @@ fs.writeFileSync(utf16Path, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.fro
   console.log('ADOPT replaced list', JSON.stringify(adopt));
   if (adopt.old || adopt.n !== 10000 || adopt.version !== cloudData().vocabVersion) { console.log('FAIL adopt replaced list'); process.exitCode = 1; }
 
-  // ---- 4. export full CSV & re-import restores stats
+  // ---- 4. export full CSV backup
   const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => exportCsvBackup())]);
   const exp = path.join(DIR, 'export.csv'); await dl.saveAs(exp);
   console.log('EXPORT header', fs.readFileSync(exp, 'utf8').split('\n')[0]);
-  const restored = await page.evaluate(() => { const s = activeWords().filter(w => w.priorityCount > 0).length; return s; });
-  await page.evaluate(() => { localStorage.clear(); words = createDemoWords(); saveLocal(false); switchTab('setup'); });
-  await page.setInputFiles('#csvFileInput', exp);
-  await page.waitForTimeout(500);
-  console.log('REIMPORT summary', await page.evaluate(() => document.getElementById('csvRowSummary').textContent));
-  await page.evaluate(() => { document.getElementById('csvImportMode').value = 'replace'; });
-  await page.click('#csvConfirmBtn');
-  await page.waitForTimeout(800);
-  console.log('REIMPORT priority words', restored, '->', await page.evaluate(() => activeWords().filter(w => w.priorityCount > 0).length),
-    'learning stats', await page.evaluate(() => activeWords().filter(w => w.learnStoryUses > 0).length));
-
   // ---- self test
   await page.evaluate(() => runSelfTest());
   console.log('SELFTEST', await page.evaluate(() => document.getElementById('selfTestOutput').innerText.split('\n')[0]));
