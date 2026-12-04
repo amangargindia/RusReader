@@ -116,6 +116,8 @@ function bracketCreditHits(targetOnlyBody, learnWords) {
   while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
     const tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
     if (!tok || learnWords.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) continue;
+    // A form of a word you already know ([[тот]], [[это]]) is a wrong tag, not a stem-changed learning form
+    if (isKnownWordForm(tok, learnWords)) continue;
     let best = null, bestLen = 2;
     for (const w of learnWords) {
       const a = consonantClass(lemmaStems(w.word).exact), b = consonantClass(tok);
@@ -126,6 +128,12 @@ function bracketCreditHits(targetOnlyBody, learnWords) {
     if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
   }
   return extraHits;
+}
+
+function isKnownWordForm(tok, learnWords) {
+  if (typeof activeWords !== 'function') return false;
+  const learnIds = new Set((learnWords || []).map(w => w.id));
+  return activeWords().some(w => w.status === 'known' && !learnIds.has(w.id) && w.word && tokenMatchesLemma(tok, lemmaStems(w.word)));
 }
 
 // How often each learning word appears in a story's target-language lines (same counting as recordStoryUsage,

@@ -4713,37 +4713,50 @@ function bracketCreditHits(targetOnlyBody, learnWords) {
   var bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
   var bm;
   var _loop5 = function _loop5() {
-    var tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
-    if (!tok || learnWords.some(function (w) {
-      return tokenMatchesLemma(tok, lemmaStems(w.word));
-    })) return 1; // continue
-    var best = null,
-      bestLen = 2;
-    var _iterator9 = _createForOfIteratorHelper(learnWords),
-      _step9;
-    try {
-      for (_iterator9.s(); !(_step9 = _iterator9.n()).done;) {
-        var w = _step9.value;
-        var a = consonantClass(lemmaStems(w.word).exact),
-          b = consonantClass(tok);
-        var i = 0;
-        while (i < a.length && i < b.length && a[i] === b[i]) i++;
-        if (i > bestLen) {
-          best = w;
-          bestLen = i;
+      var tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
+      if (!tok || learnWords.some(function (w) {
+        return tokenMatchesLemma(tok, lemmaStems(w.word));
+      })) return 0; // continue
+      // A form of a word you already know ([[тот]], [[это]]) is a wrong tag, not a stem-changed learning form
+      if (isKnownWordForm(tok, learnWords)) return 0; // continue
+      var best = null,
+        bestLen = 2;
+      var _iterator9 = _createForOfIteratorHelper(learnWords),
+        _step9;
+      try {
+        for (_iterator9.s(); !(_step9 = _iterator9.n()).done;) {
+          var w = _step9.value;
+          var a = consonantClass(lemmaStems(w.word).exact),
+            b = consonantClass(tok);
+          var i = 0;
+          while (i < a.length && i < b.length && a[i] === b[i]) i++;
+          if (i > bestLen) {
+            best = w;
+            bestLen = i;
+          }
         }
+      } catch (err) {
+        _iterator9.e(err);
+      } finally {
+        _iterator9.f();
       }
-    } catch (err) {
-      _iterator9.e(err);
-    } finally {
-      _iterator9.f();
-    }
-    if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
-  };
+      if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
+    },
+    _ret3;
   while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
-    if (_loop5()) continue;
+    _ret3 = _loop5();
+    if (_ret3 === 0) continue;
   }
   return extraHits;
+}
+function isKnownWordForm(tok, learnWords) {
+  if (typeof activeWords !== 'function') return false;
+  var learnIds = new Set((learnWords || []).map(function (w) {
+    return w.id;
+  }));
+  return activeWords().some(function (w) {
+    return w.status === 'known' && !learnIds.has(w.id) && w.word && tokenMatchesLemma(tok, lemmaStems(w.word));
+  });
 }
 
 // How often each learning word appears in a story's target-language lines (same counting as recordStoryUsage,
@@ -5823,7 +5836,7 @@ function proofreadStory(_x15, _x16, _x17, _x18, _x19) {
 }
 function _proofreadStory() {
   _proofreadStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(plan, parsedStory, sig, onStatus, vocab) {
-    var learn, oldParsed, n, lang, ask, res, reply, edits, isEnglishLine, summary, build, hitsBefore, _loop8, _ret3, declared, badForms, before, after, introducesWord, body, quality, _t1;
+    var learn, oldParsed, n, lang, ask, res, reply, edits, isEnglishLine, summary, build, hitsBefore, _loop8, _ret4, declared, badForms, before, after, introducesWord, body, quality, _t1;
     return _regenerator().w(function (_context16) {
       while (1) switch (_context16.n) {
         case 0:
@@ -5921,8 +5934,8 @@ function _proofreadStory() {
         case 6:
           return _context16.d(_regeneratorValues(_loop8()), 7);
         case 7:
-          _ret3 = _context16.v;
-          if (!(_ret3 === 0)) {
+          _ret4 = _context16.v;
+          if (!(_ret4 === 0)) {
             _context16.n = 8;
             break;
           }

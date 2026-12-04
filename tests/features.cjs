@@ -374,6 +374,14 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   ok(pDrop.kept && pDrop.fixed.join() === '4' && pDrop.blocks[0] === 'Мы видим [[дорогу]] и дом 1.' && pDrop.blocks[5] === 'Мы видим дом 6.',
     'Proofread: a fix that leaves a learning word with too few uses, or adds an off-list word, is undone; the good fix stays', JSON.stringify(pDrop));
   proofReply = 'NO CHANGES';
+  const tag = await p.evaluate(() => {
+    const learn = [{ id: 'lk', word: 'который' }, { id: 'lp', word: 'писать' }];
+    words.push(normalizeWord({ id: 'kt', word: 'тот', status: 'known' }));
+    const r = [countLearningHits('Это [[тот]] дом, [[который]] большой.', learn).lk, countLearningHits('Я [[пишу]].', learn).lp];
+    words = words.filter(w => w.id !== 'kt');
+    return r;
+  });
+  ok(tag.join() === '1,1', 'A wrongly tagged known word ([[тот]]) is not credited to a learning word; a stem-changed form ([[пишу]]) still is', JSON.stringify(tag));
 
   // ---- Progress: review / status events, milestones, daily activity, undo (progress.js)
   const prog = await p.evaluate(() => {
