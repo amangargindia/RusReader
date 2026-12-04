@@ -197,14 +197,43 @@ function vaultAutoUnlock() {
   const savedPin = safeGet(STORAGE_SAVED_PIN);
   if (!savedPin || !ENCRYPTED_VAULT) return false;
   const changed = safeGet(STORAGE_VAULT_SIG) !== ENCRYPTED_VAULT;
-  if (changed || !cfg.gistToken || !cfg.llmKey || !cfg.kindleWebhookUrl) return !!applyVaultDecryption(savedPin, true);
+  if (changed || !cfg.gistToken || !cfg.llmKey || !cfg.kindleWebhookUrl || vaultTokenDiffers(savedPin)) {
+    return !!applyVaultDecryption(savedPin, true);
+  }
+  return false;
+}
+
+// True if the vault's sync key differs from the one this device holds (e.g. an old token saved before the vault)
+function vaultTokenDiffers(pin) {
+  const plain = vaultDecrypt(ENCRYPTED_VAULT, pin);
+  if (!plain) return false;
+  try {
+    const parsed = JSON.parse(plain);
+    return !!(parsed && parsed.g && parsed.g !== cfg.gistToken);
+  } catch (_) { return false; }
+}
+
+// The edge function said the sync key is expired or revoked. Reload it from the vault if this device
+// knows the PIN; otherwise drop the stale key and ask for the PIN. Returns true if a different key is now loaded.
+let vaultSyncKeyRejected = false;
+function vaultRecoverRejectedToken() {
+  const before = cfg.gistToken;
+  const savedPin = safeGet(STORAGE_SAVED_PIN);
+  if (savedPin && ENCRYPTED_VAULT && applyVaultDecryption(savedPin, true) && cfg.gistToken && cfg.gistToken !== before) {
+    saveLocal(false);
+    hydrateSettingsUI();
+    updateVaultBanner();
+    return true;
+  }
+  vaultSyncKeyRejected = true;
+  updateVaultBanner();
   return false;
 }
 
 function vaultNeedsUnlock() {
   if (!ENCRYPTED_VAULT) return false;
   const changed = safeGet(STORAGE_VAULT_SIG) !== ENCRYPTED_VAULT;
-  return changed || !String(cfg.gistToken || '').trim() || !String(cfg.llmKey || '').trim();
+  return vaultSyncKeyRejected || changed || !String(cfg.gistToken || '').trim() || !String(cfg.llmKey || '').trim();
 }
 
 function updateVaultStatusSummary() {
@@ -225,7 +254,10 @@ function updateVaultBanner() {
     card.classList.toggle('hidden', !vaultNeedsUnlock());
     const titleEl = document.getElementById('pinUnlockTitle');
     const subEl = document.getElementById('pinUnlockSubtitle');
-    if (changed && cfg.gistToken) {
+    if (vaultSyncKeyRejected) {
+      if (titleEl) titleEl.textContent = 'Sync Key Rejected';
+      if (subEl) subEl.textContent = 'This device has an old sync key. Enter PIN to load the current keys';
+    } else if (changed && cfg.gistToken) {
       if (titleEl) titleEl.textContent = 'Updated Key Vault Detected';
       if (subEl) subEl.textContent = 'Enter PIN to load new OpenAI Key / Sync Key / Webhook';
     } else {
@@ -242,6 +274,8 @@ function unlockVaultWithPin(overridePin) {
   if (!pin) return showToast('Enter your PIN first');
   const unlocked = applyVaultDecryption(pin, false);
   if (!unlocked) return showToast('Incorrect PIN');
+  vaultSyncKeyRejected = false;
+  updateVaultBanner();
   if (inp) inp.value = '';
   showToast('Unlocked ' + unlocked.join(' + ') + (unlocked.indexOf('OpenAI Key') === -1 ? ' (this vault has no OpenAI key)' : ''));
   if (cloudReady() && typeof syncWithCloud === 'function') {

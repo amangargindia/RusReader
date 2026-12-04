@@ -19,7 +19,7 @@ function cloudReady() {
   return !!(cfg.cloudUrl && cfg.gistToken);
 }
 
-async function cloudRequest(method, doc, body) {
+async function cloudRequest(method, doc, body, isRetry) {
   const url = method === 'GET' ? `${cfg.cloudUrl}?doc=${encodeURIComponent(doc)}` : cfg.cloudUrl;
   const headers = { 'x-lexi-token': cfg.gistToken };
   if (body) headers['Content-Type'] = 'application/json';
@@ -30,6 +30,12 @@ async function cloudRequest(method, doc, body) {
     const err = new Error('Another device saved at the same moment');
     err.conflict = true;
     throw err;
+  }
+  if (res.status === 401 && !isRetry && typeof vaultRecoverRejectedToken === 'function' && vaultRecoverRejectedToken()) {
+    return cloudRequest(method, doc, body, true);   // stale key on this device: retried with the vault's key
+  }
+  if (res.status === 401 && typeof vaultSyncKeyRejected !== 'undefined' && vaultSyncKeyRejected) {
+    throw new Error('Sync key on this device is out of date: enter your PIN at the top to reload it');
   }
   if (!res.ok) throw new Error(`Cloud sync HTTP ${res.status}${parsed && parsed.error ? ': ' + parsed.error : ''}`);
   return parsed || {};
