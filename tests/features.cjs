@@ -10,13 +10,24 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
 (async () => {
   const browser = await launch();
   const ctx = await browser.newContext();
-  let llmCalls = 0;
+  let llmCalls = 0, repairCalls = 0, repairAsk = '';
+  let repairReply = null;   // null: insert two uses of each missing word after block 1; else the literal reply
   await ctx.route('**/*', route => {
     const url = route.request().url();
     if (url.startsWith('file:')) return route.continue();
     if (url.includes('openai.com')) {
-      llmCalls++;
       const body = JSON.parse(route.request().postData());
+      const last = body.messages[body.messages.length - 1].content;
+      if (body.messages.length > 2 && /@@ REPLACE/.test(last)) {
+        repairCalls++;
+        repairAsk = last;
+        const missing = (last.split('not used anywhere in it:\n')[1] || '').split('\n\n')[0].split('\n')
+          .map(l => l.replace(/^- /, '').replace(/\s*[(—].*$/, '').trim()).filter(Boolean);
+        const content = repairReply !== null ? repairReply : missing.map(w =>
+          `@@ INSERT AFTER 1\nЯ помню [[${w}]] и снова [[${w}]].\nEN: I remember the ${w} and the ${w} again.\nGR: "помню" is first person singular of "помнить".`).join('\n\n');
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }] }) });
+      }
+      llmCalls++;
       const isContinuation = body.messages.length > 2;
       const n = isContinuation ? 30 : 12;   // first draft 12 blocks (~84 words) is short; continuation adds 30 more
       const blocks = [];
@@ -65,6 +76,49 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   await p.evaluate(() => { cfg.llmKey = 'sk-test-dummy'; cfg.kindleWebhookUrl = ''; cfg.kindleRelayMode = 'webhook'; document.getElementById('inpStoryLength').value = 150; cfg.storyLengthWords = 150; });
   const gen = await p.evaluate(() => generateStoryDirect(false, { forceEmail: false }));
   ok(gen.ok && gen.words >= 135 && llmCalls === 2, 'Short draft extended with a continuation', JSON.stringify(gen) + ` llmCalls=${llmCalls}`);
+
+  // ---- Learning words the story never used are added by a surgical patch; the rest of the story is untouched
+  const rep = await p.evaluate(() => {
+    const blocks = parseInterlinearBlocks(lastGeneratedStory).blocks;
+    return { blocks: blocks.length, original: blocks.filter(b => /^Мы идём в \[\[дом\]\]/.test(b.target)).length,
+      added: blocks.filter(b => /^Я помню/.test(b.target)).length, secondIsAdded: /^Я помню/.test(blocks[1].target),
+      hits: lastGeneratedLearningObjs.map(w => w.hits), status: document.getElementById('storyDeliveryStatus').textContent,
+      misses: lastGeneratedLearningObjs.map(w => words.find(x => x.id === w.id).storyMisses || 0) };
+  });
+  ok(repairCalls === 1 && /numbered/.test(repairAsk) && /^1\. Мы идём/m.test(repairAsk) && rep.original === 42 && rep.added >= 1 && rep.secondIsAdded &&
+    rep.hits.every(h => h > 0) && rep.misses.every(m => m === 0) && /fixed \d+ missing word/.test(rep.status),
+    'Missing learning words added by a surgical patch (all 42 original blocks kept)', JSON.stringify(rep) + ` repairCalls=${repairCalls}`);
+
+  // ---- Patches that would lose a learning word, resend the whole story, or overreach are not kept
+  const guard = async reply => {
+    repairReply = reply;
+    return p.evaluate(async () => {
+      const story = '# T\n\n' + Array.from({ length: 10 }, (_, i) => `Мы видим [[дом]] номер ${i + 1}.\nEN: We see house ${i + 1}.\nGR: "дом" is accusative.`).join('\n\n');
+      const plan = { prompt: 'p', storyLen: 20, activeLearning: [{ id: 'g1', word: 'дом', meaning: 'house' }, { id: 'g2', word: 'кошка', meaning: 'cat' }] };
+      const parsed = extractTitleBodyAndOffList(story, 'T');
+      const fix = await repairMissingLearningWords(plan, story, parsed, undefined, null);
+      return fix ? { kept: true, blocks: parseInterlinearBlocks(fix.parsedStory.body).blocks.map(b => b.target), replaced: fix.replaced, inserted: fix.inserted, off: fix.parsedStory.offListWords } : { kept: false };
+    });
+  };
+  const lose = await guard('@@ REPLACE 1\nЯ вижу [[кошку]].\nEN: I see the cat.\nGR: "кошку" is accusative.\n\n' +
+    Array.from({ length: 10 }, (_, i) => `@@ REPLACE ${i + 1}\nЯ вижу [[кошку]].\nEN: I see the cat.\nGR: "кошку" is accusative.`).join('\n\n'));
+  const resend = await guard('# T\n\nМы видим [[дом]] и [[кошку]].\nEN: We see the house and the cat.\nGR: accusative.');
+  const good = await guard('@@ REPLACE 3\nМы видим [[дом]] номер 3 и [[кошку]].\nEN: We see house 3 and the cat.\nGR: "кошку" is accusative of "кошка".\n\n' +
+    '@@ INSERT AFTER 10\nПотом [[кошка]] спит.\nEN: Then the cat sleeps.\nGR: "спит" is third person singular.\n\n' +
+    '@@ REPLACE 4\nТам [[кошка]].\nEN: There is the cat.\nGR: "кошка" is nominative.\n\nOff-list words: спать');
+  ok(!lose.kept && !resend.kept, 'Patches that drop a learning word from its sentence or resend the story are rejected', JSON.stringify({ lose, resend }));
+  ok(good.kept && good.replaced === 1 && good.inserted === 1 && good.blocks.length === 11 && good.blocks[0] === 'Мы видим [[дом]] номер 1.' &&
+    /кошку/.test(good.blocks[2]) && good.blocks[3] === 'Мы видим [[дом]] номер 4.' && good.blocks[10] === 'Потом [[кошка]] спит.' && good.off.indexOf('спать') >= 0,
+    'Edit cap (2 per missing word) enforced; untouched blocks kept verbatim; off-list words merged', JSON.stringify(good));
+  const cap = await p.evaluate(() => {
+    const body = Array.from({ length: 5 }, (_, i) => `С${i}.\nEN: e${i}.\nGR: g${i}.`).join('\n\n');
+    const blk = t => [{ target: t, en: 'x', gr: 'y' }];
+    const r = applyRepairPatch(body, [{ op: 'replace', at: 1, blocks: blk('A') }, { op: 'replace', at: 2, blocks: blk('B') },
+      { op: 'replace', at: 9, blocks: blk('C') }, { op: 'insert', at: 0, blocks: blk('D') }], 8, 1);
+    return { applied: r.applied, targets: parseInterlinearBlocks(r.body).blocks.map(b => b.target) };
+  });
+  ok(cap.applied === 2 && cap.targets.join(',') === 'D,A,С1.,С2.,С3.,С4.', 'Replace limit and out-of-range edits enforced; INSERT AFTER 0 goes first', JSON.stringify(cap));
+  repairReply = null;
   const prompt = await p.evaluate(() => planPromptSession(true).prompt);
   ok(/168–192 Russian words/.test(prompt) && /fewer than 135 is rejected/.test(prompt), 'Prompt asks for 112–128% and accepts 90%');
 

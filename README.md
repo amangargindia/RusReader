@@ -22,7 +22,7 @@ src/                     ← edit these
     parse.js             AI story parsing, ±10% length check, story continuation merge
     matching.js          Russian inflection-aware matching and per-word story usage stats
     prompt.js            Prompt rules, batch planning (smart rotate / lowest tally / top rank / random), Build Prompt Only
-    story.js             LLM call (continues short stories), story view, pasted-story flow
+    story.js             LLM call (continues short stories, patches in missing learning words), story view, pasted-story flow
     cover.js             Kindle lock-screen cover with every word and its translation
     epub.js              Pure-JS EPUB 3 builder
     kindle.js            Webhook / Brevo email to Kindle, share & download
@@ -105,6 +105,14 @@ The old GitHub Gists are no longer used (the bundled sheet replaced the word lis
 - on load;
 - before each story;
 - after sync.
+
+## Missing learning words (surgical repair)
+
+After a generated story passes the length and grammar-note checks, the app counts each learning word in it, the same way the usage stats do. If any learning word was never used, it sends the model one follow-up: the numbered list of the story's sentences and the missing words. The model replies only with edits (`@@ REPLACE n` or `@@ INSERT AFTER n`, each followed by a sentence, `EN:` and `GR:`). It never sends the story back. The app applies the edits to its own copy, so every sentence the model did not name stays exactly as it was.
+
+- Limits: at most 2 edits per missing word (8 in all) and at most 20% of the sentences replaced. A replacement must keep every learning word its sentence already had.
+- The patch is kept only if fewer words are missing afterwards, no learning word disappears from the story, and the length and English-grammar-note checks still pass. Otherwise, or if the call fails or times out, the original story is used.
+- It runs once per generated story, not on pasted stories. The status line shows "fixed N missing words (R replaced, I added)", and the story history keeps the model's patch after the original output.
 
 ## Daily delivery while your devices are off
 

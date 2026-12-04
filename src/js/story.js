@@ -37,7 +37,10 @@ function updateCoverPreviewImage(title, learningObjs) {
   if (cover && cover.dataUrl) imgEl.src = cover.dataUrl;
 }
 
+let storyCancelRequested = false;
+
 function abortStoryGeneration() {
+  storyCancelRequested = true;
   if (activeAbortCtrl) {
     activeAbortCtrl.abort();
     activeAbortCtrl = null;
@@ -82,6 +85,85 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
   return { rawStory, usage: data.usage };
 }
 
+// One surgical pass for learning words the story never used: the model gets the numbered sentence list and
+// replies with a few "@@ REPLACE n" / "@@ INSERT AFTER n" blocks; the app applies them to its own copy.
+// Kept only if fewer words are missing, no learning word the story already used is lost, and the length
+// and GR checks still pass. Returns null when there is nothing to fix or the patch is not kept.
+async function repairMissingLearningWords(plan, rawStory, parsedStory, sig, onStatus) {
+  const learn = (plan.activeLearning || []).filter(w => w && w.word);
+  if (!learn.length || !parseInterlinearBlocks(parsedStory.body).isInterlinear) return null;
+  const hitsBefore = countLearningHits(extractTargetOnlyText(parsedStory.body), learn);
+  const missing = learn.filter(w => !hitsBefore[w.id]);
+  if (!missing.length) return null;
+
+  const nBlocks = parseInterlinearBlocks(parsedStory.body).blocks.length;
+  const maxEdits = Math.min(8, missing.length * 2);
+  const maxReplace = Math.max(1, Math.floor(nBlocks * 0.2));
+  const list = missing.map(w => `- ${w.word}${w.pos ? ` (${w.pos})` : ''}${w.meaning ? ` — ${shortGloss(w.meaning)}` : ''}`).join('\n');
+  if (onStatus) onStatus(`Adding ${missing.length} missing word${missing.length > 1 ? 's' : ''}...`);
+
+  const ask = `The story is good: keep it. But ${missing.length === 1 ? 'this learning word is' : 'these learning words are'} not used anywhere in it:
+${list}
+
+Fix ONLY that, with the smallest possible change. Do NOT rewrite, resend or reorder the story. Here are its sentence blocks, numbered:
+${numberedStoryOutline(parsedStory.body)}
+
+Reply with edits only, nothing else, in this exact format:
+@@ REPLACE <n>
+<${cfg.language} sentence>
+EN: <translation>
+GR: <grammar notes in English>
+
+@@ INSERT AFTER <n>
+<${cfg.language} sentence>
+EN: <translation>
+GR: <grammar notes in English>
+
+- REPLACE <n> swaps block n for a version that naturally uses a missing word. Keep its meaning and plot role, and keep every [[learning]] word it already had.
+- INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).
+- Prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change to an existing sentence reads better.
+- Use each missing word at least twice in total, in whatever forms fit, tagged [[like this]].
+- At most ${maxEdits} edits and at most ${maxReplace} REPLACE edits. The same vocabulary, tagging and GR rules as before apply.
+- If an edit needs a word outside the lists, end with one line: Off-list words: word1, word2`;
+
+  const res = await callLlmOnce(plan, sig, '', [
+    { role: 'assistant', content: rawStory },
+    { role: 'user', content: ask }
+  ]);
+  if (!res.rawStory) return null;
+  const patch = parseRepairPatch(res.rawStory);
+  // A REPLACE must keep every learning word the block it replaces already had
+  const oldBlocks = parseInterlinearBlocks(parsedStory.body).blocks;
+  const edits = patch.edits.filter(e => {
+    if (e.op !== 'replace' || !oldBlocks[e.at - 1]) return true;
+    const had = countLearningHits(oldBlocks[e.at - 1].target, learn);
+    const has = countLearningHits(e.blocks.map(b => b.target).join('\n'), learn);
+    return learn.every(w => !had[w.id] || has[w.id]);
+  });
+  if (!edits.length) return null;
+  const applied = applyRepairPatch(parsedStory.body, edits, maxEdits, maxReplace);
+  if (!applied.applied) return null;
+
+  const hitsAfter = countLearningHits(extractTargetOnlyText(applied.body), learn);
+  const missingAfter = learn.filter(w => !hitsAfter[w.id]);
+  const lostWord = learn.some(w => hitsBefore[w.id] && !hitsAfter[w.id]);
+  const quality = checkInterlinearQuality(applied.body, plan.storyLen);
+  if (missingAfter.length >= missing.length || lostWord || quality.tooShort || quality.grNotEnglish) return null;
+
+  const offList = parsedStory.offListWords.slice();
+  patch.offListWords.forEach(w => { if (offList.indexOf(w) === -1) offList.push(w); });
+  return {
+    parsedStory: { title: parsedStory.title, body: applied.body, offListWords: offList },
+    quality,
+    rawOutput: `${rawStory}\n\n--- Surgical repair (${applied.replaced} replaced, ${applied.inserted} inserted) ---\n${res.rawStory}`,
+    usage: res.usage,
+    fixed: missing.length - missingAfter.length,
+    stillMissing: missingAfter.map(w => w.word),
+    replaced: applied.replaced,
+    inserted: applied.inserted
+  };
+}
+
 async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   if (isGenerating) return { ok: false, message: 'A story is already being generated' };
   if (!cfg.llmKey) {
@@ -97,6 +179,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   }
 
   isGenerating = true;
+  storyCancelRequested = false;
   const btn1 = document.getElementById('kindleSendBtn');
   const btn2 = document.getElementById('regenKindleBtn');
   const cancelRow = document.getElementById('cancelGenRow');
@@ -176,6 +259,23 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
       throw new Error(`Story fell short of minimum (${quality.targetWordCount}/${quality.minExpectedWords} ${cfg.language} words after ${maxQualityRetries} retries) — tallies unchanged. Try again.`);
     }
 
+    // Learning words the story never used are worked in with a few surgical edits (one pass)
+    let repairNote = '';
+    let historyRaw = rawStory;
+    try {
+      const fix = await repairMissingLearningWords(plan, rawStory, parsedStory, sig, t => { btn1.textContent = t; });
+      if (fix) {
+        parsedStory = fix.parsedStory;
+        quality = fix.quality;
+        historyRaw = fix.rawOutput;
+        usage = fix.usage || usage;
+        repairNote = ` • fixed ${fix.fixed} missing word${fix.fixed > 1 ? 's' : ''} (${fix.replaced} replaced, ${fix.inserted} added)`;
+      }
+    } catch (err) {
+      // A failed repair keeps the good story as it was, unless the person cancelled
+      if (storyCancelRequested) throw err;
+    }
+
     plan.title = parsedStory.title;
     commitPromptPlan(plan, parsedStory.body);
     lastGeneratedStory = parsedStory.body;
@@ -184,11 +284,11 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
 
     const wordCount = quality.targetWordCount;
     const tokenInfo = usage && usage.total_tokens ? ` • ${usage.total_tokens} tok` : '';
-    const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab`;
+    const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab${repairNote}`;
 
     showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, parsedStory.offListWords);
     await recordStoryHistory({
-      source: opts.source || 'generated', title: parsedStory.title, body: parsedStory.body, rawOutput: rawStory,
+      source: opts.source || 'generated', title: parsedStory.title, body: parsedStory.body, rawOutput: historyRaw,
       prompt: plan.prompt, model: cfg.llmModel || '', topic: (document.getElementById('inpTopic') || {}).value || '',
       requestedLength: plan.storyLen, learningObjs: lastGeneratedLearningObjs, knownObjs: lastGeneratedKnownObjs,
       offList: parsedStory.offListWords, usage

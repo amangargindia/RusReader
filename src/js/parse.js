@@ -167,3 +167,82 @@ function checkInterlinearQuality(mdText, targetLen) {
 
   return { targetWordCount, minExpectedWords, tooShort, shortBy, grNotEnglish };
 }
+
+// ---- Surgical repair: learning words the story never used are worked in by small numbered patches.
+// The model never resends the story: it returns "@@ REPLACE n" / "@@ INSERT AFTER n" edits, and the app applies
+// them to its own copy, so every block the model did not name stays exactly as it was.
+
+const REPAIR_HEADER_RE = /^[ \t]*(?:\*\*)?@@[ \t]*(REPLACE|INSERT(?:[ \t]+AFTER)?)[ \t]*#?(\d+)[ \t]*(?:@@)?(?:\*\*)?[ \t]*$/i;
+
+function serializeInterlinearBlocks(blocks, summary) {
+  const story = blocks.map(b => [b.target, b.en ? `EN: ${b.en}` : '', b.gr ? `GR: ${b.gr}` : ''].filter(Boolean).join('\n')).join('\n\n');
+  return joinGrammarSummary(story, summary);
+}
+
+// "1. sentence" per story block: what the repair request shows the model
+function numberedStoryOutline(mdText) {
+  return parseInterlinearBlocks(mdText).blocks.map((b, i) => `${i + 1}. ${b.target || '(no sentence)'}`).join('\n');
+}
+
+function isUsableRepairBlock(b) {
+  if (!b || !b.target || !b.en || !b.gr) return false;
+  const nonLatin = (b.gr.match(/[Ѐ-ӿ]/g) || []).length;
+  const latin = (b.gr.match(/[a-zA-Z]/g) || []).length;
+  return !(b.gr.length > 15 && nonLatin > latin);
+}
+
+// Model reply → { edits: [{ op: 'replace'|'insert', at, blocks }], offListWords }
+function parseRepairPatch(rawReply) {
+  const cleaned = extractTitleBodyAndOffList(rawReply, '');
+  const lines = String(cleaned.body || '').split(/\r?\n/);
+  const edits = [];
+  let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    const blocks = parseInterlinearBlocks(cur.text.join('\n')).blocks.filter(isUsableRepairBlock);
+    if (blocks.length) edits.push({ op: cur.op, at: cur.at, blocks: blocks.slice(0, 2) });
+    cur = null;
+  };
+  lines.forEach(line => {
+    const m = line.match(REPAIR_HEADER_RE);
+    if (m) {
+      flush();
+      cur = { op: /^REPLACE/i.test(m[1]) ? 'replace' : 'insert', at: parseInt(m[2], 10), text: [] };
+    } else if (cur) {
+      cur.text.push(line);
+    }
+  });
+  flush();
+  return { edits, offListWords: cleaned.offListWords };
+}
+
+// Applies edits to the story's blocks (numbered from 1; INSERT AFTER 0 = before the first block).
+// At most maxEdits edits and maxReplace replaced blocks; edits naming a missing block or a block already
+// replaced are skipped. The Grammar Summary is kept as it was.
+function applyRepairPatch(mdText, edits, maxEdits, maxReplace) {
+  const parsed = parseInterlinearBlocks(mdText);
+  const n = parsed.blocks.length;
+  const replaced = {};
+  const inserts = {};
+  let applied = 0, nReplaced = 0, nInserted = 0;
+  (edits || []).forEach(e => {
+    if (applied >= maxEdits) return;
+    if (e.op === 'replace') {
+      if (!(e.at >= 1 && e.at <= n) || replaced[e.at] || nReplaced >= maxReplace) return;
+      replaced[e.at] = e.blocks;
+      nReplaced++;
+    } else {
+      if (!(e.at >= 0 && e.at <= n)) return;
+      inserts[e.at] = (inserts[e.at] || []).concat(e.blocks);
+      nInserted += e.blocks.length;
+    }
+    applied++;
+  });
+  const out = (inserts[0] || []).slice();
+  parsed.blocks.forEach((b, i) => {
+    const num = i + 1;
+    out.push.apply(out, replaced[num] || [b]);
+    if (inserts[num]) out.push.apply(out, inserts[num]);
+  });
+  return { body: serializeInterlinearBlocks(out, parsed.summary), applied, replaced: nReplaced, inserted: nInserted };
+}

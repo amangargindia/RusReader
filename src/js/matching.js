@@ -106,6 +106,39 @@ function storyKeyOf(text) {
   return `${str.length}:${h}`;
 }
 
+// The AI wraps every learning-word form in [[...]]. Forms the matcher can't link (stem changes like
+// писать → пишу) are credited to the learning word sharing the longest prefix (min. 3 letters).
+// Returns id → extra hits.
+function bracketCreditHits(targetOnlyBody, learnWords) {
+  const extraHits = {};
+  const bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
+  let bm;
+  while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
+    const tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
+    if (!tok || learnWords.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) continue;
+    let best = null, bestLen = 2;
+    for (const w of learnWords) {
+      const a = consonantClass(lemmaStems(w.word).exact), b = consonantClass(tok);
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      if (i > bestLen) { best = w; bestLen = i; }
+    }
+    if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
+  }
+  return extraHits;
+}
+
+// How often each learning word appears in a story's target-language lines (same counting as recordStoryUsage,
+// without changing any word). Returns id → hits.
+function countLearningHits(targetOnlyBody, learnWords) {
+  const list = (learnWords || []).filter(w => w && w.word);
+  const toks = tokenizeStoryLower(targetOnlyBody);
+  const extra = bracketCreditHits(targetOnlyBody, list);
+  const out = {};
+  list.forEach(w => { out[w.id] = countWordHits(w.word, toks) + (extra[w.id] || 0); });
+  return out;
+}
+
 // Counts, for EVERY word in the list (known, learning, queued or new), how often it appears in the story's
 // target-language lines, and records it on the word. Words sent as targets (learning + priority known) that the
 // story did not use get storyMisses + 1. Returns how many priority known words were used.
@@ -127,24 +160,8 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
     byPrefix.get(k).push([t, n]);
   });
 
-  // The AI wraps every learning-word form in [[...]]. Forms the matcher can't link (stem changes like
-  // писать → пишу) are credited to the learning word sharing the longest prefix (min. 3 letters).
   const learnWords = (learnIds || []).map(id => byId.get(id)).filter(w => w && !w.deleted);
-  const extraHits = {};
-  const bracketRe = /\[\[([^\[\]\n]+?)\]\]/g;
-  let bm;
-  while ((bm = bracketRe.exec(String(targetOnlyBody || ''))) !== null) {
-    const tok = normalizeRuToken(bm[1]).split(/[^a-zа-яÀ-ɏ'-]+/)[0];
-    if (!tok || learnWords.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) continue;
-    let best = null, bestLen = 2;
-    for (const w of learnWords) {
-      const a = consonantClass(lemmaStems(w.word).exact), b = consonantClass(tok);
-      let i = 0;
-      while (i < a.length && i < b.length && a[i] === b[i]) i++;
-      if (i > bestLen) { best = w; bestLen = i; }
-    }
-    if (best) extraHits[best.id] = (extraHits[best.id] || 0) + 1;
-  }
+  const extraHits = bracketCreditHits(targetOnlyBody, learnWords);
 
   let knownHits = 0;
   words.forEach(w => {
