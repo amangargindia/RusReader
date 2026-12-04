@@ -57,7 +57,7 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
     messages: [
       {
         role: 'system',
-        content: `You are a comprehensible-input ${cfg.language} author. Start line 1 with "# Title", then write a simple, concrete everyday story (NOT abstract or philosophical) whose ${cfg.language} sentences ALONE total at least ${plan.storyLen || getStoryLengthWords()} ${cfg.language} words (NEVER count EN: translations or GR: grammar notes toward the word limit—those are completely extra on top). Present EVERY sentence as a 3-line block separated by blank lines:\nLine 1: The ${cfg.language} sentence ONLY (wrap EVERY occurrence & inflected/declined form of LEARNING WORDS in [[word]], never bold them).\nLine 2: EN: <Natural English translation — no [[brackets]]>\nLine 3: GR: <Brief grammar explanation WRITTEN STRICTLY IN ENGLISH — NEVER write the explanation in ${cfg.language}! Only quote target words like "времени" in quotes while explaining them in English. No [[brackets]].>\nDo NOT output a vocabulary list at the end.`
+        content: `You are an experienced ${cfg.language} teacher who writes graded readers for English-speaking learners. You write simple, natural, grammatically flawless ${cfg.language} and explain its grammar (cases, declension, verb aspect) accurately and clearly in English. Follow the FIXED RULES in the user's message exactly: the app parses your output. Every story line is a 3-line block (${cfg.language} sentence / EN: translation / GR: English grammar notes), then a "## Grammar Summary" section.`
       },
       { role: 'user', content: userContent }
     ].concat(followUps)
@@ -125,7 +125,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
         btn1.textContent = `Extending story ${attempt}/${maxQualityRetries} (${quality.targetWordCount}/${plan.storyLen}w)...`;
         const contRes = await callLlmOnce(plan, sig, '', [
           { role: 'assistant', content: rawStory },
-          { role: 'user', content: `Great start (${quality.targetWordCount} ${cfg.language} words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ${neededExtra} MORE ${cfg.language} words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (${cfg.language} sentence with [[learning]] words, EN: ..., GR: strictly in English) and end with Off-list words: ...` }
+          { role: 'user', content: `Great start (${quality.targetWordCount} ${cfg.language} words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ${neededExtra} MORE ${cfg.language} words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (${cfg.language} sentence with [[learning]] words, EN: ..., GR: detailed notes strictly in English). Then write a new "## Grammar Summary" that covers the WHOLE story (earlier part included), and, only if needed, the Off-list words line.` }
         ]);
         if (contRes.rawStory) {
           const mergedRaw = mergeStoryWithContinuation(rawStory, contRes.rawStory, plan.title);
@@ -186,6 +186,12 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab`;
 
     showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, parsedStory.offListWords);
+    await recordStoryHistory({
+      source: opts.source || 'generated', title: parsedStory.title, body: parsedStory.body, rawOutput: rawStory,
+      prompt: plan.prompt, model: cfg.llmModel || '', topic: (document.getElementById('inpTopic') || {}).value || '',
+      requestedLength: plan.storyLen, learningObjs: lastGeneratedLearningObjs, knownObjs: lastGeneratedKnownObjs,
+      offList: parsedStory.offListWords, usage
+    });
     result = { ok: true, title: parsedStory.title, words: wordCount, emailed: false, message: 'Story ready' };
 
     // Generate & Email Kindle / daily run: forceEmail true • Generate Story Here: false
@@ -298,6 +304,14 @@ function loadManualStoryToEpub() {
     `EPUB + Cover + DB Vocab (${lastGeneratedLearningObjs.length} learn, ${lastGeneratedKnownObjs.length} known) ready${recorded ? ' • tallies verified' : ''}`,
     lastOffListWords
   );
+  if (recorded) {
+    recordStoryHistory({
+      source: 'pasted', title: lastGeneratedTitle, body: lastGeneratedStory, rawOutput: txt,
+      prompt: (document.getElementById('promptText') || {}).value || '', topic,
+      requestedLength: getStoryLengthWords(), learningObjs: lastGeneratedLearningObjs, knownObjs: lastGeneratedKnownObjs,
+      offList: lastOffListWords
+    });
+  }
   showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
 }
 
@@ -326,12 +340,12 @@ function renderSimpleMarkdown(md) {
       const parts = [];
       if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeHtml(b.target)}</p>`);
       if (b.en) parts.push(`<p class="line-en">${formatInlineToSafeHtml(stripBrackets(b.en))}</p>`);
-      if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${formatInlineToSafeHtml(stripBrackets(b.gr))}</p>`);
+      if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeHtml).join('<br/>• ')}</p>`);
       return `<div class="line-block">${parts.join('')}</div>`;
-    }).join('');
+    }).join('') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeHtml);
   }
 
-  const normalized = String(md || '')
+  const normalized = splitGrammarSummary(md).story
     .trim()
     .replace(/\*{1,2}\[\[([^\[\]\n]+?)\]\]\*{1,2}/g, '[[$1]]')
     .replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
@@ -339,7 +353,13 @@ function renderSimpleMarkdown(md) {
   return blocks.map(block => {
     const lines = block.split(/\r?\n/).map(formatInlineToSafeHtml);
     return `<p>${lines.join('<br/>')}</p>`;
-  }).join('');
+  }).join('') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeHtml);
+}
+
+// Shared by the app view and the EPUB (fmt escapes for HTML or XHTML)
+function renderGrammarSummaryHtml(summary, fmt) {
+  if (!summary || !summary.length) return '';
+  return `<div class="grammar-summary"><h2>Grammar Summary</h2><ul>${summary.map(l => `<li>${fmt(l)}</li>`).join('')}</ul></div>`;
 }
 
 function renderOffListChips(offListArr) {

@@ -492,3 +492,9 @@ body.eink .story-prose u { text-decoration-color: #000000 !important; }
 body.eink .line-block { border-bottom-color: #000000 !important; }
 body.eink .line-gr { background: #ffffff !important; border-left: 2px solid #000000 !important; color: #000000 !important; }
 body.eink .float-sync { display: none !important; }
+
+/* Grammar Summary under a story (cases, declension, aspect) */
+.grammar-summary { margin-top: 14px; padding-top: 8px; border-top: 1px solid #d4d4d8; }
+.grammar-summary h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px 0; }
+.grammar-summary ul { padding-left: 18px; margin: 0; }
+.grammar-summary li { font-size: 12px; line-height: 1.45; margin-bottom: 5px; }

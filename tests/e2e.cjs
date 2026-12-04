@@ -45,7 +45,7 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   const TEST_KEYS = { llmKey: 'sk-test', gistToken: 'test-token-0123456789abcdef', kindleWebhookUrl: 'https://cloud.activepieces.com/api/v1/webhooks/test', vocabLimit: 0 };
   await ctx.addInitScript(k => { window.__LEXI_OVERRIDES = k; }, TEST_KEYS);
   // In-memory stand-in for the leximeter-sync edge function: GET ?doc=, POST {doc, content, baseUpdatedAt} (compare-and-set)
-  const cloud = { docs: {}, writes: 0, beforeWrite: null };
+  const cloud = { docs: {}, writes: 0, beforeWrite: null, stories: [] };
   let stampN = 0;
   const cloudHandler = (req, readOnly) => {
     if (req.headers()['x-lexi-token'] !== TEST_KEYS.gistToken) return { status: 401, body: { error: 'bad token' } };
@@ -55,6 +55,10 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
     }
     if (readOnly) return { status: 200, body: {} };
     const b = JSON.parse(req.postData());
+    if (b.doc === 'story') {
+      if (!cloud.stories.some(x => x.clientId === b.content.clientId)) cloud.stories.push(b.content);
+      return { status: 200, body: { id: cloud.stories.length } };
+    }
     if (cloud.beforeWrite) { const f = cloud.beforeWrite; cloud.beforeWrite = null; f(); }
     const cur = cloud.docs[b.doc];
     if ((cur ? cur.updatedAt : null) !== (b.baseUpdatedAt || null)) return { status: 409, body: { conflict: true } };
@@ -92,7 +96,7 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
         const k1 = kw[(2 * i) % kw.length], k2 = kw[(2 * i + 1) % kw.length];
         blocks.push(`Я вижу [[${l}]] и ${k1} и ${k2} утром сегодня.\nEN: I see the ${l} and things this morning.\nGR: "вижу" is first person singular present of "видеть".`);
       }
-      const content = `# Тестовая история\n\n${blocks.join('\n\n')}`;
+      const content = `# Тестовая история\n\n${blocks.join('\n\n')}\n\n## Grammar Summary\n- Accusative: direct objects after "вижу".\n- Aspect: "вижу" is imperfective present.`;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 1234 } }) });
     }
     if (url.includes('activepieces.com')) {
@@ -135,7 +139,7 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   const afterImport = await page.evaluate(() => ({
     n: activeWords().length,
     sample: activeWords().find(w => w.rank === 2),
-    lsWordsChars: localStorage.getItem('leximeter_words_v5').length
+    lsWordsChars: (flushLocalSave(), localStorage.getItem('leximeter_words_v5').length)
   }));
   console.log('AFTER IMPORT', afterImport.n, 'localStorage chars', afterImport.lsWordsChars, JSON.stringify(afterImport.sample));
   await page.waitForTimeout(500);
@@ -311,6 +315,14 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   await page.evaluate(() => runSelfTest());
   console.log('SELFTEST', await page.evaluate(() => document.getElementById('selfTestOutput').innerText.split('\n')[0]));
   console.log('PAGE ERRORS', errors);
+  // ---- story history: every generated / daily / pasted story reached the cloud, linked to its word ids
+  const hist = cloud.stories.map(x => ({ source: x.source, learn: x.learningWords.length, ids: x.learningWords.every(w => w.id && w.word), blocks: x.blocks.length, summary: x.grammarSummary.length, prompt: x.prompt.length > 100 }));
+  console.log('HISTORY', JSON.stringify(hist));
+  const outboxLeft = await page.evaluate(() => loadStoryOutbox().length);
+  if (!hist.length || !hist.some(h => h.source === 'daily') || !hist.some(h => h.source === 'pasted') ||
+      !hist.every(h => h.ids && h.blocks > 0) || !hist.filter(h => h.source !== 'pasted').every(h => h.summary === 2 && h.prompt) || outboxLeft) {
+    console.log('FAIL story history', outboxLeft); process.exitCode = 1;
+  }
   console.log('EXTERNAL hosts (all mocked)', [...external]);
   await browser.close();
 })();

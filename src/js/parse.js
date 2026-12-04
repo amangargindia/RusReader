@@ -1,6 +1,31 @@
 // LexiMeter: AI story parsing: title/off-list extraction, interlinear (RU / EN: / GR:) blocks, quality checks.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
+// "## Grammar Summary" section the model writes after the story blocks (case / declension / aspect overview)
+const GRAMMAR_SUMMARY_RE = /(?:^|\n)[ \t]*(?:#{1,3}[ \t]*)?(?:\*\*|__)?Grammar[ \t]+Summary(?:\*\*|__)?[ \t]*:?[ \t]*(?=\r?\n|$)/i;
+
+// Splits a story body into the interlinear story and the Grammar Summary bullet lines
+function splitGrammarSummary(mdText) {
+  const text = String(mdText || '');
+  const idx = text.search(GRAMMAR_SUMMARY_RE);
+  if (idx < 0) return { story: text, summary: [] };
+  const after = text.slice(idx).replace(GRAMMAR_SUMMARY_RE, '');
+  const summary = after.split(/\r?\n/)
+    .map(l => l.trim().replace(/^[-*•]\s*/, '').replace(/\[\[|\]\]/g, '').trim())
+    .filter(Boolean);
+  return { story: text.slice(0, idx).trim(), summary };
+}
+
+function joinGrammarSummary(story, summary) {
+  const lines = Array.isArray(summary) ? summary.filter(Boolean) : [];
+  return lines.length ? `${String(story || '').trim()}\n\n## Grammar Summary\n${lines.map(l => `- ${l}`).join('\n')}` : String(story || '').trim();
+}
+
+// GR notes separate items with " • ": one item per line on screen and on the Kindle
+function splitGrammarItems(gr) {
+  return String(gr || '').split(/\s+•\s+/).map(x => x.trim()).filter(Boolean);
+}
+
 function extractTitleBodyAndOffList(rawStory, fallbackTitle) {
   let text = String(rawStory || '').trim();
   text = text.replace(/^`{3}[a-zA-Z]*\r?\n/, '').replace(/\r?\n`{3}$/, '').trim();
@@ -8,8 +33,13 @@ function extractTitleBodyAndOffList(rawStory, fallbackTitle) {
 
   const offIdx = text.search(/(?:^|\n)\s*(?:\*\*|__)?off[\s-]*list\s+words(?:\*\*|__)?\s*:/i);
   if (offIdx >= 0) {
-    const offBlock = text.slice(offIdx);
+    let offBlock = text.slice(offIdx);
     text = text.slice(0, offIdx).trim();
+    const sumInOff = offBlock.search(GRAMMAR_SUMMARY_RE);
+    if (sumInOff > 0) {
+      text = `${text}\n\n${offBlock.slice(sumInOff).trim()}`;
+      offBlock = offBlock.slice(0, sumInOff);
+    }
     const afterColon = offBlock.replace(/^[\s\S]*?off[\s-]*list\s+words(?:\*\*|__)?\s*:/i, '').trim();
     const rawItems = afterColon.split(/[\n,;•]+/);
     for (const item of rawItems) {
@@ -55,7 +85,8 @@ function extractTitleBodyAndOffList(rawStory, fallbackTitle) {
 }
 
 function parseInterlinearBlocks(mdText) {
-  const normalized = String(mdText || '')
+  const split = splitGrammarSummary(mdText);
+  const normalized = split.story
     .trim()
     .replace(/\*{1,2}\[\[([^\[\]\n]+?)\]\]\*{1,2}/g, '[[$1]]')
     .replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
@@ -95,12 +126,12 @@ function parseInterlinearBlocks(mdText) {
   }
   if (current) blocks.push(current);
 
-  return { isInterlinear: foundAnnotated, blocks };
+  return { isInterlinear: foundAnnotated, blocks, summary: split.summary };
 }
 
 function extractTargetOnlyText(mdText) {
   const parsed = parseInterlinearBlocks(mdText);
-  if (!parsed.isInterlinear) return String(mdText || '');
+  if (!parsed.isInterlinear) return splitGrammarSummary(mdText).story;
   return parsed.blocks.map(b => b.target).filter(Boolean).join('\n');
 }
 
@@ -115,7 +146,9 @@ function mergeStoryWithContinuation(baseRaw, continuationRaw, fallbackTitle) {
   const b = extractTitleBodyAndOffList(continuationRaw, a.title);
   const off = [];
   a.offListWords.concat(b.offListWords).forEach(w => { if (off.indexOf(w) === -1) off.push(w); });
-  return `# ${a.title}\n\n${a.body.trim()}\n\n${b.body.trim()}\n\nOff-list words: ${off.length ? off.join(', ') : 'none'}`;
+  const sa = splitGrammarSummary(a.body), sb = splitGrammarSummary(b.body);
+  const body = joinGrammarSummary(`${sa.story}\n\n${sb.story}`, sb.summary.length ? sb.summary : sa.summary);
+  return `# ${a.title}\n\n${body}\n\nOff-list words: ${off.length ? off.join(', ') : 'none'}`;
 }
 
 function checkInterlinearQuality(mdText, targetLen) {

@@ -96,6 +96,25 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   });
   ok(pages.total <= 40 ? pages.first === pages.total : (pages.first === 40 && /Page 2/.test(pages.info2)), 'Word list shows 40 per page', JSON.stringify(pages));
 
+  // ---- Grammar Summary: parsed out of the story (also when written after "Off-list words"), rendered, kept out of word counts
+  const gs = await p.evaluate(() => {
+    const raw = '# Т\n\nЯ вижу [[книгу]].\nEN: I see the book.\nGR: "вижу" — present 1sg of видеть • "книгу" — Accusative sg., direct object; 1st decl. книга → книгу\n\nOff-list words: кот\n\n## Grammar Summary\n- Accusative: "книгу" (direct object)\n- Aspect: "вижу" imperfective';
+    const t = extractTitleBodyAndOffList(raw, 'x');
+    const parsed = parseInterlinearBlocks(t.body);
+    const html = renderSimpleMarkdown(t.body);
+    const epub = formatStoryToSafeXhtmlParagraphs(t.body);
+    const merged = extractTitleBodyAndOffList(mergeStoryWithContinuation(raw, 'Он читает.\nEN: He reads.\nGR: "читает" — 3sg\n\n## Grammar Summary\n- Nominative: "он"', 'x'), 'x');
+    return { off: t.offListWords, blocks: parsed.blocks.length, summary: parsed.summary, words: countTargetWords(extractTargetOnlyText(t.body)),
+      htmlOk: /grammar-summary/.test(html) && /<br\/>• /.test(html), epubOk: /grammar-summary/.test(epub),
+      mergedBlocks: parseInterlinearBlocks(merged.body).blocks.length, mergedSummary: parseInterlinearBlocks(merged.body).summary };
+  });
+  ok(gs.off.join() === 'кот' && gs.blocks === 1 && gs.summary.length === 2 && gs.words === 3 && gs.htmlOk && gs.epubOk &&
+     gs.mergedBlocks === 2 && gs.mergedSummary.join() === 'Nominative: "он"', 'Grammar Summary parsed, rendered and merged', JSON.stringify(gs));
+
+  // ---- Prompt: detailed case/declension notes, one length target, Grammar Summary
+  const pr = await p.evaluate(() => planPromptSession(true).prompt);
+  ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|aim for/.test(pr) && (pr.match(/2–4 times/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
+
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
   ok(tabs === 'Read,Sort,Review,Setup', 'Tabs: Read, Sort, Review, Setup', tabs);

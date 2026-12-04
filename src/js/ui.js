@@ -68,7 +68,6 @@ function updateHeaderAndStats() {
   document.getElementById('statDue').textContent = dueCount;
 
   const syncBtn = document.getElementById('syncBtn');
-  const pullBtn = document.getElementById('pullBtn');
   const floatBtn = document.getElementById('floatingSyncBtn');
   const floatText = document.getElementById('floatingSyncText');
   const floatDot = document.getElementById('floatingSyncDot');
@@ -81,7 +80,6 @@ function updateHeaderAndStats() {
       ? `Cloud Ready • Demo (${live.length} words) — Upload CSV in Setup`
       : `Cloud Sync • ${coreWords.length} core, ${live.length - coreWords.length} custom`;
     syncBtn.classList.remove('hidden');
-    pullBtn.classList.remove('hidden');
     if (floatBtn) floatBtn.classList.remove('hidden');
     if (!isSyncing) {
       const dirty = hasUnsyncedCloud || hasUnsyncedPrompt;
@@ -95,7 +93,6 @@ function updateHeaderAndStats() {
       ? `Demo Mode • Upload your CSV in Setup`
       : `Saved Locally • ${coreWords.length} core, ${live.length - coreWords.length} custom`;
     syncBtn.classList.add('hidden');
-    pullBtn.classList.add('hidden');
     if (floatBtn) floatBtn.classList.add('hidden');
   }
 

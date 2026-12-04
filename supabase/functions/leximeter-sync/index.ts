@@ -1,5 +1,6 @@
 // LexiMeter cloud sync (replaces the GitHub Gists).
-// Stores two JSON documents in public.leximeter_docs: "data" (words, rules, daily state) and "prompt".
+// Stores two JSON documents in public.leximeter_docs: "data" (words, rules, daily state) and "prompt",
+// and the story history in public.leximeter_stories / leximeter_story_words.
 //
 // Auth: the caller sends the GitHub token that already ships in the app's encrypted key vault
 // (header x-lexi-token). It is checked against GitHub's /user endpoint and must belong to
@@ -7,6 +8,8 @@
 //
 //   GET  ?doc=data|prompt            -> { content, updatedAt }   (content null if not written yet)
 //   POST { doc, content, baseUpdatedAt } -> { updatedAt }  or 409 { conflict: true } if another device wrote first
+//   POST { doc: "story", content }       -> { id }   saves one story + its word links (leximeter_stories, leximeter_story_words)
+//   GET  ?doc=stories                    -> { content: [stories, newest first] }
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").toLowerCase();
@@ -62,6 +65,11 @@ Deno.serve(async (req) => {
 
     if (req.method === "GET") {
       const doc = new URL(req.url).searchParams.get("doc") || "data";
+      if (doc === "stories") {
+        const { data, error } = await db.from("leximeter_stories").select("*").order("created_at", { ascending: false }).limit(5000);
+        if (error) throw error;
+        return json({ content: data || [] });
+      }
       if (!DOCS.includes(doc)) return json({ error: "Unknown doc" }, 400);
       const { data, error } = await db.from("leximeter_docs").select("content, updated_at").eq("id", doc).maybeSingle();
       if (error) throw error;
@@ -71,6 +79,13 @@ Deno.serve(async (req) => {
     if (req.method === "POST") {
       const body = await req.json();
       const doc = String(body.doc || "");
+      if (doc === "story") {
+        const c = body.content;
+        if (!c || typeof c !== "object" || !c.clientId || !c.storyMarkdown) return json({ error: "Missing story" }, 400);
+        const { data, error } = await db.rpc("leximeter_save_story", { p: c });
+        if (error) throw error;
+        return json({ id: data });
+      }
       if (!DOCS.includes(doc)) return json({ error: "Unknown doc" }, 400);
       if (!body.content || typeof body.content !== "object") return json({ error: "Missing content" }, 400);
       const { data, error } = await db.rpc("leximeter_put", {

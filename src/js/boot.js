@@ -47,5 +47,8 @@ window.addEventListener('DOMContentLoaded', () => {
   setInterval(checkDailyDelivery, 30000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') checkDailyDelivery();
+    else if (wordsSaveTimer) flushLocalSave();
   });
+  window.addEventListener('pagehide', () => { if (wordsSaveTimer) flushLocalSave(); });
+  window.addEventListener('beforeunload', () => { if (wordsSaveTimer) flushLocalSave(); });
 });

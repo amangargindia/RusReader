@@ -52,25 +52,6 @@ async function pushRemoteData(payload) {
   cloudDataStamp = r.updatedAt || '';
 }
 
-function requestPullFromCloud() {
-  if (!cloudReady()) return showToast('Unlock your keys (PIN) first');
-  if (hasUnsyncedCloud || hasUnsyncedPrompt) {
-    document.getElementById('pullConfirmText').textContent = 'Unsynced local edits detected. Smart Merge combines both devices safely.';
-    document.getElementById('pullConfirmBar').classList.remove('hidden');
-    return;
-  }
-  pullFromCloud(true, false, false, false);
-}
-
-function closePullConfirm() {
-  document.getElementById('pullConfirmBar').classList.add('hidden');
-}
-
-async function syncThenPull() {
-  closePullConfirm();
-  await syncWithCloud(false, false);
-}
-
 async function manualCloudSync() {
   if (!cloudReady()) {
     switchTab('setup');
@@ -134,9 +115,14 @@ async function syncPromptCloud(silent = false) {
   if (hasUnsyncedPrompt && localTs >= remoteTs) {
     return await pushPromptToCloud(silent);
   }
-  cfg.customStylePrompt = String(parsed.editableStylePrompt).trim();
+  const remotePrompt = String(parsed.editableStylePrompt).trim();
+  cfg.customStylePrompt = upgradeLegacyStylePrompt(remotePrompt);
   cfg.promptUpdatedAt = parsed.updatedAt || nowIso();
   hasUnsyncedPrompt = false;
+  if (cfg.customStylePrompt !== remotePrompt) {   // the cloud still holds an old built-in default: upgrade it there too
+    cfg.promptUpdatedAt = nowIso();
+    await pushPromptToCloud(true);
+  }
   const inp = document.getElementById('editablePromptInput');
   if (inp) inp.value = cfg.customStylePrompt;
   refreshFixedPromptPreview();
@@ -302,6 +288,7 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
     }
 
     await syncPromptCloud(true);
+    await flushStoryOutbox();
 
     hasUnsyncedCloud = false;
     saveLocal(false);
@@ -363,57 +350,6 @@ function applyRemoteRules(r) {
   if (r.dailyCatchUp !== undefined) cfg.dailyCatchUp = !!r.dailyCatchUp;
   if (typeof r.timeZone === 'string' && r.timeZone) cfg.timeZone = r.timeZone;
   if (r.vocabLimit !== undefined) cfg.vocabLimit = int(r.vocabLimit, 1000, 0, 100000);
-}
-
-async function pullFromCloud(force = false, silent = false, pushIfMissing = false, overwriteLocal = false) {
-  if (!cloudReady()) {
-    if (!silent) showToast('Unlock your keys (PIN) to enable cloud sync');
-    return false;
-  }
-  if (!force && (hasUnsyncedCloud || hasUnsyncedPrompt)) return requestPullFromCloud();
-  closePullConfirm();
-
-  if (!overwriteLocal) {
-    return await syncWithCloud(silent, false);
-  }
-
-  if (isSyncing) return false;
-  isSyncing = true;
-  setSyncBusy('Pulling...');
-  try {
-    const parsed = await fetchRemoteData();
-    if (!parsed) throw new Error('No LexiMeter data in the cloud yet.');
-    const list = extractWordListFromStore(parsed);
-    if (!Array.isArray(list)) throw new Error('Invalid data in the cloud');
-    words = normalizeWordList(list);
-    cfg.vocabVersion = String(parsed.vocabVersion || '');
-    if (refillLearningQueueFromDontKnow().length) hasUnsyncedCloud = true;
-    if (parsed.rules) {
-      applyRemoteRules(parsed.rules);
-      cfg.rulesUpdatedAt = parsed.rulesUpdatedAt || parsed.updatedAt || cfg.rulesUpdatedAt;
-    }
-    if (parsed.daily && typeof parsed.daily === 'object') {
-      cfg.dailyLastDate = String(parsed.daily.lastDate || '');
-      cfg.dailyLastResult = String(parsed.daily.lastResult || '');
-      cfg.dailyUpdatedAt = parsed.daily.updatedAt || '';
-    }
-    hasUnsyncedCloud = false;
-    hasUnsyncedPrompt = false;
-    await syncPromptCloud(true);
-    saveLocal(false);
-    hydrateSettingsUI();
-    renderAllViews();
-    showCloudFeedback(`Replaced local cache with ${activeWords().length} words from the cloud.`, false);
-    showToast(`Loaded ${activeWords().length} words from the cloud`);
-    return true;
-  } catch (err) {
-    showCloudFeedback(err.message || 'Pull failed', true);
-    showToast(err.message || 'Pull failed');
-    return false;
-  } finally {
-    isSyncing = false;
-    updateHeaderAndStats();
-  }
 }
 
 function setSyncBusy(label) {

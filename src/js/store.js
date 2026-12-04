@@ -258,9 +258,7 @@ function loadLocal() {
       delete cfg.gistId;
       delete cfg.promptGistId;
       if (!cfg.gistToken) cfg.gistToken = DEFAULT_CFG.gistToken;
-      if (!cfg.customStylePrompt || cfg.customStylePrompt.trim() === LEGACY_STYLE_PROMPT) {
-        cfg.customStylePrompt = DEFAULT_STYLE_PROMPT;
-      }
+      cfg.customStylePrompt = upgradeLegacyStylePrompt(cfg.customStylePrompt);
       cfg.learningCap = Math.max(1, parseInt(cfg.learningCap, 10) || 10);
       cfg.gradReps = Math.max(1, parseInt(cfg.gradReps, 10) || 3);
       cfg.vocabLimit = Math.max(0, parseInt(cfg.vocabLimit, 10) || 0);
@@ -305,18 +303,41 @@ function markDirty() {
   hasUnsyncedCloud = true;
 }
 
+// Writing 10,000 words to localStorage takes a few hundred ms on a Kindle, so the word list is written
+// once the taps stop (debounced), not on every button press. Settings and the dirty flags are written at once.
+const WORDS_SAVE_DELAY_MS = 1200;
+let wordsSaveTimer = null;
+
+function flushLocalSave() {
+  if (wordsSaveTimer) {
+    clearTimeout(wordsSaveTimer);
+    wordsSaveTimer = null;
+  }
+  const okWords = safeSet(STORAGE_WORDS, JSON.stringify(packWords(words)));
+  if (!okWords && !storageWarned) {
+    storageWarned = true;
+    showToast('Browser storage is full: progress is NOT saved locally. Sync to the cloud or Download CSV Backup now.');
+  } else if (okWords) {
+    storageWarned = false;
+  }
+  return okWords;
+}
+
+function scheduleWordsSave() {
+  if (wordsSaveTimer) clearTimeout(wordsSaveTimer);
+  wordsSaveTimer = setTimeout(() => { wordsSaveTimer = null; flushLocalSave(); }, WORDS_SAVE_DELAY_MS);
+}
+
 function saveLocal(markCloudDirty = false) {
   if (markCloudDirty) hasUnsyncedCloud = true;
   const okCfg = safeSet(STORAGE_CFG, JSON.stringify(cfg));
-  const okWords = safeSet(STORAGE_WORDS, JSON.stringify(packWords(words)));
   safeSet(STORAGE_DIRTY, hasUnsyncedCloud ? '1' : '0');
   safeSet(STORAGE_PROMPT_DIRTY, hasUnsyncedPrompt ? '1' : '0');
-  if ((!okCfg || !okWords) && !storageWarned) {
+  if (!okCfg && !storageWarned) {
     storageWarned = true;
-    showToast('Browser storage is full: progress is NOT saved locally. Sync to the cloud or Download CSV Backup now.');
-  } else if (okCfg && okWords) {
-    storageWarned = false;
+    showToast('Browser storage is full: settings are NOT saved locally.');
   }
+  scheduleWordsSave();
   updateHeaderAndStats();
   updateVaultStatusSummary();
 }

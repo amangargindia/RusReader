@@ -34,19 +34,6 @@
           <button id="syncBtn" type="button" onclick="manualCloudSync()" class="hidden btn-pill btn-dark">
             <span id="syncBtnText">Sync</span>
           </button>
-          <button id="pullBtn" type="button" onclick="requestPullFromCloud()" title="Pull &amp; merge from the cloud" class="hidden btn-pill btn-outline" style="padding: 6px 9px;">
-            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- Inline Confirmation Banner -->
-      <div id="pullConfirmBar" class="hidden alert alert-amber flex flex-wrap items-center justify-between gap-2" style="margin-bottom: 12px;">
-        <span id="pullConfirmText">You have unsynced local changes.</span>
-        <div class="flex items-center gap-15">
-          <button type="button" onclick="syncThenPull()" class="btn btn-xs btn-dark">Smart Merge</button>
-          <button type="button" onclick="pullFromCloud(true, false, false, true)" class="btn btn-xs btn-rose-soft">Overwrite Local</button>
-          <button type="button" onclick="closePullConfirm()" class="btn btn-xs btn-outline">Cancel</button>
         </div>
       </div>
 
@@ -690,8 +677,8 @@
           <button type="button" onclick="saveCloudSettings()" class="btn btn-full btn-dark">
             Save &amp; Sync
           </button>
-          <button type="button" onclick="pullFromCloud(false)" class="btn btn-full btn-outline">
-            Pull &amp; Merge
+          <button type="button" onclick="downloadStoryHistory()" class="btn btn-full btn-outline" title="Every story created so far, with its words, as JSON">
+            Story History (JSON)
           </button>
         </div>
 
@@ -748,7 +735,7 @@
   </div>
 
   <!-- Floating Manual Cloud Sync Button (auto-hidden in E-Ink mode) -->
-  <button id="floatingSyncBtn" type="button" onclick="manualCloudSync()" title="Smart Merge Sync with the cloud" class="float-sync">
+  <button id="floatingSyncBtn" type="button" onclick="manualCloudSync()" title="Sync with the cloud" class="float-sync">
     <span id="floatingSyncDot" class="dot dot-ok"></span>
     <svg id="floatingSyncIcon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
     <span id="floatingSyncText">Sync</span>
@@ -769,6 +756,7 @@
   <script src="js/matching.js"></script>
   <script src="js/prompt.js"></script>
   <script src="js/story.js"></script>
+  <script src="js/history.js"></script>
   <script src="js/cover.js"></script>
   <script src="js/epub.js"></script>
   <script src="js/kindle.js"></script>

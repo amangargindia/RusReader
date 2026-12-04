@@ -50,11 +50,30 @@ const LEGACY_STYLE_PROMPT = [
   'Weave each LEARNING WORD naturally into the story 2–4 times across different contexts so the reader acquires its meaning effortlessly.'
 ].join('\n');
 
-const DEFAULT_STYLE_PROMPT = [
+// The previous default (it repeated the "2–4 times" rule that now lives in the fixed rules)
+const PREVIOUS_DEFAULT_STYLE_PROMPT = [
   'Write a simple, concrete, everyday slice-of-life story or realistic dialogue in the target language.',
   'Keep the plot clear, practical, and easy to picture (e.g., walking, cooking, visiting a shop, talking with a friend). Do NOT make it abstract, philosophical, symbolic, or overly poetic.',
   'Give the story a clear beginning, middle, and ending, weaving each LEARNING WORD naturally 2–4 times across different sentences.'
 ].join('\n');
+
+const DEFAULT_STYLE_PROMPT = [
+  'Write a simple, grounded, everyday story or realistic dialogue with clear actions and natural repetition: ordinary people in ordinary places (home, shop, street, work, transport, visiting friends). Easy to picture; NOT abstract, symbolic, philosophical or poetic.',
+  'Vocabulary control beats an elaborate plot: simple, slightly repetitive sentences built from the allowed words are far better than creative sentences that bring in unlisted words.',
+  'Still give it a clear beginning, middle and end, with a small problem or surprise that gets resolved, so it is pleasant to read.',
+  'Prefer short sentences (about 5–12 words) and plenty of natural dialogue.',
+  'Vary the grammar on purpose: put nouns in many different cases (after prepositions, as objects, with numbers and negation, possession with "у") so the reader meets many case forms in context.'
+].join('\n');
+
+// The owner's custom style prompt as of 2026-12-04; its intent (strict vocabulary control) is part of the new default
+const PREVIOUS_CUSTOM_STYLE_PROMPT = 'Write a simple, grounded, everyday story or short dialogue with clear actions and natural repetition. Prioritize strict vocabulary control over elaborate plots: simple, slightly repetitive sentences built strictly from the allowed words are far better than creative sentences that introduce unlisted words.';
+
+// A style prompt still at an old built-in default is upgraded to the current default; custom edits are kept
+function upgradeLegacyStylePrompt(text) {
+  const t = String(text || '').trim();
+  if (!t || t === LEGACY_STYLE_PROMPT || t === PREVIOUS_DEFAULT_STYLE_PROMPT || t === PREVIOUS_CUSTOM_STYLE_PROMPT) return DEFAULT_STYLE_PROMPT;
+  return t;
+}
 
 const DEFAULT_CFG = {
   language: 'Russian',

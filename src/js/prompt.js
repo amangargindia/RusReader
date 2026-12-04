@@ -1,30 +1,50 @@
 // LexiMeter: Prompt builder: fixed rules, style prompt studio, batch planning (smart rotation) and committing.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
 
+// Grammar notes: detailed case / declension / aspect analysis for Russian, a generic version for other languages
+function buildGrammarNoteRules(lang) {
+  if (!/russian/i.test(lang)) {
+    return [
+      `7. GR: notes, WRITTEN STRICTLY IN ENGLISH (quote ${lang} forms in "quotes"; separate items with " • "). For each line explain every inflected noun, pronoun and adjective (case or form, and WHY it is used: which preposition, verb or function), and every verb (tense, person, aspect/mood and why). Be accurate: if unsure, describe more simply rather than guess.`
+    ];
+  }
+  return [
+    `7. GR: notes, WRITTEN STRICTLY IN ENGLISH. The reader is studying cases and declension, so be thorough. Quote Russian forms in "quotes" and separate items with " • ". In every line cover:`,
+    `   - Every noun, pronoun and adjective NOT in the nominative: case and number; WHY this case (the preposition and its meaning, the governing verb, negation, a number/quantity, possession, time expression, direct/indirect object...); and the declension: nouns as 1st declension (-а/-я), 2nd (masc. zero ending, neuter -о/-е), 3rd (fem. -ь) or irregular, hard/soft stem, dictionary form → this ending; adjectives as hard/soft/mixed type with the ending; pronouns with their dictionary form.`,
+    `   - A nominative only when it teaches something (subject after the verb, after "это", a predicate noun).`,
+    `   - Every verb: tense, person/number (gender in the past), aspect and why that aspect fits here, the aspect pair; 1st or 2nd conjugation for present/future forms; motion verbs: one-way vs. multi-directional.`,
+    `   - Spelling rules (e.g. no "ы" after к/г/х/ж/ш/ч/щ) or mobile vowels when they explain an unexpected ending.`,
+    `   Example: GR: "в магазине" — Prepositional sg. after "в" for location (where?); "магазин" 2nd decl. masc., hard stem: магазин → магазине • "купила" — past fem. sg. (subject "Анна"), perfective of покупать/купить: one completed purchase • "новую книгу" — Accusative sg. fem., direct object of "купила"; "книга" 1st decl. hard → книгу; adjective "новый" hard type → новую`,
+    `   Be accurate: if unsure of a form, describe it more simply rather than guess.`
+  ];
+}
+
 function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, storyLength = 250) {
   const lang = cfg.language || 'Russian';
   const len = Math.min(1500, Math.max(50, parseInt(storyLength, 10) || 250));
-  const maxLen = Math.round(len * 1.15);
+  const aimLow = Math.round(len * LENGTH_AIM_LOW), aimHigh = Math.round(len * LENGTH_AIM_HIGH);
+  const minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
   const isBeginnerScaffold = Number(knownCount) < 25;
-  const whitelistRule = isBeginnerScaffold
-    ? `3. Beginner Scaffold Vocabulary Rule: Your KNOWN WORDS list is still small (${knownCount} words). Build the story primarily from the LEARNING WORDS and KNOWN WORDS below, and connect them into a complete, concrete ${len}–${maxLen} word ${lang} story using simple, high-frequency everyday A1 words. Never write short disconnected fragments.`
-    : `3. Strict Content Word Whitelist: Every noun, verb, adjective, and adverb in the ${lang} story MUST come strictly from the LEARNING WORDS and KNOWN WORDS lists below. Do NOT introduce unlisted content words.`;
+  const vocabRule = isBeginnerScaffold
+    ? `3. Beginner Scaffold Vocabulary Rule: the reader knows only ${knownCount} words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
+    : `3. Vocabulary: build the story from the KNOWN and LEARNING WORDS. Besides those, use only grammar words (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). Only where a sentence would otherwise be unnatural, you may add a very common basic ${lang} word (roughly the top 300 by frequency). Never use rarer content words; if one is truly unavoidable, list it at the end (rule 9).`;
 
   return [
-    `FIXED SYSTEM & OUTPUT RULES (UNEDITABLE):`,
-    `1. Title Line: Start line 1 with a short, concrete title in ${lang} formatted as: # Title`,
-    `2. Strict ${lang} Word Count & Clarity: The ${lang} story sentences ALONE must total at least ${len} ${lang} words (aim for ${len}–${maxLen} ${lang} words). Do NOT count the EN: translations or GR: grammar explanations toward this ${len}-word limit—those are completely extra on top of the ${len} ${lang} words. Keep the plot simple, concrete, and grounded in everyday life—NOT abstract, philosophical, or poetic. Use EVERY LEARNING WORD 2–4 times naturally (targeting ${knownRatio}% familiar / ~${targetPct}% learning density).`,
-    whitelistRule,
-    `4. Free Pass for Prepositions & Grammar Glue: Freely use prepositions, pronouns, articles, conjunctions, particles, numbers, and basic auxiliary/linking verbs to form natural ${lang} sentences.`,
-    `5. Free Pass for Inflection & Declension: Freely inflect and decline any listed word across all natural grammatical forms (noun/adjective cases, gender, singular/plural, verb conjugations, tenses, aspect pairs).`,
-    `6. Mandatory Underline Tagging: Wrap EVERY occurrence of any LEARNING WORD (including all its inflected or declined forms!) in double square brackets like [[word]] ONLY inside the ${lang} story sentence lines so the EPUB underlines them. Do NOT wrap them in **bold**, do NOT bracket known words, and NEVER put [[brackets]] inside EN: or GR: lines.`,
-    `7. Mandatory Line-by-Line English Translation & English Grammar Format: Present the story ONE SENTENCE (or short dialogue line) per block, separated by a blank line, using this exact 3-line structure for EVERY single line:`,
-    `   <${lang} sentence with [[learning words]] bracketed>`,
-    `   EN: <Clear, natural English translation of that exact line (no [[brackets]])>`,
-    `   GR: <Brief grammar explanation WRITTEN STRICTLY IN ENGLISH — NEVER write the explanation in ${lang}! Use 1–2 short English clauses explaining cases, prepositions, verb conjugations/aspect, or endings in that line; quote target words in quotes (e.g., "будет" is future tense of "быть"; "времени" is genitive after "нет"). No [[brackets]].>`,
+    `FIXED RULES (the app parses your output: follow them exactly)`,
+    `1. Length: the ${lang} story sentences ALONE must total ${aimLow}–${aimHigh} words (target ${len}; never fewer than ${minFloor}). The title, EN: lines, GR: lines and the Grammar Summary do NOT count.`,
+    `2. Learning words: use EVERY learning word 2–4 times, in the meaning given in brackets, spread across different sentences and, where natural, in different grammatical forms (different cases, tenses).`,
+    vocabRule,
+    `4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).`,
+    `5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[книгу]], [[книги]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ${lang} sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**.`,
+    `6. Format: line 1 is "# " followed by a short ${lang} title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:`,
+    `   <${lang} sentence>`,
+    `   EN: <natural English translation of that line>`,
+    `   GR: <grammar notes, rule 7>`,
+    ...buildGrammarNoteRules(lang),
+    `8. After the last block write the heading "## Grammar Summary", then 4–8 lines starting with "- ": one per case used in the story${/russian/i.test(lang) ? '' : ' (or per main grammar point)'}, plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2–3 example phrases from the story in "quotes", and the endings seen with their declension type.`,
     isBeginnerScaffold
-      ? `8. Output Cleanliness: Do NOT add a vocabulary list or glossary at the end (the app attaches one automatically from the database). Output ONLY "# Title" followed by the 3-line story blocks.`
-      : `8. Output Cleanliness & Leakage Guard: Do NOT add a vocabulary list at the end (the app attaches one automatically from the database). Only if an off-list content word was completely unavoidable, list it on the final line as: Off-list words: word1, word2`
+      ? `9. Nothing else: no vocabulary list or glossary (the app attaches one from its database).`
+      : `9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2`
   ].join('\n');
 }
 
@@ -161,9 +181,6 @@ function planPromptSession(reuseLastBatch = false) {
   const knownRatio = 100 - targetPct;
   const totalKnownAvailable = live.filter(w => w.status === 'known').length;
   const storyLen = getStoryLengthWords();
-  const aimLow = Math.round(storyLen * LENGTH_AIM_LOW), aimHigh = Math.round(storyLen * LENGTH_AIM_HIGH);
-  const minFloor = Math.max(1, Math.floor(storyLen * LENGTH_TOLERANCE_MIN));
-  const lengthHint = `Strict Length Target: Write ${aimLow}–${aimHigh} words of ${cfg.language} story sentences ONLY (never fewer than ${minFloor}; target ${storyLen} ±10%). Count ONLY the ${cfg.language} lines; the EN: translations and GR: English grammar notes are additional and do NOT count toward the ${storyLen}-word target). Keep the story simple and concrete. Repeat each LEARNING WORD 2–4 times naturally.`;
 
   const learnListText = activeLearning.length
     ? activeLearning.map(w => {
@@ -175,25 +192,24 @@ function planPromptSession(reuseLastBatch = false) {
     ? pickedKnown.map(w => w.word).join(', ')
     : '(none yet — use basic A1 everyday words to connect the learning words into a full story)';
 
-  const styleSection = (cfg.customStylePrompt || DEFAULT_STYLE_PROMPT).trim();
+  const styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
   const fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen);
 
   const prompt = [
-    `Target Language: ${cfg.language}`,
-    topic ? `Topic / Scene: ${topic}` : '',
-    lengthHint,
+    `Write a graded ${cfg.language} reader story for an English-speaking learner, with a line-by-line translation and grammar notes.`,
+    topic ? `Topic / scene: ${topic}` : null,
     ``,
-    `STYLE & STORYTELLING INSTRUCTIONS:`,
+    `STORY STYLE:`,
     styleSection,
     ``,
-    fixedRules,
-    ``,
-    `LEARNING WORDS — Wrap ALL occurrences & inflected/declined forms in [[word]] inside ${cfg.language} lines ONLY (use each 2–4 times):`,
+    `LEARNING WORDS — the words being taught; tag them [[like this]] (rule 5):`,
     learnListText,
     ``,
-    `KNOWN WORDS — Do NOT bracket (${totalKnownAvailable < 25 ? 'supplement with simple A1 words for a complete ' + storyLen + '+ word concrete ' + cfg.language + ' story' : '~' + knownRatio + '% comprehension base'}):`,
-    knownListText
-  ].filter(Boolean).join('\n');
+    `KNOWN WORDS — the reader already knows these; build the story from them, untagged${totalKnownAvailable < 25 ? '' : ` (the reader knows ${totalKnownAvailable} words in all; these are today's priority)`}:`,
+    knownListText,
+    ``,
+    fixedRules
+  ].filter(x => x !== null).join('\n');
 
   const title = topic ? `${cfg.language}: ${topic.slice(0, 48)}` : `${cfg.language} Reader (${today})`;
 

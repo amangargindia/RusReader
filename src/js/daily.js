@@ -100,7 +100,7 @@ async function runDailyDelivery(opts = {}) {
     await syncForDaily();
 
     log('Generating story...');
-    const res = await generateStoryDirect(false, { forceEmail: true });
+    const res = await generateStoryDirect(false, { forceEmail: true, source: 'daily' });
     if (!res.ok) throw new Error(res.message || 'Story generation failed');
     if (!res.emailed) throw new Error(`Story generated but Kindle email failed: ${res.message || ''}`);
 

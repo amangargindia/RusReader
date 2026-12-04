@@ -149,12 +149,12 @@ function formatStoryToSafeXhtmlParagraphs(mdText) {
       const parts = [];
       if (b.target) parts.push(`<p class="line-target">${formatInlineToSafeXhtml(b.target)}</p>`);
       if (b.en) parts.push(`<p class="line-en">${formatInlineToSafeXhtml(stripBrackets(b.en))}</p>`);
-      if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${formatInlineToSafeXhtml(stripBrackets(b.gr))}</p>`);
+      if (b.gr) parts.push(`<p class="line-gr"><strong>Grammar:</strong> ${splitGrammarItems(stripBrackets(b.gr)).map(formatInlineToSafeXhtml).join('<br/>• ')}</p>`);
       return `<div class="line-block">\n      ${parts.join('\n      ')}\n    </div>`;
-    }).join('\n    ');
+    }).join('\n    ') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeXhtml);
   }
 
-  const normalized = String(mdText || '')
+  const normalized = splitGrammarSummary(mdText).story
     .trim()
     .replace(/\*{1,2}\[\[([^\[\]\n]+?)\]\]\*{1,2}/g, '[[$1]]')
     .replace(/\[\[\*{1,2}([^\[\]*\n]+?)\*{1,2}\]\]/g, '[[$1]]');
@@ -163,7 +163,7 @@ function formatStoryToSafeXhtmlParagraphs(mdText) {
   return blocks.map(block => {
     const lines = block.split(/\r?\n/).map(formatInlineToSafeXhtml);
     return `<p>${lines.join('<br/>')}</p>`;
-  }).join('\n    ');
+  }).join('\n    ') + renderGrammarSummaryHtml(parsed.summary, formatInlineToSafeXhtml);
 }
 
 function renderGlossaryItemsXhtml(list, withUsage = false) {
@@ -285,6 +285,10 @@ hr { border: 0; border-top: 1px solid #ccc; margin: 1.5em 0; }
 .pos { font-style: italic; color: #444; }
 .note { font-size: 0.9em; color: #555; }
 .intended-section { margin-top: 1.2em; }
+.grammar-summary { margin-top: 1.2em; padding-top: 0.4em; border-top: 1px solid #888; }
+.grammar-summary h2 { font-size: 1.05em; margin: 0.3em 0; }
+.grammar-summary ul { padding-left: 1.1em; margin: 0; }
+.grammar-summary li { margin-bottom: 0.45em; font-size: 0.9em; line-height: 1.4; }
 .new-tag { font-size: 0.7em; font-weight: bold; border: 1px solid #111; padding: 0 0.25em; margin-left: 0.2em; }
 .app-link { margin-top: 1.6em; text-align: center; font-size: 0.95em; }
 .app-link a { color: #000; text-decoration: underline; font-weight: bold; }
