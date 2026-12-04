@@ -27,7 +27,7 @@ function buildFixedRulesText(knownRatio = 93, targetPct = 7, knownCount = 30, st
   const isBeginnerScaffold = Number(knownCount) < 25;
   const vocabRule = isBeginnerScaffold
     ? `3. Beginner Scaffold Vocabulary Rule: the reader knows only ${knownCount} words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
-    : `3. Vocabulary: build the story from the KNOWN and LEARNING WORDS. Besides those, use only grammar words (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). Only where a sentence would otherwise be unnatural, you may add a very common basic ${lang} word (roughly the top 300 by frequency). Never use rarer content words; if one is truly unavoidable, list it at the end (rule 9).`;
+    : `3. Vocabulary (the reader must understand ~${knownRatio}% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. The reader knows NO other content words, so never take one from your own vocabulary: rephrase the sentence instead. Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). If an unlisted content word is truly unavoidable, list it at the end (rule 9).`;
 
   return [
     `FIXED RULES (the app parses your output: follow them exactly)`,
@@ -191,6 +191,12 @@ function planPromptSession(reuseLastBatch = false) {
   const knownListText = pickedKnown.length
     ? pickedKnown.map(w => w.word).join(', ')
     : '(none yet — use basic A1 everyday words to connect the learning words into a full story)';
+  // Every other known word goes along as the fallback list, so the model never has to reach for words you don't know
+  const pickedIds = new Set(pickedKnown.map(w => w.id));
+  const otherKnown = live
+    .filter(w => w.status === 'known' && !pickedIds.has(w.id))
+    .sort((a, b) => (a.rank || 999999) - (b.rank || 999999));
+  const otherKnownText = otherKnown.map(w => w.word).join(', ');
 
   const styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
   const fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen);
@@ -205,9 +211,12 @@ function planPromptSession(reuseLastBatch = false) {
     `LEARNING WORDS — the words being taught; tag them [[like this]] (rule 5):`,
     learnListText,
     ``,
-    `KNOWN WORDS — the reader already knows these; build the story from them, untagged${totalKnownAvailable < 25 ? '' : ` (the reader knows ${totalKnownAvailable} words in all; these are today's priority)`}:`,
+    `PRIORITY KNOWN WORDS — words the reader knows; build the story mainly from these and use them often, untagged:`,
     knownListText,
     ``,
+    otherKnown.length ? `OTHER KNOWN WORDS — the reader also knows these (${otherKnown.length}, most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:` : null,
+    otherKnown.length ? otherKnownText : null,
+    otherKnown.length ? `` : null,
     fixedRules
   ].filter(x => x !== null).join('\n');
 

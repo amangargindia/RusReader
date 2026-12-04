@@ -611,7 +611,7 @@ body.eink .float-sync { display: none !important; }
             <input id="inpNewCount" type="number" min="0" max="20" value="5" oninput="updatePromptBadges()" onchange="savePromptPrefs()" class="input" />
           </label>
           <label>
-            <span class="field-label">Known words</span>
+            <span class="field-label">Priority known words</span>
             <input id="inpKnownCount" type="number" min="5" max="200" value="35" onchange="savePromptPrefs()" class="input" />
           </label>
           <label>
@@ -626,7 +626,7 @@ body.eink .float-sync { display: none !important; }
 
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
-            <span class="field-label">Known Selection</span>
+            <span class="field-label">Priority Selection</span>
             <select id="inpKnownMode" onchange="savePromptPrefs()" class="select">
               <option value="rotate">Smart rotate (least recently sent first)</option>
               <option value="lowest">Lowest reading tally first</option>
@@ -4416,7 +4416,7 @@ function buildFixedRulesText() {
     aimHigh = Math.round(len * LENGTH_AIM_HIGH);
   var minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
   var isBeginnerScaffold = Number(knownCount) < 25;
-  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows only ".concat(knownCount, " words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.") : "3. Vocabulary: build the story from the KNOWN and LEARNING WORDS. Besides those, use only grammar words (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). Only where a sentence would otherwise be unnatural, you may add a very common basic ".concat(lang, " word (roughly the top 300 by frequency). Never use rarer content words; if one is truly unavoidable, list it at the end (rule 9).");
+  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows only ".concat(knownCount, " words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.") : "3. Vocabulary (the reader must understand ~".concat(knownRatio, "% of the story): every noun, verb, adjective and adverb must be a LEARNING WORD, a PRIORITY KNOWN WORD or, only when the priority words cannot make a natural sentence, an OTHER KNOWN WORD. The reader knows NO other content words, so never take one from your own vocabulary: rephrase the sentence instead. Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs). If an unlisted content word is truly unavoidable, list it at the end (rule 9).");
   return ["FIXED RULES (the app parses your output: follow them exactly)", "1. Length: the ".concat(lang, " story sentences ALONE must total ").concat(aimLow, "\u2013").concat(aimHigh, " words (target ").concat(len, "; never fewer than ").concat(minFloor, "). The title, EN: lines, GR: lines and the Grammar Summary do NOT count."), "2. Learning words: use EVERY learning word 2\u20134 times, in the meaning given in brackets, spread across different sentences and, where natural, in different grammatical forms (different cases, tenses).", vocabRule, "4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).", "5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[\u043A\u043D\u0438\u0433\u0443]], [[\u043A\u043D\u0438\u0433\u0438]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ".concat(lang, " sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**."), "6. Format: line 1 is \"# \" followed by a short ".concat(lang, " title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:"), "   <".concat(lang, " sentence>"), "   EN: <natural English translation of that line>", "   GR: <grammar notes, rule 7>"].concat(_toConsumableArray(buildGrammarNoteRules(lang)), ["8. After the last block write the heading \"## Grammar Summary\", then 4\u20138 lines starting with \"- \": one per case used in the story".concat(/russian/i.test(lang) ? '' : ' (or per main grammar point)', ", plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2\u20133 example phrases from the story in \"quotes\", and the endings seen with their declension type."), isBeginnerScaffold ? "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database)." : "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2"]).join('\n');
 }
 function refreshFixedPromptPreview() {
@@ -4583,9 +4583,21 @@ function planPromptSession() {
   var knownListText = pickedKnown.length ? pickedKnown.map(function (w) {
     return w.word;
   }).join(', ') : '(none yet — use basic A1 everyday words to connect the learning words into a full story)';
+  // Every other known word goes along as the fallback list, so the model never has to reach for words you don't know
+  var pickedIds = new Set(pickedKnown.map(function (w) {
+    return w.id;
+  }));
+  var otherKnown = live.filter(function (w) {
+    return w.status === 'known' && !pickedIds.has(w.id);
+  }).sort(function (a, b) {
+    return (a.rank || 999999) - (b.rank || 999999);
+  });
+  var otherKnownText = otherKnown.map(function (w) {
+    return w.word;
+  }).join(', ');
   var styleSection = upgradeLegacyStylePrompt(cfg.customStylePrompt).trim();
   var fixedRules = buildFixedRulesText(knownRatio, targetPct, totalKnownAvailable, storyLen);
-  var prompt = ["Write a graded ".concat(cfg.language, " reader story for an English-speaking learner, with a line-by-line translation and grammar notes."), topic ? "Topic / scene: ".concat(topic) : null, "", "STORY STYLE:", styleSection, "", "LEARNING WORDS \u2014 the words being taught; tag them [[like this]] (rule 5):", learnListText, "", "KNOWN WORDS \u2014 the reader already knows these; build the story from them, untagged".concat(totalKnownAvailable < 25 ? '' : " (the reader knows ".concat(totalKnownAvailable, " words in all; these are today's priority)"), ":"), knownListText, "", fixedRules].filter(function (x) {
+  var prompt = ["Write a graded ".concat(cfg.language, " reader story for an English-speaking learner, with a line-by-line translation and grammar notes."), topic ? "Topic / scene: ".concat(topic) : null, "", "STORY STYLE:", styleSection, "", "LEARNING WORDS \u2014 the words being taught; tag them [[like this]] (rule 5):", learnListText, "", "PRIORITY KNOWN WORDS \u2014 words the reader knows; build the story mainly from these and use them often, untagged:", knownListText, "", otherKnown.length ? "OTHER KNOWN WORDS \u2014 the reader also knows these (".concat(otherKnown.length, ", most frequent first). Use one only where a sentence would sound unnatural with the priority words alone; untagged:") : null, otherKnown.length ? otherKnownText : null, otherKnown.length ? "" : null, fixedRules].filter(function (x) {
     return x !== null;
   }).join('\n');
   var title = topic ? "".concat(cfg.language, ": ").concat(topic.slice(0, 48)) : "".concat(cfg.language, " Reader (").concat(today, ")");

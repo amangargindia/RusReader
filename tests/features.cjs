@@ -115,6 +115,17 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const pr = await p.evaluate(() => planPromptSession(true).prompt);
   ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|aim for/.test(pr) && (pr.match(/2–4 times/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
 
+  // ---- All known words are sent: the chosen count as the priority list, the rest as the fallback list
+  const kw = await p.evaluate(() => {
+    for (let i = 0; i < 40; i++) words.push(normalizeWord({ id: 'kx' + i, word: 'слово' + 'абвгдежзиклмнопрстуфхцчшщэюяабвгдежзиклмн'[i] + 'ка', status: 'known', rank: 900 + i }));
+    const known = activeWords().filter(w => w.status === 'known');
+    const pr = planPromptSession(false);
+    const other = (pr.prompt.match(/OTHER KNOWN WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '';
+    const n = other ? other.split(', ').length : 0;
+    return { known: known.length, priority: pr.pickedKnown.length, other: n, rule: /never take one from your own vocabulary/.test(pr.prompt) };
+  });
+  ok(kw.known > 0 && kw.priority + kw.other === kw.known && kw.rule, 'Prompt sends every known word (priority + fallback list)', JSON.stringify(kw));
+
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
   ok(tabs === 'Read,Sort,Review,Setup', 'Tabs: Read, Sort, Review, Setup', tabs);

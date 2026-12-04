@@ -109,7 +109,7 @@
             <input id="inpNewCount" type="number" min="0" max="20" value="5" oninput="updatePromptBadges()" onchange="savePromptPrefs()" class="input" />
           </label>
           <label>
-            <span class="field-label">Known words</span>
+            <span class="field-label">Priority known words</span>
             <input id="inpKnownCount" type="number" min="5" max="200" value="35" onchange="savePromptPrefs()" class="input" />
           </label>
           <label>
@@ -124,7 +124,7 @@
 
         <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
           <label>
-            <span class="field-label">Known Selection</span>
+            <span class="field-label">Priority Selection</span>
             <select id="inpKnownMode" onchange="savePromptPrefs()" class="select">
               <option value="rotate">Smart rotate (least recently sent first)</option>
               <option value="lowest">Lowest reading tally first</option>
