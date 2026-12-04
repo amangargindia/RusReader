@@ -72,7 +72,7 @@ function scheduleAutoSync(delayMs) {
 
 async function runAutoSync() {
   autoSyncTimer = null;
-  if (!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length)) return;
+  if (!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length || eventOutbox.length)) return;
   if (isSyncing || isGenerating || dailyRunning) return scheduleAutoSync();   // try again a bit later
   await syncWithCloud(true, false);
 }
@@ -175,6 +175,7 @@ async function applyBundledVocab() {
   isSortRevealed = false;
   lastPromptBatch = null;
   listPage = 0;
+  rebuildStatusShadow();
 }
 
 function needsBundledVocab(remoteParsed) {
@@ -206,7 +207,27 @@ function mergeRemoteData(remoteParsed, skipWords = false) {
     if ((cfg.vocabVersion || '') !== remoteVocab) shouldPush = true;
   }
   if (remoteParsed.bundledVocab && !skipWords) cfg.bundledVocab = String(remoteParsed.bundledVocab);
+  // Status changes that came from other devices were logged there, not here
+  rebuildStatusShadow();
   if (refillLearningQueueFromDontKnow().length) shouldPush = true;
+
+  // Daily activity (per-device counters) and the remembered word-form judgements
+  if (remoteParsed.activity) {
+    const act = mergeActivityLogs(activityLog, remoteParsed.activity);
+    activityLog = act.merged;
+    saveActivity();
+    if (act.changedRemote) shouldPush = true;
+  } else if (Object.keys(activityLog).length) {
+    shouldPush = true;
+  }
+  if (remoteParsed.forms) {
+    const fm = mergeFormJudgements(formJudgements, remoteParsed.forms);
+    formJudgements = fm.merged;
+    saveFormJudgements();
+    if (fm.changedRemote) shouldPush = true;
+  } else if (Object.keys(formJudgements).length) {
+    shouldPush = true;
+  }
 
   if (remoteParsed.rules && typeof remoteParsed.rules === 'object') {
     const remoteRuleTs = Date.parse(remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || '') || 0;
@@ -257,6 +278,8 @@ function buildDataPayload() {
     },
     updatedAt: nowIso(),
     wordCount: words.filter(w => !w.deleted).length,
+    activity: activityLog,
+    forms: formJudgements,
     packed: packWords(words)
   };
 }
@@ -305,6 +328,7 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
 
     await syncPromptCloud(true);
     await flushStoryOutbox();
+    await flushEventOutbox();
 
     hasUnsyncedCloud = false;
     saveLocal(false);

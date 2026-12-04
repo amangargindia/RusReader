@@ -6,6 +6,12 @@ function isDemoDataset(list) {
   return live.length > 0 && live.every(w => w.source === 'demo');
 }
 
+function earliestDate(a, b) {
+  if (!a) return b || '';
+  if (!b) return a;
+  return a < b ? a : b;
+}
+
 function mergeSingleWord(localW, remoteW) {
   const lTs = Date.parse(localW.updatedAt || '') || 0;
   const rTs = Date.parse(remoteW.updatedAt || '') || 0;
@@ -44,7 +50,14 @@ function mergeSingleWord(localW, remoteW) {
     lastStoryAt: [primary.lastStoryAt || '', secondary.lastStoryAt || ''].sort().pop(),
     learningStartedAt: primary.learningStartedAt || secondary.learningStartedAt,
     reviewCount: Math.max(primary.reviewCount || 0, secondary.reviewCount || 0),
-    queuedAt: primary.queuedAt || secondary.queuedAt || ''
+    queuedAt: primary.queuedAt || secondary.queuedAt || '',
+    // Milestones: earliest "first" dates, latest "last" dates, largest counters (statusAt follows the status)
+    firstSeenAt: earliestDate(primary.firstSeenAt, secondary.firstSeenAt),
+    firstKnownAt: earliestDate(primary.firstKnownAt, secondary.firstKnownAt),
+    matureAt: earliestDate(primary.matureAt, secondary.matureAt),
+    lastLapseAt: [primary.lastLapseAt || '', secondary.lastLapseAt || ''].sort().pop(),
+    maxInterval: Math.max(primary.maxInterval || 0, secondary.maxInterval || 0),
+    relapses: Math.max(primary.relapses || 0, secondary.relapses || 0)
   });
 }
 

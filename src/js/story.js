@@ -85,27 +85,46 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = []) {
   return { rawStory, usage: data.usage };
 }
 
-// One surgical pass for learning words the story never used: the model gets the numbered sentence list and
-// replies with a few "@@ REPLACE n" / "@@ INSERT AFTER n" blocks; the app applies them to its own copy.
-// Kept only if fewer words are missing, no learning word the story already used is lost, and the length
-// and GR checks still pass. Returns null when there is nothing to fix or the patch is not kept.
-async function repairMissingLearningWords(plan, rawStory, parsedStory, sig, onStatus) {
+// One surgical pass for two problems: learning words the story never used, and sentences that use words outside
+// your lists without declaring them (vocabcheck.js). The model gets the numbered sentence list and replies with a
+// few "@@ REPLACE n" / "@@ INSERT AFTER n" blocks; the app applies them to its own copy, so unnamed sentences stay
+// exactly as they were. Kept only if it fixes something, loses no learning word the story used, passes the length
+// and GR checks, and adds at most one new off-list word per missing word it fixed. Otherwise returns null.
+async function repairStory(plan, rawStory, parsedStory, sig, onStatus, vocab) {
   const learn = (plan.activeLearning || []).filter(w => w && w.word);
-  if (!learn.length || !parseInterlinearBlocks(parsedStory.body).isInterlinear) return null;
+  const oldBlocks = parseInterlinearBlocks(parsedStory.body);
+  if (!oldBlocks.isInterlinear) return null;
   const hitsBefore = countLearningHits(extractTargetOnlyText(parsedStory.body), learn);
   const missing = learn.filter(w => !hitsBefore[w.id]);
-  if (!missing.length) return null;
 
-  const nBlocks = parseInterlinearBlocks(parsedStory.body).blocks.length;
-  const maxEdits = Math.min(8, missing.length * 2);
+  const nBlocks = oldBlocks.blocks.length;
   const maxReplace = Math.max(1, Math.floor(nBlocks * 0.2));
-  const list = missing.map(w => `- ${w.word}${w.pos ? ` (${w.pos})` : ''}${w.meaning ? ` — ${shortGloss(w.meaning)}` : ''}`).join('\n');
-  if (onStatus) onStatus(`Adding ${missing.length} missing word${missing.length > 1 ? 's' : ''}...`);
+  // Sentences with undeclared off-list words, the ones with the most such words first
+  const offByBlock = {};
+  (vocab ? vocab.undeclared : []).forEach(r => r.blocks.forEach(n => { (offByBlock[n] = offByBlock[n] || []).push(r); }));
+  const offBlocks = Object.keys(offByBlock).map(Number)
+    .sort((x, y) => offByBlock[y].length - offByBlock[x].length || x - y).slice(0, maxReplace);
+  if (!missing.length && !offBlocks.length) return null;
 
-  const ask = `The story is good: keep it. But ${missing.length === 1 ? 'this learning word is' : 'these learning words are'} not used anywhere in it:
-${list}
+  const maxEdits = Math.min(10, missing.length * 2 + offBlocks.length);
+  const parts = [];
+  if (missing.length) {
+    parts.push(`${missing.length === 1 ? 'This learning word is' : 'These learning words are'} not used anywhere in it:
+${missing.map(w => `- ${w.word}${w.pos ? ` (${w.pos})` : ''}${w.meaning ? ` — ${shortGloss(w.meaning)}` : ''}`).join('\n')}
+Use each one at least twice in total, in whatever forms fit, tagged [[like this]].`);
+  }
+  if (offBlocks.length) {
+    parts.push(`${offBlocks.length === 1 ? 'This sentence uses' : 'These sentences use'} words that are not on the lists and were not declared:
+${offBlocks.map(n => `- sentence ${n}: ${offByBlock[n].map(r => `«${r.form}»${r.lemma ? ` (${r.lemma}${r.meaning ? `, ${r.meaning}` : ''})` : ''}`).join(', ')}`).join('\n')}
+REPLACE each of these sentences with one that says the same thing using only allowed words (learning, known and free grammar words).`);
+  }
+  if (onStatus) onStatus(missing.length ? `Adding ${missing.length} missing word${missing.length > 1 ? 's' : ''}...` : `Fixing ${offBlocks.length} off-list sentence${offBlocks.length > 1 ? 's' : ''}...`);
 
-Fix ONLY that, with the smallest possible change. Do NOT rewrite, resend or reorder the story. Here are its sentence blocks, numbered:
+  const ask = `The story is good: keep it. Fix ONLY the problems below, with the smallest possible change. Do NOT rewrite, resend or reorder the story.
+
+${parts.join('\n\n')}
+
+Here are the story's sentence blocks, numbered:
 ${numberedStoryOutline(parsedStory.body)}
 
 Reply with edits only, nothing else, in this exact format:
@@ -119,12 +138,11 @@ GR: <grammar notes in English>
 EN: <translation>
 GR: <grammar notes in English>
 
-- REPLACE <n> swaps block n for a version that naturally uses a missing word. Keep its meaning and plot role, and keep every [[learning]] word it already had.
+- REPLACE <n> swaps block n for a better version. Keep its meaning and plot role, and keep every [[learning]] word it already had.
 - INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).
-- Prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change to an existing sentence reads better.
-- Use each missing word at least twice in total, in whatever forms fit, tagged [[like this]].
+- For a missing word, prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change reads better.
 - At most ${maxEdits} edits and at most ${maxReplace} REPLACE edits. The same vocabulary, tagging and GR rules as before apply.
-- If an edit needs a word outside the lists, end with one line: Off-list words: word1, word2`;
+- If an edit still needs a word outside the lists, end with one line: Off-list words: word1, word2`;
 
   const res = await callLlmOnce(plan, sig, '', [
     { role: 'assistant', content: rawStory },
@@ -133,10 +151,9 @@ GR: <grammar notes in English>
   if (!res.rawStory) return null;
   const patch = parseRepairPatch(res.rawStory);
   // A REPLACE must keep every learning word the block it replaces already had
-  const oldBlocks = parseInterlinearBlocks(parsedStory.body).blocks;
   const edits = patch.edits.filter(e => {
-    if (e.op !== 'replace' || !oldBlocks[e.at - 1]) return true;
-    const had = countLearningHits(oldBlocks[e.at - 1].target, learn);
+    if (e.op !== 'replace' || !oldBlocks.blocks[e.at - 1]) return true;
+    const had = countLearningHits(oldBlocks.blocks[e.at - 1].target, learn);
     const has = countLearningHits(e.blocks.map(b => b.target).join('\n'), learn);
     return learn.every(w => !had[w.id] || has[w.id]);
   });
@@ -148,16 +165,27 @@ GR: <grammar notes in English>
   const missingAfter = learn.filter(w => !hitsAfter[w.id]);
   const lostWord = learn.some(w => hitsBefore[w.id] && !hitsAfter[w.id]);
   const quality = checkInterlinearQuality(applied.body, plan.storyLen);
-  if (missingAfter.length >= missing.length || lostWord || quality.tooShort || quality.grNotEnglish) return null;
+  if (missingAfter.length > missing.length || lostWord || quality.tooShort || quality.grNotEnglish) return null;
 
   const offList = parsedStory.offListWords.slice();
   patch.offListWords.forEach(w => { if (offList.indexOf(w) === -1) offList.push(w); });
+  // Off-list words before and after (new forms in the patch are judged too; anything unjudged counts as off-list)
+  let vocabAfter = null;
+  if (vocab) vocabAfter = await checkStoryVocabulary(learn, applied.body, offList, sig, true);
+  const bad = v => (v ? v.offListTokens + v.unresolvedTokens : 0);
+  const fixedMissing = missing.length - missingAfter.length;
+  const fixedOff = vocab ? Math.max(0, bad(vocab) - bad(vocabAfter)) : 0;
+  if (!(fixedMissing > 0 || fixedOff > 0)) return null;
+  if (vocab && bad(vocabAfter) > bad(vocab) + fixedMissing) return null;
+
   return {
     parsedStory: { title: parsedStory.title, body: applied.body, offListWords: offList },
     quality,
+    vocab: vocabAfter,
     rawOutput: `${rawStory}\n\n--- Surgical repair (${applied.replaced} replaced, ${applied.inserted} inserted) ---\n${res.rawStory}`,
     usage: res.usage,
-    fixed: missing.length - missingAfter.length,
+    fixed: fixedMissing,
+    fixedOff,
     stillMissing: missingAfter.map(w => w.word),
     replaced: applied.replaced,
     inserted: applied.inserted
@@ -259,22 +287,36 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
       throw new Error(`Story fell short of minimum (${quality.targetWordCount}/${quality.minExpectedWords} ${cfg.language} words after ${maxQualityRetries} retries) — tallies unchanged. Try again.`);
     }
 
-    // Learning words the story never used are worked in with a few surgical edits (one pass)
+    // Off-list check (code finds suspects, the model judges them), then one surgical repair pass for
+    // missing learning words and undeclared off-list words. Neither can lose the story: on failure it is kept as is.
+    const setStatus = t => { btn1.textContent = t; };
     let repairNote = '';
     let historyRaw = rawStory;
+    let vocab = null;
     try {
-      const fix = await repairMissingLearningWords(plan, rawStory, parsedStory, sig, t => { btn1.textContent = t; });
+      setStatus('Checking vocabulary...');
+      vocab = await checkStoryVocabulary(plan.activeLearning, parsedStory.body, parsedStory.offListWords, sig, true);
+    } catch (err) {
+      if (storyCancelRequested) throw err;
+    }
+    try {
+      const fix = await repairStory(plan, rawStory, parsedStory, sig, setStatus, vocab);
       if (fix) {
         parsedStory = fix.parsedStory;
         quality = fix.quality;
         historyRaw = fix.rawOutput;
         usage = fix.usage || usage;
-        repairNote = ` • fixed ${fix.fixed} missing word${fix.fixed > 1 ? 's' : ''} (${fix.replaced} replaced, ${fix.inserted} added)`;
+        if (fix.vocab) vocab = fix.vocab;
+        const what = [];
+        if (fix.fixed) what.push(`${fix.fixed} missing word${fix.fixed > 1 ? 's' : ''}`);
+        if (fix.fixedOff) what.push(`${fix.fixedOff} off-list word${fix.fixedOff > 1 ? 's' : ''}`);
+        repairNote = ` • fixed ${what.join(' + ')} (${fix.replaced} replaced, ${fix.inserted} added)`;
       }
     } catch (err) {
       // A failed repair keeps the good story as it was, unless the person cancelled
       if (storyCancelRequested) throw err;
     }
+    lastVocabCheck = vocab;
 
     plan.title = parsedStory.title;
     commitPromptPlan(plan, parsedStory.body);
@@ -283,15 +325,16 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     lastOffListWords = parsedStory.offListWords;
 
     const wordCount = quality.targetWordCount;
+    const offInfo = vocab ? ` • off-list ${vocab.offList.length} (${vocab.rate}%)${vocab.undeclared.length ? `, ${vocab.undeclared.length} undeclared` : ''}` : '';
     const tokenInfo = usage && usage.total_tokens ? ` • ${usage.total_tokens} tok` : '';
-    const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab${repairNote}`;
+    const vocabInfo = ` • ${lastGeneratedLearningObjs.length} learn + ${lastGeneratedKnownObjs.length} known in DB vocab${offInfo}${repairNote}`;
 
-    showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, parsedStory.offListWords);
+    showStoryOutput(parsedStory.title, parsedStory.body, `${wordCount} ${cfg.language} words${vocabInfo}${tokenInfo}`, offListChipItems(vocab, parsedStory.offListWords));
     await recordStoryHistory({
       source: opts.source || 'generated', title: parsedStory.title, body: parsedStory.body, rawOutput: historyRaw,
       prompt: plan.prompt, model: cfg.llmModel || '', topic: (document.getElementById('inpTopic') || {}).value || '',
       requestedLength: plan.storyLen, learningObjs: lastGeneratedLearningObjs, knownObjs: lastGeneratedKnownObjs,
-      offList: parsedStory.offListWords, usage
+      offList: parsedStory.offListWords, usage, vocabCheck: summarizeVocabCheck(vocab), wordCount
     });
     result = { ok: true, title: parsedStory.title, words: wordCount, emailed: false, message: 'Story ready' };
 
@@ -350,12 +393,22 @@ function renderIntendedWordsHtml(list) {
         </div>`;
 }
 
+// offList: [{ word, meaning, declared }] (or plain words, from older callers)
+function renderOffListGlossaryHtml(items) {
+  if (!items || !items.length) return '';
+  return `<div class="divider-t" style="margin-top: 14px;">
+          <div class="text-xs font-semibold uppercase c-500" style="margin-bottom: 6px;">Other Words in This Story (${items.length})</div>
+          <ul style="padding-left: 18px; margin: 0;">${items.map(w => `<li><strong>${escapeHtml(w.word)}</strong>${w.meaning ? ` — ${escapeHtml(w.meaning)}` : ''}${w.declared ? '' : ' <span class="text-11 c-400">• not declared</span>'}</li>`).join('')}</ul>
+        </div>`;
+}
+
 function showStoryOutput(title, body, statusText, offList) {
+  lastOffListItems = (offList || []).map(x => (typeof x === 'string' ? { word: x, meaning: '', declared: true } : x)).filter(x => x && x.word);
   document.getElementById('storyTitle').textContent = title;
   document.getElementById('storyDeliveryStatus').textContent = statusText;
-  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body, lastGeneratedLearningObjs) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + appLinkHtml();
+  document.getElementById('storyBody').innerHTML = renderSimpleMarkdown(body, lastGeneratedLearningObjs) + renderIntendedWordsHtml(lastGeneratedLearningObjs) + renderOffListGlossaryHtml(lastOffListItems) + appLinkHtml();
   renderVocabAppendixPreview(lastGeneratedLearningObjs, lastGeneratedKnownObjs);
-  renderOffListChips(offList || []);
+  renderOffListChips(lastOffListItems);
   updateCoverPreviewImage(title, lastGeneratedLearningObjs);
   document.getElementById('storyOutputCard').classList.remove('hidden');
 }
@@ -370,7 +423,7 @@ function buildStoryPlainText() {
   return lines.join('\n');
 }
 
-function loadManualStoryToEpub() {
+async function loadManualStoryToEpub() {
   // A prompt built with "Build Prompt Only" is committed now that its story has arrived
   if (pendingManualPlan) commitManualPromptPlan(true);
   const txt = document.getElementById('manualStoryInput').value.trim();
@@ -401,18 +454,23 @@ function loadManualStoryToEpub() {
   lastGeneratedLearningObjs = learnIds.map(id => byId.get(id)).filter(w => w && !w.deleted).map(toLearnObj);
   lastGeneratedKnownObjs = collectUsedKnownWordsFromDb(targetOnly, lastGeneratedLearningObjs, []);
 
-  showStoryOutput(
-    lastGeneratedTitle,
-    lastGeneratedStory,
-    `EPUB + Cover + DB Vocab (${lastGeneratedLearningObjs.length} learn, ${lastGeneratedKnownObjs.length} known) ready${recorded ? ' • tallies verified' : ''}`,
-    lastOffListWords
-  );
+  const status = `EPUB + Cover + DB Vocab (${lastGeneratedLearningObjs.length} learn, ${lastGeneratedKnownObjs.length} known) ready${recorded ? ' • tallies verified' : ''}`;
+  showStoryOutput(lastGeneratedTitle, lastGeneratedStory, status, lastOffListWords);
+  // Off-list check (the model judges suspects when a key is set); the story is already usable meanwhile
+  let vocab = null;
+  try {
+    vocab = await checkStoryVocabulary(lastGeneratedLearningObjs, lastGeneratedStory, lastOffListWords, undefined, true);
+    lastVocabCheck = vocab;
+    showStoryOutput(lastGeneratedTitle, lastGeneratedStory, `${status} • off-list ${vocab.offList.length} (${vocab.rate}%)`, offListChipItems(vocab, lastOffListWords));
+  } catch (err) {
+    console.log('[vocab] check failed:', err && err.message);
+  }
   if (recorded) {
     recordStoryHistory({
       source: 'pasted', title: lastGeneratedTitle, body: lastGeneratedStory, rawOutput: txt,
       prompt: (document.getElementById('promptText') || {}).value || '', topic,
       requestedLength: getStoryLengthWords(), learningObjs: lastGeneratedLearningObjs, knownObjs: lastGeneratedKnownObjs,
-      offList: lastOffListWords
+      offList: lastOffListWords, vocabCheck: summarizeVocabCheck(vocab), wordCount: countTargetWords(targetOnly)
     });
   }
   if (recorded) scheduleAutoSync(1500);
@@ -471,60 +529,60 @@ function renderGrammarSummaryHtml(summary, fmt) {
   return `<div class="grammar-summary"><h2>Grammar Summary</h2><ul>${summary.map(l => `<li>${fmt(l)}</li>`).join('')}</ul></div>`;
 }
 
-function renderOffListChips(offListArr) {
+// Off-list words as "+ word" chips. A word already in your sheet but still New is queued (Do Not Know);
+// a word not in it is added as a custom word with the meaning the check found.
+function renderOffListChips(items) {
   const wrap = document.getElementById('offListWrap');
   const box = document.getElementById('offListChips');
-  const existing = new Set(liveWords().map(w => w.word.toLowerCase()));
-  const candidates = (Array.isArray(offListArr) ? offListArr : [])
-    .filter(w => w && !existing.has(w.toLowerCase()));
+  const byWord = new Map();
+  liveWords().forEach(w => { const k = normLemma(w.word); if (!byWord.has(k)) byWord.set(k, w); });
+  const candidates = (Array.isArray(items) ? items : [])
+    .map(x => (typeof x === 'string' ? { word: x, meaning: '' } : x))
+    .filter(x => x && x.word)
+    .filter(x => { const ex = byWord.get(normLemma(x.word)); return !ex || ex.status === 'new'; });
 
   if (!candidates.length) {
     wrap.classList.add('hidden');
     return;
   }
-  box.innerHTML = candidates.map(w => `
-        <button type="button" data-word="${escapeHtml(w)}" onclick="quickAddOffList(this)" class="btn btn-xs btn-outline" style="border-radius: 9999px;">
-          + ${escapeHtml(w)}
+  box.innerHTML = candidates.map(x => `
+        <button type="button" data-word="${escapeHtml(x.word)}" data-meaning="${escapeHtml(x.meaning || '')}" onclick="quickAddOffList(this)" class="btn btn-xs btn-outline" style="border-radius: 9999px;">
+          + ${escapeHtml(x.word)}${x.meaning ? ` <span class="c-500">(${escapeHtml(shortGloss(x.meaning))})</span>` : ''}
         </button>
       `).join('');
   wrap.classList.remove('hidden');
 }
 
 function quickAddOffList(btn) {
+  withEventVia('offlist', () => quickAddOffListInner(btn));
+}
+
+function quickAddOffListInner(btn) {
   const wordVal = String(btn.dataset.word || '').trim();
+  const meaningVal = String(btn.dataset.meaning || '').trim();
   if (!wordVal) return;
-  const exists = liveWords().find(w => w.word.toLowerCase() === wordVal.toLowerCase());
-  if (exists) return showToast(`"${wordVal}" already exists`);
-  words.push(normalizeWord({
-    id: genWordId(),
-    rank: null,
-    word: wordVal,
-    meaning: '',
-    pos: '',
-    notes: 'Flagged off-list from reading',
-    exampleSentence: '',
-    status: 'dont_know',
-    queuedAt: nowIso(),
-    source: 'custom',
-    tally: 0,
-    reps: 0,
-    lapses: 0,
-    easeFactor: 2.5,
-    interval: 0,
-    nextReview: '',
-    lastSeen: '',
-    lastReviewed: '',
-    createdAt: todayStr(),
-    graduatedAt: '',
-    updatedAt: nowIso(),
-    deleted: false
-  }));
+  const exists = liveWords().find(w => normLemma(w.word) === normLemma(wordVal));
+  if (exists && exists.status !== 'new') return showToast(`"${wordVal}" is already ${exists.status}`);
+  if (exists) {
+    if (!exists.meaning && meaningVal) exists.meaning = meaningVal;
+    queueAsDontKnow(exists);
+  } else {
+    const w = normalizeWord({
+      id: genWordId(), rank: null, word: wordVal, meaning: meaningVal, pos: '', notes: 'Flagged off-list from reading',
+      exampleSentence: '', status: 'dont_know', queuedAt: nowIso(), source: 'custom', createdAt: todayStr(),
+      updatedAt: nowIso(), deleted: false
+    });
+    words.push(w);
+    statusShadow.set(w.id, w.status);
+    logWordEvent(w, 'add', { to: 'dont_know', detail: { source: 'offlist' } });
+    bumpActivity('added');
+  }
   refillLearningQueueFromDontKnow();
   saveLocal(true);
   btn.disabled = true;
   btn.textContent = `✓ ${wordVal}`;
   btn.className = 'pill pill-emerald';
-  showToast(`Added "${wordVal}" as custom word`);
+  showToast(exists ? `Queued "${wordVal}" to learn` : `Added "${wordVal}" as custom word`);
 }
 
 function copyFullPrompt() {

@@ -115,7 +115,7 @@ async function emailCurrentStoryToKindle() {
   if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
   try {
     const includeGlossary = document.getElementById('chkIncludeGlossary').checked;
-    const epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs);
+    const epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs, lastOffListItems);
     const safeName = transliterateToAsciiFilename(lastGeneratedTitle);
 
     await sendEpubBlobToKindle(epubBlob, safeName, lastGeneratedTitle);
@@ -168,7 +168,7 @@ async function sendTestKindleEmail() {
 async function shareOrDownloadKindle(mode = 'share') {
   if (!lastGeneratedStory) return showToast('Generate or paste a story first');
   const includeGlossary = document.getElementById('chkIncludeGlossary').checked;
-  const epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs);
+  const epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs, lastOffListItems);
   const safeName = transliterateToAsciiFilename(lastGeneratedTitle);
 
   if (mode === 'share' && typeof File !== 'undefined' && navigator.canShare) {

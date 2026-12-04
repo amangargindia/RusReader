@@ -15,7 +15,12 @@ function saveUndo(scope, wordObj) {
   if (btn) btn.classList.remove('hidden');
 }
 
+// Status changes made here are logged with via 'undo' (progress.js)
 function undoLastAction(scope) {
+  return withEventVia('undo', () => undoLastActionInner(scope));
+}
+
+function undoLastActionInner(scope) {
   const snap = undoSnapshot[scope];
   if (!snap) return;
   const target = words.find(w => w.id === snap.wordId);
@@ -90,7 +95,12 @@ function renderSortCard() {
   document.getElementById('sortAnswerWrap').classList.toggle('hidden', !shouldShow);
 }
 
+// Status changes made here are logged with via 'sort' (progress.js)
 function sortDecision(action) {
+  return withEventVia('sort', () => sortDecisionInner(action));
+}
+
+function sortDecisionInner(action) {
   const newWords = activeWords()
     .filter(w => w.status === 'new')
     .sort((a, b) => (a.rank || 999999) - (b.rank || 999999));
@@ -108,6 +118,7 @@ function sortDecision(action) {
   if (action === 'learning') {
     // "Do Not Know": the word joins the queue and moves into Learning as soon as a slot is free
     saveUndo('sort', w);
+    bumpActivity('sorted');
     queueAsDontKnow(w);
     const promoted = refillLearningQueueFromDontKnow();
     isSortRevealed = false;
@@ -118,6 +129,7 @@ function sortDecision(action) {
       : `"${w.word}" queued (Do Not Know: ${queued} waiting, learning ${cfg.learningCap}/${cfg.learningCap})`);
   } else if (action === 'known') {
     saveUndo('sort', w);
+    bumpActivity('sorted');
     w.status = 'known';
     w.reps = cfg.gradReps;
     w.interval = 7;
@@ -132,7 +144,12 @@ function sortDecision(action) {
   renderWordList();
 }
 
+// Status changes made here are logged with via 'custom' (progress.js)
 function addCustomWord() {
+  return withEventVia('custom', () => addCustomWordInner());
+}
+
+function addCustomWordInner() {
   const wordVal = document.getElementById('customWord').value.trim();
   const meaningVal = document.getElementById('customMeaning').value.trim();
   const posVal = document.getElementById('customPos').value.trim();
@@ -176,6 +193,10 @@ function addCustomWord() {
     updatedAt: nowIso(),
     deleted: false
   }));
+  const justAdded = words[words.length - 1];
+  statusShadow.set(justAdded.id, justAdded.status);
+  logWordEvent(justAdded, 'add', { to: statusFinal, detail: { source: 'custom' } });
+  bumpActivity('added');
   if (statusFinal === 'dont_know') {
     const added = words[words.length - 1];
     added.status = 'dont_know';
@@ -284,9 +305,30 @@ function openWordEditor(wordId) {
     `Used in stories: <strong>${w.storyUses || 0}</strong> stories / ${w.storyHits || 0} occurrences${w.lastStoryAt ? ` (last ${escapeHtml(w.lastStoryAt)})` : ''}`,
     `Sent as a target but not used: <strong>${w.storyMisses || 0}×</strong>`,
     `While learning: <strong>${w.learnStoryUses || 0}</strong> stories / ${w.learnHits || 0} occurrences${w.learningStartedAt ? ` • learning since ${escapeHtml(w.learningStartedAt)}` : ''}`,
-    w.graduatedAt && w.learningStartedAt ? `Learned after <strong>${w.storiesToLearn || 0}</strong> stories in ${w.daysToLearn || 0} days (graduated ${escapeHtml(w.graduatedAt)})` : ''
+    w.graduatedAt && w.learningStartedAt ? `Learned after <strong>${w.storiesToLearn || 0}</strong> stories in ${w.daysToLearn || 0} days (graduated ${escapeHtml(w.graduatedAt)})` : '',
+    wordMilestoneLine(w)
   ].filter(Boolean).join('<br/>');
   document.getElementById('wordEditorCard').classList.remove('hidden');
+}
+
+// Dates in the word's life, oldest first: added → first met in a story → queued → learning → known → mature
+function wordMilestoneLine(w) {
+  const parts = [];
+  const add = (label, d) => { if (d) parts.push(`${label} ${escapeHtml(String(d).slice(0, 10))}`); };
+  add('added', w.createdAt);
+  add('first in a story', w.firstSeenAt);
+  add('queued', w.queuedAt);
+  add('learning', w.learningStartedAt);
+  add('first known', w.firstKnownAt);
+  add('mature', w.matureAt);
+  add('last missed', w.lastLapseAt);
+  const extra = [];
+  if (w.maxInterval) extra.push(`longest interval ${w.maxInterval}d`);
+  if (w.relapses) extra.push(`forgot after knowing ${w.relapses}×`);
+  if (w.statusAt) extra.push(`${escapeHtml(w.status)} since ${escapeHtml(w.statusAt)}`);
+  const d = wordDifficulty(w);
+  if (d) extra.push(`difficulty ${d}`);
+  return parts.length || extra.length ? `Milestones: ${parts.join(' → ')}${extra.length ? ` <span class="c-500">(${extra.join(' • ')})</span>` : ''}` : '';
 }
 
 function closeWordEditor() {
@@ -312,7 +354,12 @@ function confirmDeleteWord() {
   showToast(`Deleted "${w.word}" (tombstoned for cloud sync)`);
 }
 
+// Status changes made here are logged with via 'edit' (progress.js)
 function saveWordEdit() {
+  return withEventVia('edit', () => saveWordEditInner());
+}
+
+function saveWordEditInner() {
   if (!editingWordId) return;
   const w = words.find(x => x.id === editingWordId);
   if (!w) return closeWordEditor();

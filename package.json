@@ -4,7 +4,7 @@
   "description": "LexiMeter: comprehensible-input Russian reader with SRS and Kindle delivery",
   "scripts": {
     "build": "node tools/build.mjs",
-    "test": "node tools/build.mjs && node tests/selftest.cjs && node tests/features.cjs && node tests/e2e.cjs",
+    "test": "node tools/build.mjs && node tests/selftest.cjs && node tests/features.cjs && node tests/e2e.cjs && node tests/stress.cjs",
     "test:src": "node tests/selftest.cjs src/index.html"
   },
   "devDependencies": {

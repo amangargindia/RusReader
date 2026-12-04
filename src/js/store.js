@@ -23,7 +23,9 @@ function liveWords() {
 }
 
 function touchWord(w) {
-  if (w) w.updatedAt = nowIso();
+  if (!w) return;
+  w.updatedAt = nowIso();
+  noteWordChange(w);   // progress.js: status-change events and milestone dates
 }
 
 function normalizeWord(raw) {
@@ -37,6 +39,8 @@ function normalizeWord(raw) {
   const cnt = v => { const x = Number(v); return isFinite(x) && x > 0 ? Math.round(x) : 0; };
   const str = v => (v === undefined || v === null) ? '' : String(v).trim();
   const createdAt = raw.createdAt || today;
+  const date = v => { const s = str(v).slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''; };
+  const graduatedAt = raw.graduatedAt || (status === 'known' ? (raw.lastSeen || today) : '');
   return {
     id: raw.id ? String(raw.id) : genWordId(),
     rank: parsedRank,
@@ -56,7 +60,7 @@ function normalizeWord(raw) {
     lastSeen: str(raw.lastSeen),
     lastReviewed: str(raw.lastReviewed),
     createdAt,
-    graduatedAt: raw.graduatedAt || (status === 'known' ? (raw.lastSeen || today) : ''),
+    graduatedAt,
     updatedAt: raw.updatedAt || `${createdAt}T00:00:00.000Z`,
     deleted: raw.deleted === true || raw.deleted === 1 || raw.deleted === 'true' || raw.deleted === '1',
     priorityCount: cnt(raw.priorityCount),
@@ -72,7 +76,15 @@ function normalizeWord(raw) {
     daysToLearn: cnt(raw.daysToLearn),
     reviewCount: cnt(raw.reviewCount),
     queuedAt: status === 'dont_know' ? str(raw.queuedAt) : '',
-    headword: str(raw.headword)
+    headword: str(raw.headword),
+    statusAt: date(raw.statusAt),
+    firstSeenAt: date(raw.firstSeenAt),
+    // Words that were Known before this field existed: their graduation date is the best record we have
+    firstKnownAt: date(raw.firstKnownAt) || (status === 'known' ? date(graduatedAt) : ''),
+    matureAt: date(raw.matureAt),
+    lastLapseAt: date(raw.lastLapseAt),
+    maxInterval: Math.max(cnt(raw.maxInterval), cnt(raw.interval)),
+    relapses: cnt(raw.relapses)
   };
 }
 
@@ -138,6 +150,10 @@ function getSortedDontKnowQueue() {
 
 // Moves the oldest queued words into Learning while there are free slots. Returns the promoted words.
 function refillLearningQueueFromDontKnow() {
+  return withEventVia('queue', refillLearningQueueInner);
+}
+
+function refillLearningQueueInner() {
   const learningCount = activeWords().filter(w => w.status === 'learning').length;
   const freeSlots = Math.max(0, cfg.learningCap - learningCount);
   if (!freeSlots) return [];
@@ -295,9 +311,11 @@ function loadLocal() {
     words = createDemoWords();
   }
 
+  loadProgressState();
+  loadFormJudgements();
   hasUnsyncedCloud = safeGet(STORAGE_DIRTY) === '1';
   hasUnsyncedPrompt = safeGet(STORAGE_PROMPT_DIRTY) === '1';
-  if (refillLearningQueueFromDontKnow().length) hasUnsyncedCloud = true;
+  if (withEventVia('queue', refillLearningQueueFromDontKnow).length) hasUnsyncedCloud = true;
 }
 
 function markDirty() {

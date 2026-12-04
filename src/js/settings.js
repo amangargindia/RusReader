@@ -98,7 +98,12 @@ function applyProviderPreset() {
   }
 }
 
-async function saveCoreRules() {
+// Status changes made here are logged with via 'rules' (progress.js)
+function saveCoreRules() {
+  return withEventVia('rules', () => saveCoreRulesInner());
+}
+
+async function saveCoreRulesInner() {
   cfg.language = document.getElementById('cfgLang').value.trim() || 'Russian';
   cfg.learningCap = Math.max(1, parseInt(document.getElementById('cfgCap').value, 10) || 10);
   cfg.gradReps = Math.max(1, parseInt(document.getElementById('cfgGradReps').value, 10) || 3);
@@ -198,6 +203,7 @@ function resetDemo() {
   practiceAheadDoneIds.clear();
   sessionRequeueOrder.clear();
   words = createDemoWords();
+  rebuildStatusShadow();
   toggleResetConfirm(false);
   saveLocal(false);
   renderAllViews();

@@ -58,11 +58,19 @@ function buildStoryRecord(opts) {
     learningWords: learning,
     knownWords: known,
     otherWords: other,
-    usage: opts.usage || null
+    usage: opts.usage || null,
+    vocabCheck: opts.vocabCheck || null   // off-list check: tokens, rate, off-list words (declared or not)
   };
 }
 
 async function recordStoryHistory(opts) {
+  try {
+    // Daily activity: a story the daily job delivered on its own is counted apart from ones you made
+    bumpActivity(opts.source === 'daily' ? 'delivered' : 'stories');
+    const wc = opts.wordCount || countTargetWords(extractTargetOnlyText(opts.body || ''));
+    bumpActivity('storyWords', wc);
+    if (opts.vocabCheck) bumpActivity('offList', opts.vocabCheck.offListTokens || 0);
+  } catch (_) { /* counters never block saving the story */ }
   try {
     const list = loadStoryOutbox();
     list.push(buildStoryRecord(opts));

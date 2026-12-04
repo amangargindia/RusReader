@@ -183,7 +183,7 @@ function renderGlossaryItemsXhtml(list, withUsage = false) {
   }).join('\n        ');
 }
 
-function buildEpubPackage(title, mdText, learningWords, includeGlossary = true, knownWordsUsed = []) {
+function buildEpubPackage(title, mdText, learningWords, includeGlossary = true, knownWordsUsed = [], offListItems = []) {
   const langCode = getLangIsoCode(cfg.language);
   const uid = `urn:uuid:leximeter-${Date.now()}`;
   const modified = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -205,7 +205,12 @@ function buildEpubPackage(title, mdText, learningWords, includeGlossary = true, 
   if (includeGlossary && knownArr.length) {
     glossaryHtml = `\n    <div class="glossary-section">\n      <h2>Known Words Used (${knownArr.length})</h2>\n      <ul class="glossary">\n        ${renderGlossaryItemsXhtml(knownArr)}\n      </ul>${appLinkXhtml}\n    </div>`;
   }
-  const tailHtml = `${intendedHtml}${appLinkXhtml}${glossaryHtml}`;
+  // Words outside your lists that the story used, with meanings, so they don't stop you while reading
+  const offArr = (Array.isArray(offListItems) ? offListItems : []).filter(w => w && w.word);
+  const offHtml = offArr.length
+    ? `\n    <div class="intended-section">\n      <h2>Other Words in This Story (${offArr.length})</h2>\n      <ul class="glossary">\n        ${renderGlossaryItemsXhtml(offArr)}\n      </ul>\n    </div>`
+    : '';
+  const tailHtml = `${intendedHtml}${offHtml}${appLinkXhtml}${glossaryHtml}`;
 
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -363,6 +368,6 @@ hr { border: 0; border-top: 1px solid #ccc; margin: 1.5em 0; }
   return { blob: buildZipStore(entries), contentOpf, chapterXhtml };
 }
 
-function buildEpubBlob(title, mdText, learningWords, includeGlossary = true, knownWordsUsed = []) {
-  return buildEpubPackage(title, mdText, learningWords, includeGlossary, knownWordsUsed).blob;
+function buildEpubBlob(title, mdText, learningWords, includeGlossary = true, knownWordsUsed = [], offListItems = []) {
+  return buildEpubPackage(title, mdText, learningWords, includeGlossary, knownWordsUsed, offListItems).blob;
 }

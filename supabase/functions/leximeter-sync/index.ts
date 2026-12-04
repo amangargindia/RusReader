@@ -10,6 +10,9 @@
 //   POST { doc, content, baseUpdatedAt } -> { updatedAt }  or 409 { conflict: true } if another device wrote first
 //   POST { doc: "story", content }       -> { id }   saves one story + its word links (leximeter_stories, leximeter_story_words)
 //   GET  ?doc=stories                    -> { content: [stories, newest first] }
+//   POST { doc: "events", content: [...] } -> { saved }  word events (leximeter_word_events); malformed rows are skipped,
+//                                          ids already stored are ignored, so retries are safe
+//   GET  ?doc=events                     -> { content: [events, oldest first] }
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").toLowerCase();
@@ -27,6 +30,66 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 
 // token hash -> expiry (ms). Avoids calling GitHub on every request.
 const verified = new Map<string, number>();
+
+const EVENT_TYPES = ["status", "review", "milestone", "add"];
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function str(v: unknown, max: number): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  return String(v).slice(0, max);
+}
+
+function int(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(-1e9, Math.min(1e9, Math.round(n))) : null;
+}
+
+// App event → table row, or null if it is unusable (it is then skipped, not stored half-broken)
+function eventRow(e: Record<string, unknown>) {
+  if (!e || typeof e !== "object") return null;
+  const id = str(e.id, 120), wordId = str(e.wordId, 80), type = String(e.type || "");
+  const at = Date.parse(String(e.at || ""));
+  const day = String(e.day || "");
+  if (!id || !wordId || !EVENT_TYPES.includes(type) || !Number.isFinite(at) || !DAY_RE.test(day)) return null;
+  const ease = Number(e.ease);
+  const extra: Record<string, unknown> = {};
+  if (e.practice) extra.practice = 1;
+  if (e.detail && typeof e.detail === "object") Object.assign(extra, e.detail);
+  return {
+    client_id: id,
+    at: new Date(at).toISOString(),
+    day,
+    device_id: str(e.device, 40),
+    word_id: wordId,
+    word: str(e.word, 120) || "",
+    type,
+    via: str(e.via, 20),
+    from_status: str(e.from, 20),
+    to_status: str(e.to, 20),
+    grade: str(e.grade, 20),
+    outcome: str(e.outcome, 40),
+    interval_before: int(e.intervalBefore),
+    interval_after: int(e.interval),
+    ease: Number.isFinite(ease) && ease > 0 && ease < 100 ? Math.round(ease * 100) / 100 : null,
+    lapses: int(e.lapses),
+    reps: int(e.reps),
+    milestone: str(e.milestone, 40),
+    detail: Object.keys(extra).length ? extra : null,
+  };
+}
+
+// PostgREST returns at most 1,000 rows per request: read in pages
+async function readAll(table: string, order: string, ascending: boolean, max: number) {
+  const out: unknown[] = [];
+  for (let from = 0; from < max; from += 1000) {
+    const { data, error } = await db.from(table).select("*").order(order, { ascending }).range(from, from + 999);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -66,9 +129,10 @@ Deno.serve(async (req) => {
     if (req.method === "GET") {
       const doc = new URL(req.url).searchParams.get("doc") || "data";
       if (doc === "stories") {
-        const { data, error } = await db.from("leximeter_stories").select("*").order("created_at", { ascending: false }).limit(5000);
-        if (error) throw error;
-        return json({ content: data || [] });
+        return json({ content: await readAll("leximeter_stories", "created_at", false, 20000) });
+      }
+      if (doc === "events") {
+        return json({ content: await readAll("leximeter_word_events", "at", true, 500000) });
       }
       if (!DOCS.includes(doc)) return json({ error: "Unknown doc" }, 400);
       const { data, error } = await db.from("leximeter_docs").select("content, updated_at").eq("id", doc).maybeSingle();
@@ -79,6 +143,21 @@ Deno.serve(async (req) => {
     if (req.method === "POST") {
       const body = await req.json();
       const doc = String(body.doc || "");
+      if (doc === "events") {
+        if (!Array.isArray(body.content)) return json({ error: "Missing events" }, 400);
+        if (body.content.length > 1000) return json({ error: "Too many events in one request" }, 400);
+        const seen = new Set<string>();
+        const rows = body.content.map(eventRow).filter((r: { client_id: string } | null) => {
+          if (!r || seen.has(r.client_id)) return false;
+          seen.add(r.client_id);
+          return true;
+        });
+        if (rows.length) {
+          const { error } = await db.from("leximeter_word_events").upsert(rows, { onConflict: "client_id", ignoreDuplicates: true });
+          if (error) throw error;
+        }
+        return json({ saved: rows.length, skipped: body.content.length - rows.length });
+      }
       if (doc === "story") {
         const c = body.content;
         if (!c || typeof c !== "object" || !c.clientId || !c.storyMarkdown) return json({ error: "Missing story" }, 400);

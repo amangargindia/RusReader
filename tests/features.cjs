@@ -10,21 +10,36 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
 (async () => {
   const browser = await launch();
   const ctx = await browser.newContext();
-  let llmCalls = 0, repairCalls = 0, repairAsk = '';
+  let llmCalls = 0, repairCalls = 0, repairAsk = '', judgeCalls = 0, judgeAsk = '';
   let repairReply = null;   // null: insert two uses of each missing word after block 1; else the literal reply
+  // The judge: form → [lemma, kind, meaning]; forms not listed here get their own form as lemma
+  let judgeMap = { 'кота': ['кот', 'word', 'cat'], 'шел': ['идти', 'word', 'to go'], 'анна': ['анна', 'name', ''],
+    'людей': ['человек', 'word', 'person'], 'кошку': ['кошка', 'word', 'cat'], 'вижу': ['видеть', 'word', 'to see'] };
   await ctx.route('**/*', route => {
     const url = route.request().url();
     if (url.startsWith('file:')) return route.continue();
     if (url.includes('openai.com')) {
       const body = JSON.parse(route.request().postData());
       const last = body.messages[body.messages.length - 1].content;
+      if (/morphology/.test(body.messages[0].content)) {
+        judgeCalls++;
+        judgeAsk = last;
+        const results = [];
+        last.split('\n').forEach(l => {
+          const m = l.match(/^(\d+)\. (\S+) — /);
+          if (!m) return;
+          const j = judgeMap[m[2]] || [m[2], 'word', 'meaning of ' + m[2]];
+          results.push({ n: Number(m[1]), form: m[2], lemma: j[0], kind: j[1], meaning: j[2] });
+        });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }) });
+      }
       if (body.messages.length > 2 && /@@ REPLACE/.test(last)) {
         repairCalls++;
         repairAsk = last;
         const missing = (last.split('not used anywhere in it:\n')[1] || '').split('\n\n')[0].split('\n')
           .map(l => l.replace(/^- /, '').replace(/\s*[(—].*$/, '').trim()).filter(Boolean);
         const content = repairReply !== null ? repairReply : missing.map(w =>
-          `@@ INSERT AFTER 1\nЯ помню [[${w}]] и снова [[${w}]].\nEN: I remember the ${w} and the ${w} again.\nGR: "помню" is first person singular of "помнить".`).join('\n\n');
+          `@@ INSERT AFTER 1\nЭто [[${w}]], и это [[${w}]] тоже.\nEN: This is the ${w}, and this is the ${w} too.\nGR: "это" is a demonstrative pronoun.`).join('\n\n');
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content } }] }) });
       }
       llmCalls++;
@@ -81,7 +96,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const rep = await p.evaluate(() => {
     const blocks = parseInterlinearBlocks(lastGeneratedStory).blocks;
     return { blocks: blocks.length, original: blocks.filter(b => /^Мы идём в \[\[дом\]\]/.test(b.target)).length,
-      added: blocks.filter(b => /^Я помню/.test(b.target)).length, secondIsAdded: /^Я помню/.test(blocks[1].target),
+      added: blocks.filter(b => /^Это \[\[/.test(b.target)).length, secondIsAdded: /^Это \[\[/.test(blocks[1].target),
       hits: lastGeneratedLearningObjs.map(w => w.hits), status: document.getElementById('storyDeliveryStatus').textContent,
       misses: lastGeneratedLearningObjs.map(w => words.find(x => x.id === w.id).storyMisses || 0) };
   });
@@ -96,7 +111,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
       const story = '# T\n\n' + Array.from({ length: 10 }, (_, i) => `Мы видим [[дом]] номер ${i + 1}.\nEN: We see house ${i + 1}.\nGR: "дом" is accusative.`).join('\n\n');
       const plan = { prompt: 'p', storyLen: 20, activeLearning: [{ id: 'g1', word: 'дом', meaning: 'house' }, { id: 'g2', word: 'кошка', meaning: 'cat' }] };
       const parsed = extractTitleBodyAndOffList(story, 'T');
-      const fix = await repairMissingLearningWords(plan, story, parsed, undefined, null);
+      const fix = await repairStory(plan, story, parsed, undefined, null, null);
       return fix ? { kept: true, blocks: parseInterlinearBlocks(fix.parsedStory.body).blocks.map(b => b.target), replaced: fix.replaced, inserted: fix.inserted, off: fix.parsedStory.offListWords } : { kept: false };
     });
   };
@@ -205,9 +220,141 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const d = us.after.map((a, i) => a.map((v, j) => v - us.before[i][j]));
   ok(JSON.stringify(d) === JSON.stringify([[1, 2, 0], [1, 1, 0], [1, 2, 0], [0, 0, 1]]), 'Story usage recorded for all words (known, new, learning) and misses for unused targets', JSON.stringify(d));
 
+  // ---- Off-list check: the code finds suspects, the judge names lemmas, the code verifies (vocabcheck.js)
+  const useWords = () => p.evaluate(() => {
+    window.__savedWords = window.__savedWords || words;
+    words = [['дом', 'known'], ['человек', 'known'], ['идти', 'known'], ['видеть', 'known'], ['говорить', 'known'], ['друг', 'known'],
+      ['город', 'known'], ['большой', 'known'], ['дорога', 'learning']].map(([w, st], i) => normalizeWord({ id: `t${i}`, word: w, meaning: w === 'дорога' ? 'road' : '', status: st }));
+    rebuildStatusShadow();
+  });
+  await useWords();
+  await p.evaluate(() => { formJudgements = {}; });
+  const j0 = judgeCalls;
+  const vc = await p.evaluate(async () => {
+    const learn = [words.find(w => w.word === 'дорога')];
+    const body = 'Мы видим [[дорогу]] и кота.\nEN: We see the road and a cat.\nGR: "кота" accusative.\n\n' +
+      'Он шёл домой.\nEN: He walked home.\nGR: past tense.\n\n— Анна говорит с другом.\nEN: Anna talks with a friend.\nGR: instrumental.\n\n' +
+      'Людей много в городе, и Москва большая.\nEN: Many people in the city, and Moscow is big.\nGR: genitive.';
+    const before = detectOffList(body, learn, []);
+    const after = await checkStoryVocabulary(learn, body, [], undefined, true);
+    const again = await checkStoryVocabulary(learn, body, [], undefined, true);
+    return { before: before.unresolved.map(r => r.form).sort(), off: after.offList.map(r => `${r.form}>${r.lemma}:${r.meaning}`),
+      undeclared: after.undeclared.length, unresolved: after.unresolved.length, names: after.names, tokens: after.tokens,
+      again: again.offList.length, rate: after.rate, cache: Object.keys(formJudgements).sort() };
+  });
+  ok(JSON.stringify(vc.before) === JSON.stringify(['анна', 'кота', 'людей', 'шел']) && vc.off.join() === 'кота>кот:cat' && vc.undeclared === 1 &&
+    vc.unresolved === 0 && vc.names === 2 && vc.again === 1 && judgeCalls === j0 + 1 && vc.rate > 0,
+    'Undeclared off-list word found; irregular forms (шёл, людей) and names cleared by the judge; asked once (remembered)', JSON.stringify(vc) + ` judgeCalls=${judgeCalls - j0}`);
+
+  judgeMap = Object.assign({}, judgeMap, { 'кошку': ['дом', 'word', 'house'], 'роза': ['роза', 'name', ''] });
+  const liar = await p.evaluate(async () => {
+    const r = await checkStoryVocabulary([], 'Я вижу кошку.\nEN: I see a cat.\nGR: acc.\n\nЭто роза.\nEN: It is a rose.\nGR: nom.', [], undefined, true);
+    return { off: r.offList.map(x => `${x.form}>${x.lemma}`), unresolved: r.unresolved.map(x => x.form), names: r.names };
+  });
+  ok(liar.off.join() === 'кошку>кошку' && liar.unresolved.join() === 'роза' && liar.names === 0,
+    'Judge cannot clear an off-list word by naming an unrelated listed word, or call a lowercase word a name', JSON.stringify(liar));
+
+  const decl = await p.evaluate(() => {
+    const body = 'Мы видим кота.\nEN: We see a cat.\nGR: acc.';
+    const a = detectOffList(body, [], ['кот']);
+    words.push(normalizeWord({ id: 'tk', word: 'кот', status: 'known' }));
+    const b = detectOffList(body, [], []);
+    return { declared: a.offList.map(r => r.declared), undeclared: a.undeclared.length, afterLearning: b.offList.length + b.unresolved.length };
+  });
+  ok(decl.declared.join() === 'true' && decl.undeclared === 0 && decl.afterLearning === 0,
+    'Declared off-list words are not "undeclared"; a remembered form becomes allowed once you know the word', JSON.stringify(decl));
+
+  // ---- Off-list repair: only the offending sentence is replaced; swapping one off-list word for another is not a fix
+  await useWords();
+  const offFix = async reply => {
+    repairReply = reply;
+    return p.evaluate(async () => {
+      const learn = [words.find(w => w.word === 'дорога')];
+      const body = Array.from({ length: 10 }, (_, i) => i === 3 ? 'Мы видим [[дорогу]] и кота.\nEN: We see the road and a cat.\nGR: acc.'
+        : 'Мы видим [[дорогу]] и дом.\nEN: We see the road and the house.\nGR: acc.').join('\n\n');
+      const plan = { prompt: 'p', storyLen: 20, activeLearning: learn };
+      const parsed = extractTitleBodyAndOffList('# T\n\n' + body, 'T');
+      const vocab = await checkStoryVocabulary(learn, parsed.body, [], undefined, true);
+      const fix = await repairStory(plan, '# T\n\n' + body, parsed, undefined, null, vocab);
+      return fix ? { kept: true, fixedOff: fix.fixedOff, replaced: fix.replaced, off: fix.vocab.offList.length,
+        blocks: parseInterlinearBlocks(fix.parsedStory.body).blocks.map(b => b.target) } : { kept: false, undeclared: vocab.undeclared.length };
+    });
+  };
+  const r0 = repairCalls;
+  const goodFix = await offFix('@@ REPLACE 4\nМы видим [[дорогу]] и друга.\nEN: We see the road and a friend.\nGR: "друга" is accusative of "друг".');
+  const swapFix = await offFix('@@ REPLACE 4\nМы видим [[дорогу]] и собаку.\nEN: We see the road and a dog.\nGR: acc.');
+  ok(goodFix.kept && goodFix.fixedOff === 1 && goodFix.off === 0 && goodFix.replaced === 1 && goodFix.blocks[3] === 'Мы видим [[дорогу]] и друга.' &&
+    goodFix.blocks.filter(b => b === 'Мы видим [[дорогу]] и дом.').length === 9 && /sentence 4: «кота» \(кот, cat\)/.test(repairAsk),
+    'Undeclared off-list sentence replaced surgically (other 9 sentences untouched)', JSON.stringify(goodFix));
+  ok(!swapFix.kept && repairCalls === r0 + 2, 'A patch that swaps one off-list word for another is rejected', JSON.stringify(swapFix));
+  repairReply = null;
+
+  // ---- Progress: review / status events, milestones, daily activity, undo (progress.js)
+  const prog = await p.evaluate(() => {
+    words = [normalizeWord({ id: 'p1', word: 'утро', status: 'learning', learningStartedAt: '2026-11-20' }),
+      normalizeWord({ id: 'p2', word: 'вода', status: 'known', interval: 10, firstKnownAt: '2026-10-01' }),
+      normalizeWord({ id: 'p3', word: 'день', status: 'known', interval: 20, easeFactor: 2.5 }),
+      normalizeWord({ id: 'p4', word: 'жизнь', status: 'learning', learningStartedAt: '2026-11-25' })];
+    rebuildStatusShadow();
+    eventOutbox = []; activityLog = {};
+    const rate = (id, grade) => { currentReviewCard = words.find(w => w.id === id); isCardFlipped = true; rateCard(grade); };
+    rate('p1', 'graduate');
+    rate('p2', 'again');
+    rate('p3', 'good');
+    rate('p4', 'graduate');
+    undoLastAction('review');
+    const t = todayStr(), by = id => words.find(w => w.id === id);
+    return { events: eventOutbox.map(e => `${e.wordId}:${e.type}:${e.via}:${e.from || ''}>${e.to || ''}${e.grade ? ':' + e.grade : ''}${e.milestone ? ':' + e.milestone : ''}`),
+      act: activityByDay()[t], p1: [by('p1').firstKnownAt === t, by('p1').statusAt === t], p2: [by('p2').relapses, by('p2').lastLapseAt === t, by('p2').firstKnownAt],
+      p3: [by('p3').matureAt === t, by('p3').maxInterval], p4: by('p4').status, stats: computeProgressStats().counts };
+  });
+  const ev = prog.events.join(' | ');
+  ok(/p1:review:review:learning>known:graduate/.test(ev) && /p1:status:review:learning>known/.test(ev) && /p2:status:review:known>learning/.test(ev) &&
+    /p3:milestone:review:>:mature/.test(ev) && /p4:status:undo:known>learning/.test(ev) && prog.events.filter(e => /:review:review:/.test(e)).length === 4,
+    'Every review and status change is logged as an event (with what caused it), including undo', ev);
+  ok(prog.act.reviews === 4 && prog.act.again === 1 && prog.act.learned === 2 && prog.p1.every(Boolean) && prog.p2[0] === 1 && prog.p2[1] && prog.p2[2] === '2026-10-01' &&
+    prog.p3[0] && prog.p3[1] >= 21 && prog.p4 === 'learning' && prog.stats.learnedAll === 1,
+    'Milestones: first known, relapse, last lapse, mature, longest interval; undo is not counted as learned', JSON.stringify(prog));
+
+  const pure = await p.evaluate(() => {
+    const st = computeStreaks({ '2026-01-01': { reviews: 1 }, '2026-01-02': { sorted: 1 }, '2026-01-03': { delivered: 1 },
+      '2026-01-04': { stories: 1 }, '2026-01-05': { reviews: 2 } }, '2026-01-06');
+    const st2 = computeStreaks({ '2026-01-05': { reviews: 1 }, '2026-01-06': { reviews: 1 } }, '2026-01-06');
+    const A = { d1: { '2026-01-01': [3, 1] } }, B = { d1: { '2026-01-01': [2, 2] }, d2: { '2026-01-01': [5], 'bad-day': [1] }, 'x y': {} };
+    const ab = mergeActivityLogs(A, B), ba = mergeActivityLogs(B, A), again = mergeActivityLogs(ab.merged, ab.merged);
+    const n = normalizeWord({ word: 'x', status: 'known', graduatedAt: '2026-01-05', interval: 9, matureAt: 'garbage' });
+    const m = mergeSingleWord(
+      normalizeWord({ id: 'm', word: 'm', firstKnownAt: '2026-02-01', relapses: 1, lastLapseAt: '2026-03-01', updatedAt: '2026-05-01T00:00:00Z' }),
+      normalizeWord({ id: 'm', word: 'm', firstKnownAt: '2026-01-01', relapses: 2, lastLapseAt: '2026-04-01', matureAt: '2026-02-02', updatedAt: '2026-04-01T00:00:00Z' }));
+    const rt = unpackWords(packWords([m]))[0];
+    return { st, st2, ab: JSON.stringify(ab.merged), same: JSON.stringify(ab.merged) === JSON.stringify(ba.merged), idem: !again.changedLocal && !again.changedRemote,
+      n: [n.firstKnownAt, n.maxInterval, n.matureAt], m: [m.firstKnownAt, m.relapses, m.lastLapseAt, m.matureAt], rt: [rt.firstKnownAt, rt.relapses, rt.lastLapseAt, rt.matureAt] };
+  });
+  ok(pure.st.current === 2 && pure.st.best === 2 && pure.st.activeDays === 4 && pure.st2.current === 2 && pure.st2.todayDone,
+    'Streaks: current (alive until the day ends), best, active days; a delivered-only day does not count', JSON.stringify([pure.st, pure.st2]));
+  ok(pure.ab === '{"d1":{"2026-01-01":[3,2]},"d2":{"2026-01-01":[5]}}' && pure.same && pure.idem,
+    'Daily activity merge is exact across devices (max per device), order-independent, idempotent, drops malformed data', pure.ab);
+  ok(pure.n.join() === '2026-01-05,9,' && pure.m.join() === '2026-01-01,2,2026-04-01,2026-02-02' && pure.rt.join() === pure.m.join(),
+    'Milestone fields: backfilled from old data, merged (earliest first-dates, latest last-dates, max counts), survive packing', JSON.stringify(pure));
+
+  const outCap = await p.evaluate(() => {
+    eventOutbox = [];
+    const w = { id: 'cap', word: 'cap' };
+    for (let i = 0; i < EVENT_OUTBOX_MAX + 250; i++) logWordEvent(w, 'review', { grade: 'good' });
+    saveEventOutbox(true);
+    const stored = JSON.parse(localStorage.getItem(STORAGE_EVENT_OUTBOX)).length;
+    const ids = new Set(eventOutbox.map(e => e.id)).size;
+    eventOutbox = []; saveEventOutbox(true);
+    return { stored, ids };
+  });
+  ok(outCap.stored === 3000 && outCap.ids === 3000, 'Event outbox keeps the newest 3,000 events with unique ids', JSON.stringify(outCap));
+
+  const statsUi = await p.evaluate(() => { words = window.__savedWords; rebuildStatusShadow(); switchTab('stats'); return document.getElementById('statsBody').textContent; });
+  ok(/day streak/.test(statsUi) && /Hardest words/.test(statsUi) && /Last 14 days/.test(statsUi), 'Stats tab renders', statsUi.slice(0, 120));
+
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
-  ok(tabs === 'Read,Sort,Review,Setup', 'Tabs: Read, Sort, Review, Setup', tabs);
+  ok(tabs === 'Read,Sort,Review,Stats,Setup', 'Tabs: Read, Sort, Review, Stats, Setup', tabs);
 
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   await browser.close();

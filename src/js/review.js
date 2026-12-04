@@ -166,6 +166,7 @@ function applyCardRating(w, rating, today, isPracticeAhead) {
   w.reviewCount = (w.reviewCount || 0) + 1;
   if (rating === 'again') {
     w.lapses = (w.lapses || 0) + 1;
+    w.lastLapseAt = today;
     w.easeFactor = Math.max(1.3, +((Number(w.easeFactor) || 2.5) - 0.2).toFixed(2));
     w.interval = 0;
     w.lastReviewed = '';
@@ -233,11 +234,23 @@ function applyCardRating(w, rating, today, isPracticeAhead) {
 
 function rateCard(rating) {
   if (!currentReviewCard || !isCardFlipped) return;
+  withEventVia('review', () => rateCardInner(rating));
+}
+
+function rateCardInner(rating) {
   const w = currentReviewCard;
   const today = todayStr();
 
   saveUndo('review', [w, getSortedDontKnowQueue()[0]]);
+  const before = { status: w.status, interval: w.interval || 0 };
   const outcome = applyCardRating(w, rating, today, practiceAheadMode);
+  // One event per review (any statistic about reviews can be rebuilt from these), plus the day's counters
+  logWordEvent(w, 'review', {
+    grade: rating, outcome, from: before.status, to: w.status, intervalBefore: before.interval, interval: w.interval || 0,
+    ease: Number(w.easeFactor) || 2.5, lapses: w.lapses || 0, reps: w.reps || 0, practice: practiceAheadMode ? 1 : 0
+  });
+  bumpActivity('reviews');
+  if (rating === 'again') bumpActivity('again');
   const pulled = outcome === 'graduated' ? refillLearningQueueFromDontKnow() : [];
 
   if (outcome === 'again' || outcome === 'again_kept_known') {

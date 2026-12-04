@@ -92,6 +92,7 @@
       <button type="button" data-tab="prompt" onclick="switchTab('prompt')" class="tab-btn active">Read</button>
       <button type="button" data-tab="sort" onclick="switchTab('sort')" class="tab-btn">Sort</button>
       <button type="button" data-tab="review" onclick="switchTab('review')" class="tab-btn">Review</button>
+      <button type="button" data-tab="stats" onclick="switchTab('stats')" class="tab-btn">Stats</button>
       <button type="button" data-tab="setup" onclick="switchTab('setup')" class="tab-btn">Setup</button>
     </nav>
 
@@ -452,6 +453,17 @@
       </div>
     </section>
 
+    <!-- ==================== TAB: PROGRESS & STATISTICS (progress.js) ==================== -->
+    <section id="tab-stats" class="tab-panel hidden stack-4">
+      <div class="card stack-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold">Progress</h2>
+          <button type="button" onclick="downloadProgressHistory()" class="btn btn-xs btn-outline">Download Full History (JSON)</button>
+        </div>
+        <div id="statsBody" class="stack-3"></div>
+      </div>
+    </section>
+
     <!-- ==================== TAB 4: IMPORT, LLM, KINDLE & CLOUD SYNC ==================== -->
     <section id="tab-setup" class="tab-panel hidden stack-4">
 
@@ -768,6 +780,8 @@
   <script src="js/prompt.js"></script>
   <script src="js/story.js"></script>
   <script src="js/history.js"></script>
+  <script src="js/vocabcheck.js"></script>
+  <script src="js/progress.js"></script>
   <script src="js/cover.js"></script>
   <script src="js/epub.js"></script>
   <script src="js/kindle.js"></script>

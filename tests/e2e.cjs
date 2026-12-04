@@ -45,16 +45,22 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   const TEST_KEYS = { llmKey: 'sk-test', gistToken: 'test-token-0123456789abcdef', kindleWebhookUrl: 'https://cloud.activepieces.com/api/v1/webhooks/test', vocabLimit: 0 };
   await ctx.addInitScript(k => { window.__LEXI_OVERRIDES = k; }, TEST_KEYS);
   // In-memory stand-in for the leximeter-sync edge function: GET ?doc=, POST {doc, content, baseUpdatedAt} (compare-and-set)
-  const cloud = { docs: {}, writes: 0, beforeWrite: null, stories: [] };
+  const cloud = { docs: {}, writes: 0, beforeWrite: null, stories: [], events: new Map() };
   let stampN = 0;
   const cloudHandler = (req, readOnly) => {
     if (req.headers()['x-lexi-token'] !== TEST_KEYS.gistToken) return { status: 401, body: { error: 'bad token' } };
     if (req.method() === 'GET') {
-      const d = cloud.docs[new URL(req.url()).searchParams.get('doc')];
+      const docName = new URL(req.url()).searchParams.get('doc');
+      if (docName === 'events') return { status: 200, body: { content: [...cloud.events.values()] } };
+      const d = cloud.docs[docName];
       return { status: 200, body: { content: d ? d.content : null, updatedAt: d ? d.updatedAt : null } };
     }
     if (readOnly) return { status: 200, body: {} };
     const b = JSON.parse(req.postData());
+    if (b.doc === 'events') {
+      b.content.forEach(e => { if (!cloud.events.has(e.id)) cloud.events.set(e.id, e); });
+      return { status: 200, body: { saved: b.content.length } };
+    }
     if (b.doc === 'story') {
       if (!cloud.stories.some(x => x.clientId === b.content.clientId)) cloud.stories.push(b.content);
       return { status: 200, body: { id: cloud.stories.length } };
@@ -84,6 +90,11 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
     }
     if (url.includes('openai.com')) {
       const body = JSON.parse(req.postData());
+      if (/morphology/.test(body.messages[0].content)) {   // off-list judge: every form is its own unlisted word
+        const results = body.messages[1].content.split('\n').map(l => l.match(/^(\d+)\. (\S+) — /)).filter(Boolean)
+          .map(m => ({ n: Number(m[1]), form: m[2], lemma: m[2], kind: 'word', meaning: 'm' }));
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }) });
+      }
       const prompt = body.messages[1].content;
       llmPrompts.push(prompt);
       const learn = (prompt.match(/LEARNING WORDS —[^\n]*\n([^\n]*)/) || [])[1] || '';
@@ -337,11 +348,12 @@ fs.writeFileSync(csvPath, rows.join('\r\n'));
   if (scanMs > 1500) { console.log('FAIL usage scan too slow'); process.exitCode = 1; }
 
   // ---- story history: every generated / daily / pasted story reached the cloud, linked to its word ids
-  const hist = cloud.stories.map(x => ({ source: x.source, learn: x.learningWords.length, ids: x.learningWords.every(w => w.id && w.word), blocks: x.blocks.length, summary: x.grammarSummary.length, prompt: x.prompt.length > 100 }));
+  const hist = cloud.stories.map(x => ({ source: x.source, learn: x.learningWords.length, ids: x.learningWords.every(w => w.id && w.word), blocks: x.blocks.length, summary: x.grammarSummary.length, prompt: x.prompt.length > 100,
+    vocab: !!(x.vocabCheck && x.vocabCheck.tokens > 0 && Array.isArray(x.vocabCheck.offList)) }));
   console.log('HISTORY', JSON.stringify(hist));
   const outboxLeft = await page.evaluate(() => loadStoryOutbox().length);
   if (!hist.length || !hist.some(h => h.source === 'daily') || !hist.some(h => h.source === 'pasted') ||
-      !hist.every(h => h.ids && h.blocks > 0) || !hist.filter(h => h.source !== 'pasted').every(h => h.summary === 2 && h.prompt) || outboxLeft) {
+      !hist.every(h => h.ids && h.blocks > 0 && h.vocab) || !hist.filter(h => h.source !== 'pasted').every(h => h.summary === 2 && h.prompt) || outboxLeft) {
     console.log('FAIL story history', outboxLeft); process.exitCode = 1;
   }
   console.log('EXTERNAL hosts (all mocked)', [...external]);

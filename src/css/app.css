@@ -172,7 +172,7 @@ code {
 /* Tabs */
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   background: #e4e4e7;
@@ -500,3 +500,18 @@ body.eink .float-sync { display: none !important; }
 .grammar-summary li { font-size: 12px; line-height: 1.45; margin-bottom: 5px; }
 .gloss { font-size: 0.78em; color: #71717a; font-style: italic; }
 body.eink .gloss { color: #000000 !important; }
+
+/* ---- Stats tab (progress.js): plain blocks and tables so it reads well on E-Ink ---- */
+.stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 560px) { .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.stat-tile { border: 1px solid #d4d4d8; border-radius: 8px; padding: 8px 10px; }
+.stat-val { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #52525b; }
+.stat-sub { font-size: 11px; color: #71717a; margin-top: 2px; }
+.stat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.stat-table th, .stat-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid #e4e4e7; }
+.stat-table th { font-weight: 600; color: #52525b; }
+.stat-bar { display: inline-block; height: 8px; background: #3f3f46; vertical-align: middle; }
+.stat-list { padding-left: 18px; margin: 4px 0 0 0; font-size: 13px; }
+.stat-list li { margin-bottom: 3px; }
+.section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; color: #52525b; margin: 6px 0 4px 0; }

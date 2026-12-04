@@ -177,6 +177,7 @@ function recordStoryUsage(targetOnlyBody, learnIds, knownIds) {
       return;
     }
     hitsMap[w.id] = hits;
+    if (!w.firstSeenAt) w.firstSeenAt = today;
     w.tally = (w.tally || 0) + 1;
     w.lastSeen = today;
     w.storyUses = (w.storyUses || 0) + 1;

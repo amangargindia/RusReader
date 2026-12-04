@@ -242,7 +242,12 @@ function planPromptSession(reuseLastBatch = false) {
   };
 }
 
+// Status changes made here are logged with via 'story' (progress.js)
 function commitPromptPlan(plan, verifiedStoryBody = null) {
+  return withEventVia('story', () => commitPromptPlanInner(plan, verifiedStoryBody));
+}
+
+function commitPromptPlanInner(plan, verifiedStoryBody = null) {
   const today = todayStr();
   const byId = new Map(words.map(w => [w.id, w]));
   let verifiedKnownHits = 0;

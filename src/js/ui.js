@@ -27,6 +27,7 @@ function switchTab(tab) {
   });
   if (tab === 'sort') { renderSortCard(); renderWordList(); }
   if (tab === 'review') renderReviewCard();
+  if (tab === 'stats') renderStatsTab();
   if (tab === 'prompt') { updatePromptBadges(); refreshFixedPromptPreview(); }
 }
 
