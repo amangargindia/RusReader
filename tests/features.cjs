@@ -175,6 +175,20 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     return { applied: r.applied, targets: parseInterlinearBlocks(r.body).blocks.map(b => b.target) };
   });
   ok(cap.applied === 2 && cap.targets.join(',') === 'D,A,С1.,С2.,С3.,С4.', 'Replace limit and out-of-range edits enforced; INSERT AFTER 0 goes first', JSON.stringify(cap));
+  // Sentences with no learning word are reworked by the repair pass; untagged learning-word forms get tagged
+  repairReply = '@@ REPLACE 2\nМы идём в [[дом]].\nEN: We go into the house.\nGR: "дом" is accusative.\n\n@@ REPLACE 4\nТам [[дом]].\nEN: There is the house.\nGR: "дом" is nominative.';
+  const bare = await p.evaluate(async () => {
+    const story = '# T\n\n' + Array.from({ length: 10 }, (_, i) => i % 2 ? `Мы идём ${i}.\nEN: We go.\nGR: "идём" is present.` : `Мы видим [[дом]] ${i}.\nEN: We see a house.\nGR: "дом" is accusative.`).join('\n\n');
+    const learn = [{ id: 'g1', word: 'дом', meaning: 'house' }];
+    const plan = { prompt: 'p', storyLen: 20, activeLearning: learn };
+    const parsed = extractTitleBodyAndOffList(story, 'T');
+    const before = bareSentenceNumbers(parseInterlinearBlocks(parsed.body).blocks, learn);
+    const fix = await repairStory(plan, story, parsed, undefined, null, null);
+    const tagged = autoTagLearningWords('Утром мы идём по улице, а дома тихо.\nEN: x\nGR: y\n\nМы видим [[дом]].\nEN: x\nGR: y', [{ id: 'p', word: 'по' }, { id: (words.find(w => w.word === 'дом') || {}).id || 'd', word: 'дом' }]);
+    return { before, fixedBare: fix && fix.fixedBare, after: fix && bareSentenceNumbers(parseInterlinearBlocks(fix.parsedStory.body).blocks, learn), tagged };
+  });
+  ok(bare.before.join() === '2,4,6,8,10' && bare.fixedBare === 2 && bare.after.join() === '6,8,10', 'Repair reworks sentences that have no learning word', JSON.stringify(bare));
+  ok(/\[\[по\]\] улице/.test(bare.tagged) && /\[\[дома\]\] тихо/.test(bare.tagged) && /видим \[\[дом\]\]\./.test(bare.tagged) && !/\[\[\[\[/.test(bare.tagged), 'Untagged learning-word forms are tagged', bare.tagged);
   repairReply = null;
   const prompt = await p.evaluate(() => planPromptSession(true).prompt);
   ok(/168–192 Russian words/.test(prompt) && /fewer than 135 is rejected/.test(prompt), 'Prompt asks for 112–128% and accepts 90%');
@@ -224,7 +238,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
 
   // ---- Prompt: detailed case/declension notes, one length target, Grammar Summary
   const pr = await p.evaluate(() => planPromptSession(true).prompt);
-  ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|target \d+;/.test(pr) && (pr.match(/never fewer than 4\)/g) || []).length === 1, 'Prompt asks for case/declension notes once, without conflicting length targets');
+  ok(/declension/.test(pr) && /## Grammar Summary/.test(pr) && !/1\.15|target \d+;/.test(pr) && (pr.match(/never fewer than \d+\)/g) || []).length === 1 && /EVERY sentence must contain at least one learning word/.test(pr), 'Prompt asks for case/declension notes once, without conflicting length targets');
 
   // ---- All known words are sent, in a cache-friendly layout: everything stable in the system message
   const kw = await p.evaluate(() => {
@@ -258,7 +272,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
       xhtml: /\(book\)/.test(xhtml), effort: cfg.llmEffort, rulesEffort: buildRulesPayload().llmEffort,
       reps10: learningRepeatRange(250, 10, 7).lo, reps2: learningRepeatRange(250, 2, 7).lo, reps1: learningRepeatRange(1000, 1, 10).lo };
   });
-  ok(gl.html && gl.xhtml && gl.effort === 'medium' && gl.rulesEffort === 'medium' && gl.reps10 === 4 && gl.reps2 === 8 && gl.reps1 === 8, 'Learning-word glosses, effort slider, repeat range', JSON.stringify(gl));
+  ok(gl.html && gl.xhtml && gl.effort === 'medium' && gl.rulesEffort === 'medium' && gl.reps10 === 5 && gl.reps2 === 10 && gl.reps1 === 10, 'Learning-word glosses, effort slider, repeat range', JSON.stringify(gl));
 
   // ---- Story usage is recorded for every word in the list, not just the batch; unused targets get a miss
   const us = await p.evaluate(() => {

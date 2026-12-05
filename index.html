@@ -4749,6 +4749,32 @@ function bracketCreditHits(targetOnlyBody, learnWords) {
   }
   return extraHits;
 }
+
+// Wraps untagged forms of a learning word in the story's target lines in [[...]], so every occurrence is underlined
+// and glossed. A token that is also a form of a known word ("сам" for самый) is left alone. Returns the new text.
+function autoTagLearningWords(mdText, learnWords) {
+  var list = (learnWords || []).filter(function (w) {
+    return w && w.word;
+  });
+  if (!list.length) return mdText;
+  var parsed = parseInterlinearBlocks(mdText);
+  if (!parsed.isInterlinear) return mdText;
+  var changed = 0;
+  parsed.blocks.forEach(function (b) {
+    if (!b.target) return;
+    b.target = b.target.replace(/(\[\[[^\[\]\n]*\]\])|([a-zа-яё\u0400-\u04FF]+)/gi, function (m, tagged, word) {
+      if (tagged) return m;
+      var tok = normalizeRuToken(word);
+      if (!list.some(function (w) {
+        return tokenMatchesLemma(tok, lemmaStems(w.word));
+      })) return m;
+      if (isKnownWordForm(tok, list)) return m;
+      changed++;
+      return "[[".concat(word, "]]");
+    });
+  });
+  return changed ? serializeInterlinearBlocks(parsed.blocks, parsed.summary) : mdText;
+}
 function isKnownWordForm(tok, learnWords) {
   if (typeof activeWords !== 'function') return false;
   var learnIds = new Set((learnWords || []).map(function (w) {
@@ -4973,15 +4999,18 @@ function buildGrammarNoteRules(lang) {
   return ["7. GR: notes, WRITTEN STRICTLY IN ENGLISH. The reader is studying cases and declension, so be thorough. Quote Russian forms in \"quotes\" and separate items with \" \u2022 \". In every line cover:", "   - Every noun, pronoun and adjective NOT in the nominative: case and number; WHY this case (the preposition and its meaning, the governing verb, negation, a number/quantity, possession, time expression, direct/indirect object...); and the declension: nouns as 1st declension (-\u0430/-\u044F), 2nd (masc. zero ending, neuter -\u043E/-\u0435), 3rd (fem. -\u044C) or irregular, hard/soft stem, dictionary form \u2192 this ending; adjectives as hard/soft/mixed type with the ending; pronouns with their dictionary form.", "   - A nominative only when it teaches something (subject after the verb, after \"\u044D\u0442\u043E\", a predicate noun).", "   - Every verb: tense, person/number (gender in the past), aspect and why that aspect fits here, the aspect pair; 1st or 2nd conjugation for present/future forms; motion verbs: one-way vs. multi-directional.", "   - Spelling rules (e.g. no \"\u044B\" after \u043A/\u0433/\u0445/\u0436/\u0448/\u0447/\u0449) or mobile vowels when they explain an unexpected ending.", "   Example: GR: \"\u0432 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0435\" \u2014 Prepositional sg. after \"\u0432\" for location (where?); \"\u043C\u0430\u0433\u0430\u0437\u0438\u043D\" 2nd decl. masc., hard stem: \u043C\u0430\u0433\u0430\u0437\u0438\u043D \u2192 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0435 \u2022 \"\u043A\u0443\u043F\u0438\u043B\u0430\" \u2014 past fem. sg. (subject \"\u0410\u043D\u043D\u0430\"), perfective of \u043F\u043E\u043A\u0443\u043F\u0430\u0442\u044C/\u043A\u0443\u043F\u0438\u0442\u044C: one completed purchase \u2022 \"\u043D\u043E\u0432\u0443\u044E \u043A\u043D\u0438\u0433\u0443\" \u2014 Accusative sg. fem., direct object of \"\u043A\u0443\u043F\u0438\u043B\u0430\"; \"\u043A\u043D\u0438\u0433\u0430\" 1st decl. hard \u2192 \u043A\u043D\u0438\u0433\u0443; adjective \"\u043D\u043E\u0432\u044B\u0439\" hard type \u2192 \u043D\u043E\u0432\u0443\u044E", "   Be accurate: if unsure of a form, describe it more simply rather than guess."];
 }
 
-// How often each learning word should appear: at least 4 (one story is the main exposure), more when the
-// story has room for it (fewer learning words / longer story), at most 8 so the story stays readable.
+// How often each learning word should appear. The aim is as many learning words as the story can carry: every
+// sentence uses at least one and many use two, so about 1.5 tags per sentence (~8 words a sentence), shared out
+// over the learning words. At least 5 each, at most 10 (+3 headroom) so the story stays readable.
 function learningRepeatRange(storyLength, learningCount, targetPct) {
   var n = Math.max(1, parseInt(learningCount, 10) || 1);
-  var budget = (parseInt(storyLength, 10) || 250) * Math.max(1, parseInt(targetPct, 10) || 7) / 100;
-  var lo = Math.min(8, Math.max(4, Math.round(budget / n)));
+  var len = parseInt(storyLength, 10) || 250;
+  var byDensity = len / 8 * 1.5 / n;
+  var byPct = len * Math.max(1, parseInt(targetPct, 10) || 7) / 100 / n;
+  var lo = Math.min(10, Math.max(5, Math.round(Math.max(byDensity, byPct))));
   return {
     lo: lo,
-    hi: Math.min(10, lo + 2)
+    hi: lo + 3
   };
 }
 
@@ -5000,8 +5029,8 @@ function learningRepeatRange(storyLength, learningCount, targetPct) {
 function buildStaticRulesText(lang, isBeginnerScaffold) {
   lang = lang || 'Russian';
   var isRussian = /russian/i.test(lang);
-  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows very few words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments." : "3. Vocabulary (the reader must understand the share of the story given under STORY SETTINGS): every noun, verb, adjective and adverb must be a LEARNING WORD or a KNOWN WORD: mainly the PRIORITY KNOWN WORDS, and another KNOWN WORD only when the priority words cannot make a natural sentence. ".concat(isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed below may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).', " The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).");
-  return ["FIXED RULES (the app parses your output: follow them exactly)", "1. Length: the story must have the number of ".concat(lang, " words given under STORY SETTINGS. Count ONLY the ").concat(lang, " sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for the range given there; fewer than its minimum is rejected."), "2. Learning words: use EVERY learning word as many times as STORY SETTINGS says (never fewer than its minimum), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses).", vocabRule, "4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).", "5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[\u043A\u043D\u0438\u0433\u0443]], [[\u043A\u043D\u0438\u0433\u0438]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ".concat(lang, " sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**."), "6. Format: line 1 is \"# \" followed by a short ".concat(lang, " title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:"), "   <".concat(lang, " sentence>"), "   EN: <natural English translation of that line>", "   GR: <grammar notes, rule 7>"].concat(_toConsumableArray(buildGrammarNoteRules(lang)), ["8. After the last block write the heading \"## Grammar Summary\", then 4\u20138 lines starting with \"- \": one per case used in the story".concat(isRussian ? '' : ' (or per main grammar point)', ", plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2\u20133 example phrases from the story in \"quotes\", and the endings seen with their declension type."), isBeginnerScaffold ? "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database)." : "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2"]).join('\n');
+  var vocabRule = isBeginnerScaffold ? "3. Beginner Scaffold Vocabulary Rule: the reader knows very few words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments." : "3. Vocabulary (the reader must understand every word except the learning words): every noun, verb, adjective and adverb must be a LEARNING WORD or a KNOWN WORD: mainly the PRIORITY KNOWN WORDS, and another KNOWN WORD only when the priority words cannot make a natural sentence. ".concat(isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed below may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).', " The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).");
+  return ["FIXED RULES (the app parses your output: follow them exactly)", "1. Length: the story must have the number of ".concat(lang, " words given under STORY SETTINGS. Count ONLY the ").concat(lang, " sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for the range given there; fewer than its minimum is rejected."), "2. Learning words: use EVERY learning word as many times as STORY SETTINGS says (never fewer than its minimum), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses). DENSITY: the reader learns only from sentences that contain a learning word, so EVERY sentence must contain at least one learning word, and as many sentences as possible should contain two or more. Before writing each sentence, decide which learning word(s) it will use; a sentence with no learning word is wasted, so rewrite it until it has one.", vocabRule, "4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).", "5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[\u043A\u043D\u0438\u0433\u0443]], [[\u043A\u043D\u0438\u0433\u0438]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ".concat(lang, " sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**."), "6. Format: line 1 is \"# \" followed by a short ".concat(lang, " title. Then one block per sentence (split very long sentences; each line of dialogue is its own block), blocks separated by one blank line, each block exactly 3 lines with no line breaks inside a line:"), "   <".concat(lang, " sentence>"), "   EN: <natural English translation of that line>", "   GR: <grammar notes, rule 7>"].concat(_toConsumableArray(buildGrammarNoteRules(lang)), ["8. After the last block write the heading \"## Grammar Summary\", then 4\u20138 lines starting with \"- \": one per case used in the story".concat(isRussian ? '' : ' (or per main grammar point)', ", plus one on verb aspect (and motion verbs, if any). Each line: the case, why it appeared in this story, 2\u20133 example phrases from the story in \"quotes\", and the endings seen with their declension type."), isBeginnerScaffold ? "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database)." : "9. Nothing else: no vocabulary list or glossary (the app attaches one from its database). Only if you used an off-list word (rule 3), end with one final line: Off-list words: word1, word2"]).join('\n');
 }
 
 // Per-story numbers: these go in the user message (after everything cacheable)
@@ -5016,7 +5045,7 @@ function buildStorySettingsText() {
     aimHigh = Math.round(len * LENGTH_AIM_HIGH);
   var minFloor = Math.max(1, Math.floor(len * LENGTH_TOLERANCE_MIN));
   var reps = learningRepeatRange(len, learningCount, targetPct);
-  return ["STORY SETTINGS (this story only):", "- Length (rule 1): about ".concat(len, " ").concat(lang, " words. Aim for ").concat(aimLow, "\u2013").concat(aimHigh, " ").concat(lang, " words; fewer than ").concat(minFloor, " is rejected."), "- Learning words (rule 2): use each one ".concat(reps.lo, "\u2013").concat(reps.hi, " times (never fewer than ").concat(reps.lo, ")."), "- Coverage (rule 3): the reader must understand ~".concat(knownRatio, "% of the story.")].join('\n');
+  return ["STORY SETTINGS (this story only):", "- Length (rule 1): about ".concat(len, " ").concat(lang, " words. Aim for ").concat(aimLow, "\u2013").concat(aimHigh, " ").concat(lang, " words; fewer than ").concat(minFloor, " is rejected."), "- Learning words (rule 2): use each one ".concat(reps.lo, "\u2013").concat(reps.hi, " times (never fewer than ").concat(reps.lo, "), so that every sentence has at least one learning word and many have two."), "- Coverage (rule 3): apart from the learning words, the reader must understand every word."].join('\n');
 }
 
 // Rules + this story's settings as one text (rules preview, cloud prompt template, self-test)
@@ -5656,17 +5685,31 @@ function _callLlmOnce() {
     }, _callee13);
   }));
   return _callLlmOnce.apply(this, arguments);
-} // One surgical pass for two problems: learning words the story never used, and sentences that use words outside
-// your lists without declaring them (vocabcheck.js). The model gets the numbered sentence list and replies with a
+} // One surgical pass for three problems: learning words the story never used, sentences that use words outside
+// your lists without declaring them (vocabcheck.js), and sentences with no learning word at all. The model gets the numbered sentence list and replies with a
 // few "@@ REPLACE n" / "@@ INSERT AFTER n" blocks; the app applies them to its own copy, so unnamed sentences stay
 // exactly as they were. Kept only if it fixes something, loses no learning word the story used, passes the length
 // and GR checks, and adds at most one new off-list word per missing word it fixed. Otherwise returns null.
+// Repair reworks bare sentences (no learning word) once more than this share of the story is bare
+var REPAIR_BARE_SHARE = 0.1;
+
+// 1-based numbers of the blocks whose sentence uses no learning word
+function bareSentenceNumbers(blocks, learn) {
+  var out = [];
+  blocks.forEach(function (b, i) {
+    var hits = countLearningHits(b.target || '', learn);
+    if (!learn.some(function (w) {
+      return hits[w.id];
+    })) out.push(i + 1);
+  });
+  return out;
+}
 function repairStory(_x1, _x10, _x11, _x12, _x13, _x14) {
   return _repairStory.apply(this, arguments);
 }
 function _repairStory() {
   _repairStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(plan, rawStory, parsedStory, sig, onStatus, vocab) {
-    var learn, oldBlocks, hitsBefore, missing, nBlocks, maxReplace, offByBlock, offBlocks, maxEdits, parts, ask, res, patch, edits, applied, hitsAfter, missingAfter, lostWord, quality, offList, vocabAfter, bad, fixedMissing, fixedOff;
+    var learn, oldBlocks, hitsBefore, missing, nBlocks, maxReplace, offByBlock, offBlocks, bareAll, bareBlocks, replaceCap, maxEdits, parts, ask, res, patch, edits, applied, hitsAfter, missingAfter, lostWord, quality, offList, vocabAfter, bad, fixedMissing, fixedOff, fixedBare;
     return _regenerator().w(function (_context14) {
       while (1) switch (_context14.n) {
         case 0:
@@ -5694,14 +5737,20 @@ function _repairStory() {
           });
           offBlocks = Object.keys(offByBlock).map(Number).sort(function (x, y) {
             return offByBlock[y].length - offByBlock[x].length || x - y;
-          }).slice(0, maxReplace);
-          if (!(!missing.length && !offBlocks.length)) {
+          }).slice(0, maxReplace); // Sentences without any learning word (the reader learns nothing from them): reworked when more than
+          // REPAIR_BARE_SHARE of the story is bare, within the same REPLACE cap
+          bareAll = bareSentenceNumbers(oldBlocks.blocks, learn);
+          bareBlocks = bareAll.length > nBlocks * REPAIR_BARE_SHARE ? bareAll.filter(function (n) {
+            return offBlocks.indexOf(n) === -1;
+          }).slice(0, Math.max(1, Math.floor(nBlocks * 0.3))) : [];
+          replaceCap = maxReplace + bareBlocks.length;
+          if (!(!missing.length && !offBlocks.length && !bareBlocks.length)) {
             _context14.n = 2;
             break;
           }
           return _context14.a(2, null);
         case 2:
-          maxEdits = Math.min(10, missing.length * 2 + offBlocks.length);
+          maxEdits = Math.min(20, missing.length * 2 + offBlocks.length + bareBlocks.length);
           parts = [];
           if (missing.length) {
             parts.push("".concat(missing.length === 1 ? 'This learning word is' : 'These learning words are', " not used anywhere in it:\n").concat(missing.map(function (w) {
@@ -5715,8 +5764,13 @@ function _repairStory() {
               }).join(', '));
             }).join('\n'), "\nREPLACE each of these sentences with one that says the same thing using only allowed words (learning, known and free grammar words)."));
           }
-          if (onStatus) onStatus(missing.length ? "Adding ".concat(missing.length, " missing word").concat(missing.length > 1 ? 's' : '', "...") : "Fixing ".concat(offBlocks.length, " off-list sentence").concat(offBlocks.length > 1 ? 's' : '', "..."));
-          ask = "The story is good: keep it. Fix ONLY the problems below, with the smallest possible change. Do NOT rewrite, resend or reorder the story.\n\n".concat(parts.join('\n\n'), "\n\nHere are the story's sentence blocks, numbered:\n").concat(numberedStoryOutline(parsedStory.body), "\n\nReply with edits only, nothing else, in this exact format:\n@@ REPLACE <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n@@ INSERT AFTER <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n- REPLACE <n> swaps block n for a better version. Keep its meaning and plot role, and keep every [[learning]] word it already had.\n- INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).\n- For a missing word, prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change reads better.\n- At most ").concat(maxEdits, " edits and at most ").concat(maxReplace, " REPLACE edits. The same vocabulary, tagging and GR rules as before apply.\n- If an edit still needs a word outside the lists, end with one line: Off-list words: word1, word2");
+          if (bareBlocks.length) {
+            parts.push("".concat(bareBlocks.length === 1 ? 'This sentence has' : 'These sentences have', " no learning word, so the reader learns nothing from ").concat(bareBlocks.length === 1 ? 'it' : 'them', ": sentence").concat(bareBlocks.length === 1 ? '' : 's', " ").concat(bareBlocks.join(', '), ".\nREPLACE each one with a sentence that keeps its meaning and plot role but also uses one or two learning words (tagged [[like this]]): ").concat(learn.map(function (w) {
+              return w.word;
+            }).join(', '), "."));
+          }
+          if (onStatus) onStatus(missing.length ? "Adding ".concat(missing.length, " missing word").concat(missing.length > 1 ? 's' : '', "...") : offBlocks.length ? "Fixing ".concat(offBlocks.length, " off-list sentence").concat(offBlocks.length > 1 ? 's' : '', "...") : "Adding learning words to ".concat(bareBlocks.length, " sentence").concat(bareBlocks.length > 1 ? 's' : '', "..."));
+          ask = "The story is good: keep it. Fix ONLY the problems below, with the smallest possible change. Do NOT rewrite, resend or reorder the story.\n\n".concat(parts.join('\n\n'), "\n\nHere are the story's sentence blocks, numbered:\n").concat(numberedStoryOutline(parsedStory.body), "\n\nReply with edits only, nothing else, in this exact format:\n@@ REPLACE <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n@@ INSERT AFTER <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n- REPLACE <n> swaps block n for a better version. Keep its meaning and plot role, and keep every [[learning]] word it already had.\n- INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).\n- For a missing word, prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change reads better.\n- At most ").concat(maxEdits, " edits and at most ").concat(replaceCap, " REPLACE edits. The same vocabulary, tagging and GR rules as before apply.\n- If an edit still needs a word outside the lists, end with one line: Off-list words: word1, word2");
           _context14.n = 3;
           return callLlmOnce(plan, sig, '', [{
             role: 'assistant',
@@ -5750,7 +5804,7 @@ function _repairStory() {
           }
           return _context14.a(2, null);
         case 5:
-          applied = applyRepairPatch(parsedStory.body, edits, maxEdits, maxReplace);
+          applied = applyRepairPatch(parsedStory.body, edits, maxEdits, replaceCap);
           if (applied.applied) {
             _context14.n = 6;
             break;
@@ -5791,13 +5845,14 @@ function _repairStory() {
           };
           fixedMissing = missing.length - missingAfter.length;
           fixedOff = vocab ? Math.max(0, bad(vocab) - bad(vocabAfter)) : 0;
-          if (fixedMissing > 0 || fixedOff > 0) {
+          fixedBare = Math.max(0, bareAll.length - bareSentenceNumbers(parseInterlinearBlocks(applied.body).blocks, learn).length);
+          if (fixedMissing > 0 || fixedOff > 0 || fixedBare > 0) {
             _context14.n = 10;
             break;
           }
           return _context14.a(2, null);
         case 10:
-          if (!(vocab && bad(vocabAfter) > bad(vocab) + fixedMissing)) {
+          if (!(vocab && bad(vocabAfter) > bad(vocab) + fixedMissing + Math.ceil(fixedBare / 4))) {
             _context14.n = 11;
             break;
           }
@@ -5815,6 +5870,7 @@ function _repairStory() {
             usage: res.usage,
             fixed: fixedMissing,
             fixedOff: fixedOff,
+            fixedBare: fixedBare,
             stillMissing: missingAfter.map(function (w) {
               return w.word;
             }),
@@ -6258,6 +6314,7 @@ function _generateStoryDirect() {
             what = [];
             if (fix.fixed) what.push("".concat(fix.fixed, " missing word").concat(fix.fixed > 1 ? 's' : ''));
             if (fix.fixedOff) what.push("".concat(fix.fixedOff, " off-list word").concat(fix.fixedOff > 1 ? 's' : ''));
+            if (fix.fixedBare) what.push("".concat(fix.fixedBare, " sentence").concat(fix.fixedBare > 1 ? 's' : '', " without a learning word"));
             repairNote = " \u2022 fixed ".concat(what.join(' + '), " (").concat(fix.replaced, " replaced, ").concat(fix.inserted, " added)");
           }
           _context17.n = 21;
@@ -6296,6 +6353,9 @@ function _generateStoryDirect() {
           throw _t12;
         case 24:
           lastVocabCheck = vocab;
+
+          // Learning-word forms the model forgot to tag ("по" in "по улице") get underlined too
+          parsedStory.body = autoTagLearningWords(parsedStory.body, plan.activeLearning);
           plan.title = parsedStory.title;
           commitPromptPlan(plan, parsedStory.body);
           lastGeneratedStory = parsedStory.body;

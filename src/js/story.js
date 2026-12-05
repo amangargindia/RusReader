@@ -159,11 +159,24 @@ async function callLlmOnce(plan, signal, extraNudge = '', followUps = [], effort
   return { rawStory, usage: data.usage };
 }
 
-// One surgical pass for two problems: learning words the story never used, and sentences that use words outside
-// your lists without declaring them (vocabcheck.js). The model gets the numbered sentence list and replies with a
+// One surgical pass for three problems: learning words the story never used, sentences that use words outside
+// your lists without declaring them (vocabcheck.js), and sentences with no learning word at all. The model gets the numbered sentence list and replies with a
 // few "@@ REPLACE n" / "@@ INSERT AFTER n" blocks; the app applies them to its own copy, so unnamed sentences stay
 // exactly as they were. Kept only if it fixes something, loses no learning word the story used, passes the length
 // and GR checks, and adds at most one new off-list word per missing word it fixed. Otherwise returns null.
+// Repair reworks bare sentences (no learning word) once more than this share of the story is bare
+const REPAIR_BARE_SHARE = 0.1;
+
+// 1-based numbers of the blocks whose sentence uses no learning word
+function bareSentenceNumbers(blocks, learn) {
+  const out = [];
+  blocks.forEach((b, i) => {
+    const hits = countLearningHits(b.target || '', learn);
+    if (!learn.some(w => hits[w.id])) out.push(i + 1);
+  });
+  return out;
+}
+
 async function repairStory(plan, rawStory, parsedStory, sig, onStatus, vocab) {
   const learn = (plan.activeLearning || []).filter(w => w && w.word);
   const oldBlocks = parseInterlinearBlocks(parsedStory.body);
@@ -178,9 +191,16 @@ async function repairStory(plan, rawStory, parsedStory, sig, onStatus, vocab) {
   (vocab ? vocab.undeclared : []).forEach(r => r.blocks.forEach(n => { (offByBlock[n] = offByBlock[n] || []).push(r); }));
   const offBlocks = Object.keys(offByBlock).map(Number)
     .sort((x, y) => offByBlock[y].length - offByBlock[x].length || x - y).slice(0, maxReplace);
-  if (!missing.length && !offBlocks.length) return null;
+  // Sentences without any learning word (the reader learns nothing from them): reworked when more than
+  // REPAIR_BARE_SHARE of the story is bare, within the same REPLACE cap
+  const bareAll = bareSentenceNumbers(oldBlocks.blocks, learn);
+  const bareBlocks = bareAll.length > nBlocks * REPAIR_BARE_SHARE
+    ? bareAll.filter(n => offBlocks.indexOf(n) === -1).slice(0, Math.max(1, Math.floor(nBlocks * 0.3)))
+    : [];
+  const replaceCap = maxReplace + bareBlocks.length;
+  if (!missing.length && !offBlocks.length && !bareBlocks.length) return null;
 
-  const maxEdits = Math.min(10, missing.length * 2 + offBlocks.length);
+  const maxEdits = Math.min(20, missing.length * 2 + offBlocks.length + bareBlocks.length);
   const parts = [];
   if (missing.length) {
     parts.push(`${missing.length === 1 ? 'This learning word is' : 'These learning words are'} not used anywhere in it:
@@ -192,7 +212,13 @@ Use each one at least twice in total, in whatever forms fit, tagged [[like this]
 ${offBlocks.map(n => `- sentence ${n}: ${offByBlock[n].map(r => `«${r.form}»${r.lemma ? ` (${r.lemma}${r.meaning ? `, ${r.meaning}` : ''})` : ''}`).join(', ')}`).join('\n')}
 REPLACE each of these sentences with one that says the same thing using only allowed words (learning, known and free grammar words).`);
   }
-  if (onStatus) onStatus(missing.length ? `Adding ${missing.length} missing word${missing.length > 1 ? 's' : ''}...` : `Fixing ${offBlocks.length} off-list sentence${offBlocks.length > 1 ? 's' : ''}...`);
+  if (bareBlocks.length) {
+    parts.push(`${bareBlocks.length === 1 ? 'This sentence has' : 'These sentences have'} no learning word, so the reader learns nothing from ${bareBlocks.length === 1 ? 'it' : 'them'}: sentence${bareBlocks.length === 1 ? '' : 's'} ${bareBlocks.join(', ')}.
+REPLACE each one with a sentence that keeps its meaning and plot role but also uses one or two learning words (tagged [[like this]]): ${learn.map(w => w.word).join(', ')}.`);
+  }
+  if (onStatus) onStatus(missing.length ? `Adding ${missing.length} missing word${missing.length > 1 ? 's' : ''}...`
+    : offBlocks.length ? `Fixing ${offBlocks.length} off-list sentence${offBlocks.length > 1 ? 's' : ''}...`
+    : `Adding learning words to ${bareBlocks.length} sentence${bareBlocks.length > 1 ? 's' : ''}...`);
 
   const ask = `The story is good: keep it. Fix ONLY the problems below, with the smallest possible change. Do NOT rewrite, resend or reorder the story.
 
@@ -215,7 +241,7 @@ GR: <grammar notes in English>
 - REPLACE <n> swaps block n for a better version. Keep its meaning and plot role, and keep every [[learning]] word it already had.
 - INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).
 - For a missing word, prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change reads better.
-- At most ${maxEdits} edits and at most ${maxReplace} REPLACE edits. The same vocabulary, tagging and GR rules as before apply.
+- At most ${maxEdits} edits and at most ${replaceCap} REPLACE edits. The same vocabulary, tagging and GR rules as before apply.
 - If an edit still needs a word outside the lists, end with one line: Off-list words: word1, word2`;
 
   const res = await callLlmOnce(plan, sig, '', [
@@ -232,7 +258,7 @@ GR: <grammar notes in English>
     return learn.every(w => !had[w.id] || has[w.id]);
   });
   if (!edits.length) return null;
-  const applied = applyRepairPatch(parsedStory.body, edits, maxEdits, maxReplace);
+  const applied = applyRepairPatch(parsedStory.body, edits, maxEdits, replaceCap);
   if (!applied.applied) return null;
 
   const hitsAfter = countLearningHits(extractTargetOnlyText(applied.body), learn);
@@ -249,8 +275,10 @@ GR: <grammar notes in English>
   const bad = v => (v ? v.offListTokens + v.unresolvedTokens : 0);
   const fixedMissing = missing.length - missingAfter.length;
   const fixedOff = vocab ? Math.max(0, bad(vocab) - bad(vocabAfter)) : 0;
-  if (!(fixedMissing > 0 || fixedOff > 0)) return null;
-  if (vocab && bad(vocabAfter) > bad(vocab) + fixedMissing) return null;
+  const fixedBare = Math.max(0, bareAll.length - bareSentenceNumbers(parseInterlinearBlocks(applied.body).blocks, learn).length);
+  if (!(fixedMissing > 0 || fixedOff > 0 || fixedBare > 0)) return null;
+  // Each fixed missing word may bring one new off-list word; denser sentences one per four
+  if (vocab && bad(vocabAfter) > bad(vocab) + fixedMissing + Math.ceil(fixedBare / 4)) return null;
 
   return {
     parsedStory: { title: parsedStory.title, body: applied.body, offListWords: offList },
@@ -260,6 +288,7 @@ GR: <grammar notes in English>
     usage: res.usage,
     fixed: fixedMissing,
     fixedOff,
+    fixedBare,
     stillMissing: missingAfter.map(w => w.word),
     replaced: applied.replaced,
     inserted: applied.inserted
@@ -488,6 +517,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
         const what = [];
         if (fix.fixed) what.push(`${fix.fixed} missing word${fix.fixed > 1 ? 's' : ''}`);
         if (fix.fixedOff) what.push(`${fix.fixedOff} off-list word${fix.fixedOff > 1 ? 's' : ''}`);
+        if (fix.fixedBare) what.push(`${fix.fixedBare} sentence${fix.fixedBare > 1 ? 's' : ''} without a learning word`);
         repairNote = ` • fixed ${what.join(' + ')} (${fix.replaced} replaced, ${fix.inserted} added)`;
       }
     } catch (err) {
@@ -510,6 +540,8 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
     }
     lastVocabCheck = vocab;
 
+    // Learning-word forms the model forgot to tag ("по" in "по улице") get underlined too
+    parsedStory.body = autoTagLearningWords(parsedStory.body, plan.activeLearning);
     plan.title = parsedStory.title;
     commitPromptPlan(plan, parsedStory.body);
     lastGeneratedStory = parsedStory.body;

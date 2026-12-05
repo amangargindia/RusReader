@@ -130,6 +130,28 @@ function bracketCreditHits(targetOnlyBody, learnWords) {
   return extraHits;
 }
 
+// Wraps untagged forms of a learning word in the story's target lines in [[...]], so every occurrence is underlined
+// and glossed. A token that is also a form of a known word ("сам" for самый) is left alone. Returns the new text.
+function autoTagLearningWords(mdText, learnWords) {
+  const list = (learnWords || []).filter(w => w && w.word);
+  if (!list.length) return mdText;
+  const parsed = parseInterlinearBlocks(mdText);
+  if (!parsed.isInterlinear) return mdText;
+  let changed = 0;
+  parsed.blocks.forEach(b => {
+    if (!b.target) return;
+    b.target = b.target.replace(/(\[\[[^\[\]\n]*\]\])|([a-zа-яё\u0400-\u04FF]+)/gi, (m, tagged, word) => {
+      if (tagged) return m;
+      const tok = normalizeRuToken(word);
+      if (!list.some(w => tokenMatchesLemma(tok, lemmaStems(w.word)))) return m;
+      if (isKnownWordForm(tok, list)) return m;
+      changed++;
+      return `[[${word}]]`;
+    });
+  });
+  return changed ? serializeInterlinearBlocks(parsed.blocks, parsed.summary) : mdText;
+}
+
 function isKnownWordForm(tok, learnWords) {
   if (typeof activeWords !== 'function') return false;
   const learnIds = new Set((learnWords || []).map(w => w.id));

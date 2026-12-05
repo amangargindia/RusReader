@@ -19,13 +19,16 @@ function buildGrammarNoteRules(lang) {
   ];
 }
 
-// How often each learning word should appear: at least 4 (one story is the main exposure), more when the
-// story has room for it (fewer learning words / longer story), at most 8 so the story stays readable.
+// How often each learning word should appear. The aim is as many learning words as the story can carry: every
+// sentence uses at least one and many use two, so about 1.5 tags per sentence (~8 words a sentence), shared out
+// over the learning words. At least 5 each, at most 10 (+3 headroom) so the story stays readable.
 function learningRepeatRange(storyLength, learningCount, targetPct) {
   const n = Math.max(1, parseInt(learningCount, 10) || 1);
-  const budget = (parseInt(storyLength, 10) || 250) * Math.max(1, parseInt(targetPct, 10) || 7) / 100;
-  const lo = Math.min(8, Math.max(4, Math.round(budget / n)));
-  return { lo, hi: Math.min(10, lo + 2) };
+  const len = parseInt(storyLength, 10) || 250;
+  const byDensity = (len / 8) * 1.5 / n;
+  const byPct = len * Math.max(1, parseInt(targetPct, 10) || 7) / 100 / n;
+  const lo = Math.min(10, Math.max(5, Math.round(Math.max(byDensity, byPct))));
+  return { lo, hi: lo + 3 };
 }
 
 // PROMPT CACHING. OpenAI caches the START of a request up to a cache breakpoint (1024+ tokens) and bills reads at
@@ -45,11 +48,11 @@ function buildStaticRulesText(lang, isBeginnerScaffold) {
   const isRussian = /russian/i.test(lang);
   const vocabRule = isBeginnerScaffold
     ? `3. Beginner Scaffold Vocabulary Rule: the reader knows very few words so far. Build the story from the LEARNING and KNOWN WORDS, connected with the simplest, most frequent everyday A1 words. Write one connected story, never disconnected fragments.`
-    : `3. Vocabulary (the reader must understand the share of the story given under STORY SETTINGS): every noun, verb, adjective and adverb must be a LEARNING WORD or a KNOWN WORD: mainly the PRIORITY KNOWN WORDS, and another KNOWN WORD only when the priority words cannot make a natural sentence. ${isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed below may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).'} The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).`;
+    : `3. Vocabulary (the reader must understand every word except the learning words): every noun, verb, adjective and adverb must be a LEARNING WORD or a KNOWN WORD: mainly the PRIORITY KNOWN WORDS, and another KNOWN WORD only when the priority words cannot make a natural sentence. ${isRussian ? 'Besides those, only the FREE GRAMMAR WORDS listed below may be used.' : 'Outside the lists only grammar words are free (pronouns, prepositions, conjunctions, particles, numbers, auxiliary verbs).'} The reader knows NO other words, so never take one from your own vocabulary: rephrase the sentence instead. If an unlisted word is truly unavoidable, list it at the end (rule 9).`;
   return [
     `FIXED RULES (the app parses your output: follow them exactly)`,
     `1. Length: the story must have the number of ${lang} words given under STORY SETTINGS. Count ONLY the ${lang} sentence lines; the title, EN: lines, GR: lines and the Grammar Summary do NOT count. Models usually undercount, so aim for the range given there; fewer than its minimum is rejected.`,
-    `2. Learning words: use EVERY learning word as many times as STORY SETTINGS says (never fewer than its minimum), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses).`,
+    `2. Learning words: use EVERY learning word as many times as STORY SETTINGS says (never fewer than its minimum), in the meaning given in brackets, spread across the whole story (beginning, middle and end) and in different grammatical forms where natural (different cases, tenses). DENSITY: the reader learns only from sentences that contain a learning word, so EVERY sentence must contain at least one learning word, and as many sentences as possible should contain two or more. Before writing each sentence, decide which learning word(s) it will use; a sentence with no learning word is wasted, so rewrite it until it has one.`,
     vocabRule,
     `4. Inflection: inflect any listed word freely (case, number, gender, conjugation, tense, its aspect partner).`,
     `5. Tagging: wrap every occurrence of a learning word, in whatever form, in double square brackets: [[книгу]], [[книги]]. Tag only forms of that same word (not other words that merely share letters). Tag only inside the ${lang} sentence lines: never in the title, EN:, GR: or summary. Do not tag known words and do not use **bold**.`,
@@ -75,8 +78,8 @@ function buildStorySettingsText(knownRatio = 93, targetPct = 7, storyLength = 25
   return [
     `STORY SETTINGS (this story only):`,
     `- Length (rule 1): about ${len} ${lang} words. Aim for ${aimLow}–${aimHigh} ${lang} words; fewer than ${minFloor} is rejected.`,
-    `- Learning words (rule 2): use each one ${reps.lo}–${reps.hi} times (never fewer than ${reps.lo}).`,
-    `- Coverage (rule 3): the reader must understand ~${knownRatio}% of the story.`
+    `- Learning words (rule 2): use each one ${reps.lo}–${reps.hi} times (never fewer than ${reps.lo}), so that every sentence has at least one learning word and many have two.`,
+    `- Coverage (rule 3): apart from the learning words, the reader must understand every word.`
   ].join('\n');
 }
 
