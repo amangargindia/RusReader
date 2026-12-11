@@ -33,7 +33,7 @@ Do them in this order and send me what you see (a photo of the screen is fine, o
 7. **Show test log**: photo.
 
 ## For the project (developers)
-- Source: `kindle/rusreader.koplugin/`. `rr_updater.lua` has no KOReader code (testable on a computer).
+- Source: `kindle/rusreader.koplugin/`. `main.lua` is a tiny **safe starter**: it loads `rr_main.lua` (the real plugin) and, if that fails for any reason, shows a menu entry "RusReader (needs repair)" with the error and a working repair button, so a broken version can always be replaced over Wi-Fi. Keep `main.lua` minimal. `rr_updater.lua` has no KOReader code (testable on a computer); `rr_deps.lua` holds the real network/file/checksum functions.
 - **Every change to the plugin needs a new `version = "x.y.z"` in `_meta.lua`**, then `npm run build`. That rewrites
   `kindle/manifest.json` (file list + checksums) and `kindle/rusreader.koplugin.zip` (first install). Commit
   them; pushing to `main` publishes the update (GitHub Pages).

@@ -12,9 +12,21 @@
     },
     {
       "path": "main.lua",
-      "size": 22126,
-      "sha256": "1152db53d448a523ed0352db44c5031d3354ae6cbdf95dafba0833999fb59a1f",
-      "md5": "2c9cbbfffe32613e59604553f83c0a3d"
+      "size": 3209,
+      "sha256": "d35b71bf2e1099bd17894df34a18885caeea430991332e4c94f373140e459fd8",
+      "md5": "8934ab3558251f5a73eed83273b99b76"
+    },
+    {
+      "path": "rr_deps.lua",
+      "size": 3142,
+      "sha256": "12767f431d179cf1777db4189d0f310a9dff6d0241ee7d745510f1b39c13fc32",
+      "md5": "11be8bca5d375e1dac2dbba6128972d8"
+    },
+    {
+      "path": "rr_main.lua",
+      "size": 19574,
+      "sha256": "f204c0346819bcfa0fc2bd9247358ceb21d3da3f3214eff90172a093b1ffa84e",
+      "md5": "19813e7958c9eef5d79161d3e2cca733"
     },
     {
       "path": "rr_probe_page.lua",

@@ -230,6 +230,31 @@ restart_asked = nil
 old:rollback()
 ok(restart_asked ~= nil and read(PLUGIN_DIR .. "/main.lua") == read("kindle/rusreader.koplugin/main.lua"), "rollback goes through the menu action")
 
+-- ---- the safe starter: if the real plugin cannot load, the menu still offers a working repair ----
+do
+    local saved = package.preload["ui/widget/textviewer"]
+    package.preload["ui/widget/textviewer"] = function() error("module 'ui/widget/textviewer' not found") end
+    package.loaded["ui/widget/textviewer"] = nil
+    local Safe = dofile(PLUGIN_DIR .. "/main.lua")
+    ok(type(Safe) == "table" and Safe.name == "rusreader", "a failing real plugin falls back to the safe starter")
+    local sp = Safe:new{ ui = fake_ui(false) }
+    local sitems = {}
+    sp:addToMainMenu(sitems)
+    local ssub = sitems.rusreader.sub_item_table
+    ok(sitems.rusreader.text:match("needs repair") and #ssub == 2, "the safe starter has a repair entry and an error entry")
+    ssub[2].callback()
+    ok(shown[#shown].text:match("textviewer"), "'What went wrong' shows the real error", shown[#shown].text:sub(1, 60))
+    -- break the installed version, then repair over the (fake) cloud
+    local f = io.open(PLUGIN_DIR .. "/rr_main.lua", "wb"); f:write("this is broken ("); f:close()
+    local n2 = #shown
+    restart_asked = nil
+    ssub[1].callback()
+    ok(restart_asked and restart_asked:match("repaired"), "repair downloads the latest version and asks for a restart")
+    ok(read(PLUGIN_DIR .. "/rr_main.lua") == read("kindle/rusreader.koplugin/rr_main.lua"), "the broken file was replaced by the published one")
+    package.preload["ui/widget/textviewer"] = saved
+    package.loaded["ui/widget/textviewer"] = nil
+end
+
 sh("rm -rf '" .. tmp .. "'")
 if failed > 0 then print(failed .. " smoke check(s) FAILED"); os.exit(1) end
 print("All plugin smoke checks passed")
