@@ -1,3 +1,5 @@
+> Superseded by [kindle-native-feasibility.md](kindle-native-feasibility.md), which covers both routes and updates.
+
 # Report: a native RusReader plugin for KOReader (jailbroken Kindle)
 
 Question: can RusReader run as a fully independent KOReader plugin, with its own native Russian reading
