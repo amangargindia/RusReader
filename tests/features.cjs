@@ -3,7 +3,7 @@
 // Usage: node tests/features.cjs [path/to/page.html]
 const path = require('path');
 const launch = require('./launch.cjs');
-const APP = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'index.html'));
+const APP = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'settings.html'));
 let failed = 0;
 const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${label}${extra ? ' — ' + extra : ''}`); if (!cond) failed++; };
 

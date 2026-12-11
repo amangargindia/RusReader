@@ -36,11 +36,13 @@ document.addEventListener('keydown', (e) => {
 
 window.addEventListener('DOMContentLoaded', () => {
   loadLocal();
+  loadReaderDoc();
   applyEink();
   hydrateSettingsUI();
   updateVaultBanner();
   setReviewFilter('all');
-  switchTab('prompt');
+  // settings.html#setup (the reader's Settings link) opens the Setup tab
+  switchTab(/^#(prompt|sort|review|stats|setup)$/.test(location.hash) ? location.hash.slice(1) : 'prompt');
   updateHeaderAndStats();
   renderDailyStatus();
   Promise.resolve(startupAutoSync()).catch(() => {}).finally(() => checkDailyDelivery());

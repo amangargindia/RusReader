@@ -195,6 +195,7 @@ function normalizeImportedStatus(rawVal) {
   if (['known', 'mastered', 'done', 'true', 'yes', '1', '✓', '✔', 'x', 'знаю', 'известно'].includes(v)) return 'known';
   if (['learning', 'studying', 'active', 'in progress', 'learn', 'учу'].includes(v)) return 'learning';
   if (['dont_know', 'do not know', "don't know", 'dont know', 'unknown', 'queued', 'queue', 'не знаю'].includes(v)) return 'dont_know';
+  if (['ignored', 'ignore', 'name'].includes(v)) return 'ignored';
   return 'new';
 }
 

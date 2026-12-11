@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LexiMeter — Comprehensible Reader &amp; SRS</title>
+  <title>LexiMeter — Settings &amp; Tools</title>
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body>
@@ -28,6 +28,7 @@
         </div>
 
         <div class="flex items-center gap-15 shrink-0">
+          <a href="index.html" class="btn-pill btn-dark" style="text-decoration: none;">&#8249; Reader</a>
           <button id="einkBtn" type="button" onclick="toggleEink()" title="Toggle E-Ink High Contrast" class="btn-pill btn-outline">
             E-Ink
           </button>
@@ -339,6 +340,7 @@
             <option value="dont_know">Do Not Know</option>
             <option value="known">Known</option>
             <option value="new">New</option>
+            <option value="ignored">Ignored</option>
             <option value="custom">Custom</option>
             <option value="leeches">Leeches (3+)</option>
             <option value="used">Used in stories (most first)</option>
@@ -364,6 +366,7 @@
               <option value="dont_know">Do Not Know</option>
               <option value="learning">Learning</option>
               <option value="known">Known</option>
+              <option value="ignored">Ignored (names)</option>
             </select>
           </div>
           <input id="editWordNotes" type="text" placeholder="Notes (gender, aspect, usage...)" class="input" style="background: #fff;" />
@@ -471,6 +474,48 @@
 
     <!-- ==================== TAB 4: IMPORT, LLM, KINDLE & CLOUD SYNC ==================== -->
     <section id="tab-setup" class="tab-panel hidden stack-4">
+
+      <!-- 0. Reader (the front page) -->
+      <div class="card stack-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="h2">0. Reader (front page)</h2>
+          <a href="index.html" class="text-xs c-800 underline">Open the reader</a>
+        </div>
+        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">The front page shows the next ready story. Tap a word for its meaning; a new word becomes Learning, and tapping it again cycles Learning &rarr; Known &rarr; New. Stories are made ahead of time by the GitHub job (every 15 minutes, pymorphy3 links every word form to its dictionary word) and kept only if you understand enough of them.</p>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="text-xs c-600">Stories kept ready
+            <select id="cfgReaderBuffer" class="select" onchange="saveReaderSettings()">
+              <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
+              <option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option>
+            </select>
+          </label>
+          <label class="text-xs c-600">Comprehension target (% of words known or learning)
+            <input id="cfgReaderTarget" type="number" min="50" max="100" class="input" onchange="saveReaderSettings()" />
+          </label>
+          <label class="text-xs c-600">Colour (as well as underlines)
+            <select id="cfgReaderColor" class="select" onchange="saveReaderSettings()">
+              <option value="">Auto (off on Kindle)</option><option value="on">On</option><option value="off">Off</option>
+            </select>
+          </label>
+          <label class="text-xs c-600">Reader font size
+            <select id="cfgReaderFont" class="select" onchange="saveReaderSettings()">
+              <option value="0">Auto</option><option value="18">Small</option><option value="22">Medium</option>
+              <option value="26">Large</option><option value="30">Extra large</option>
+            </select>
+          </label>
+        </div>
+        <label class="flex items-center gap-2 text-xs c-700">
+          <input id="cfgReaderAutoKnown" type="checkbox" onchange="saveReaderSettings()" />
+          Turning the page marks every new word I did not tap as Known
+        </label>
+        <div id="readerBufferStatus" class="text-11 c-700 stack-1"></div>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" onclick="syncReaderNow()" class="btn btn-outline">Sync Reader Stories</button>
+          <button type="button" onclick="askGithubRefill()" class="btn btn-outline">Ask GitHub to Refill Now</button>
+          <button id="readerMakeBtn" type="button" onclick="makeReaderStoryHere()" class="btn btn-outline">Make One Reader Story Here</button>
+          <button type="button" onclick="checkLemmaIndexNow()" class="btn btn-outline">Check Lemmatiser Index</button>
+        </div>
+      </div>
 
       <!-- 1. Word list (bundled sheet) & backup -->
       <div class="card stack-3">
@@ -807,6 +852,9 @@
   <script src="js/history.js"></script>
   <script src="js/vocabcheck.js"></script>
   <script src="js/progress.js"></script>
+  <script src="js/lemma.js"></script>
+  <script src="js/readerstore.js"></script>
+  <script src="js/readergen.js"></script>
   <script src="js/cover.js"></script>
   <script src="js/epub.js"></script>
   <script src="js/kindle.js"></script>

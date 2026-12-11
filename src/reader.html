@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RusReader</title>
+  <link rel="stylesheet" href="css/reader.css" />
+</head>
+<body>
+  <!-- Shows any JavaScript error on screen (the Kindle browser has no console) -->
+  <div id="jsErrorBanner" class="rd-err hidden" onclick="this.className='rd-err hidden'"></div>
+  <script>
+    window.onerror = function (msg, src, line) {
+      var b = document.getElementById('jsErrorBanner');
+      if (b) { b.className = 'rd-err'; b.innerHTML = ''; b.appendChild(document.createTextNode('Error: ' + msg + (line ? ' (line ' + line + ')' : '') + ': tap to hide')); }
+      return false;
+    };
+  </script>
+
+  <div id="rdTop" class="rd-top">
+    <span id="rdProgress" class="rd-progress">Loading...</span>
+    <a href="settings.html#setup" class="rd-link">Settings</a>
+  </div>
+
+  <!-- First visit on a device: the PIN unlocks the encrypted key vault (sync key) -->
+  <div id="pinUnlockCard" class="rd-pin hidden">
+    <span id="pinUnlockTitle">Enter your PIN to load your words</span>
+    <span id="pinUnlockSubtitle" class="hidden"></span>
+    <input id="pinUnlockInput" type="password" inputmode="numeric" autocomplete="off" />
+    <button type="button" class="rd-btn" onclick="readerUnlock()">Unlock</button>
+  </div>
+
+  <div id="rdWrap" class="rd-wrap">
+    <h1 id="rdTitle" class="rd-title"></h1>
+    <div id="rdPage" class="rd-page"></div>
+    <div id="rdPop" class="rd-pop hidden"></div>
+  </div>
+
+  <div id="rdNav" class="rd-nav">
+    <button id="rdPrev" type="button" class="rd-btn rd-prev" onclick="readerPrev()">&#8249;</button>
+    <span id="rdPageNo" class="rd-pageno"></span>
+    <button id="rdNext" type="button" class="rd-btn rd-next" onclick="readerNext()">Next &#8250;</button>
+  </div>
+
+  <!-- Off-screen copy of the story, used once per story to split it into pages that fit the screen -->
+  <div id="rdMeasure" class="rd-page rd-measure" aria-hidden="true"></div>
+  <div id="toast" class="rd-toast"></div>
+
+  <script src="js/state.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/vault.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/merge.js"></script>
+  <script src="js/csv.js"></script>
+  <script src="js/parse.js"></script>
+  <script src="js/matching.js"></script>
+  <script src="js/sync.js"></script>
+  <script src="js/history.js"></script>
+  <script src="js/vocabcheck.js"></script>
+  <script src="js/progress.js"></script>
+  <script src="js/lemma.js"></script>
+  <script src="js/readerstore.js"></script>
+  <script src="js/readerstubs.js"></script>
+  <script src="js/reader.js"></script>
+</body>
+</html>

@@ -5,7 +5,7 @@
 import { chromium } from 'playwright';
 
 const env = process.env;
-const APP_URL = env.APP_URL || 'https://amangargindia.github.io/RusReader/';
+const APP_URL = env.APP_URL || 'https://amangargindia.github.io/RusReader/settings.html';   // the full app (index.html is the reader)
 const force = env.FORCE === 'true';
 if (!env.VAULT_PIN) {
   console.log('VAULT_PIN secret is not set: nothing to do.');

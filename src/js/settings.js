@@ -57,6 +57,7 @@ function hydrateSettingsUI() {
   updatePromptSyncPill();
   updateLlmPill();
   updateCloudPill();
+  hydrateReaderSettings();
 }
 
 function updateLlmPill() {

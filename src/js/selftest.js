@@ -171,6 +171,31 @@ function runSelfTest() {
     return `${Math.round(pkg.blob.size / 1024)} KB valid EPUB 3 + Dual dataUri/base64 payload OK`;
   });
 
+  check('Reader: word forms → dictionary word, comprehension & story-buffer merge', () => {
+    // Runs on a scratch word list and reader doc; your own are put back afterwards
+    const savedWords = words, savedDoc = readerDoc;
+    try {
+      words = [normalizeWord({ id: 't1', word: 'книга', status: 'known' }), normalizeWord({ id: 't2', word: 'стать', status: 'learning' }),
+        normalizeWord({ id: 't3', word: 'сталь', status: 'new' })];
+      invalidateLexIndex();
+      readerDoc = emptyReaderDoc();
+      const story = { id: 'x', s: [{ ru: 'Анна читает книгу. Мы стали.' }], f: { 'книгу': ['книга'], 'стали': ['стать', 'сталь'], 'читает': ['читать'], 'мы': ['мы'] }, n: ['анна'] };
+      const cov = storyCoverage(story);
+      if (cov.tokens !== 5 || cov.known !== 3 || cov.learning !== 1 || cov.unknown !== 1) throw new Error(`Coverage miscounted: ${JSON.stringify(cov)}`);
+      if (storyLemmaOf(story, 'Книгу') !== 'книга' || readerStatusOfWord(wordForLemma(storyLemmaOf(story, 'книгу'))) !== 'known') throw new Error('Form → word lookup failed');
+      readerDoc.fix = { 'стали': { l: 'сталь', t: '2026-01-01' } };
+      if (storyLemmaOf(story, 'стали') !== 'сталь') throw new Error('A correction ("not this word") was not applied');
+      const s1 = cleanReaderStory({ id: 'a', createdAt: '1', s: [{ ru: 'Да.' }] }), s2 = cleanReaderStory({ id: 'b', createdAt: '2', s: [{ ru: 'Нет.' }] });
+      const m = mergeReaderDocs({ stories: [s1], done: {}, fix: {}, updatedAt: '' }, { stories: [s2], done: { a: '2026-01-01' }, fix: {}, updatedAt: '' });
+      if (m.stories.length !== 2 || !m.done.a) throw new Error('Story buffer merge lost a story or a finished mark');
+      return `${cov.tokens} words → ${cov.pct}% understood • correction applied • merge keeps both devices' stories`;
+    } finally {
+      words = savedWords;
+      readerDoc = savedDoc;
+      invalidateLexIndex();
+    }
+  });
+
   const summaryHtml = failCount === 0
     ? `<div class="c-emerald font-semibold" style="margin-bottom: 4px;">Summary: ${passCount}/${results.length} diagnostics passed (0 failed)</div>`
     : `<div class="c-rose font-semibold" style="margin-bottom: 4px;">Summary: ${failCount} of ${results.length} diagnostics failed (${passCount} passed)</div>`;

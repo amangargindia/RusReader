@@ -1,16 +1,54 @@
 # LexiMeter / RusReader
 
-A Russian reading app built on comprehensible input. It writes short AI stories from words you mostly know plus a few learning words, emails them to your Kindle as EPUBs, and runs spaced-repetition (SRS) flashcards. It's plain HTML, CSS and JavaScript with no framework and no CDN. It runs on GitHub Pages, on phones, and in the Kindle's old browser.
+A Russian reading app built on comprehensible input, LingQ-style: **open it and read**. The front page shows the next story, written ahead of time from words you mostly know. Tap any word for its meaning and status. Turning the page marks the words you didn't tap as known. Everything else (SRS flashcards, Kindle EPUB delivery, word list, prompt studio, stats) is on the settings page. It's plain HTML, CSS and JavaScript with no framework and no CDN. It runs on GitHub Pages, on phones, and in the Kindle's old browser.
 
-Live: https://amangargindia.github.io/RusReader/
+- Reader: https://amangargindia.github.io/RusReader/
+- Settings and every tool: https://amangargindia.github.io/RusReader/settings.html (the **Settings** link on the reader)
+
+## Setup: GitHub secrets and Actions (do this once)
+
+1. **Add the repository secret `VAULT_PIN`** (repo → Settings → Secrets and variables → Actions → New repository secret). Its value is the PIN you type to unlock the app. It lets the GitHub job unlock the encrypted key vault (sync key, OpenAI key, Kindle webhook). Without it, the job skips everything: no daily Kindle story and no reader stories.
+2. **Optional: `OPENAI_API_KEY`.** If set, story generation uses this key instead of the vault's.
+3. **Actions must be enabled** (repo → Actions). `.github/workflows/daily_kindle.yml` runs every 15 minutes. It sends the daily Kindle story when due, then tops up the reader's buffer of ready stories. `.github/workflows/lemma_index.yml` rebuilds `data/lemma_index.json` when the vocab sheet changes.
+4. To fill the buffer right away: Actions → Daily Kindle Story → Run workflow (tick "Refill"), or Settings → 0. Reader → **Ask GitHub to Refill Now**. Stories appear on the reader a few minutes later.
+
+GitHub runs scheduled workflows late on quiet repositories (sometimes only every few hours). The buffer (default 4 stories) covers that. When you finish a story, the reader also asks GitHub to refill. This works only if the vault's GitHub token may start workflows (classic token with `workflow` scope, or a fine-grained token with Actions: write). Otherwise the next scheduled run refills.
+
+## The reader (front page)
+
+- **Opens straight into the story you were reading,** or the next one. The page is split to fit the screen (no scrolling, so it suits e-ink). A small top line shows your known and learning counts and how many stories are ready. **‹** and **Next ›** turn pages. The last page lists the story's learning words and remaining new words, with translations.
+- **Status is shown with underlines:** dotted = new, solid = learning (including the Do Not Know queue), plain = known. Names and ignored words are plain too. On colour screens, colour is added as well (Settings → 0. Reader → Colour; off on a Kindle by default).
+- **Tapping a word** shows a small popup: dictionary form, English meaning, **New / Learning / Known / Ignore** buttons, "Translate the sentence", and, for ambiguous forms, "Not this word?" (e.g. стали: стать or сталь). Your choice is saved and synced, and applies to every story.
+  - The first tap on a **new** word makes it **learning** (you looked it up, so you don't know it yet).
+  - Tapping the same word again cycles learning → known → new.
+  - Words you tap jump to the front of the Do Not Know queue, so your next stories teach them.
+- **Turning the page marks every new word on it that you didn't tap as known** (LingQ-style). Switch it off in Settings → 0. Reader.
+- **Status is per dictionary word** (one row of your word list), so книга, книгу and книге change together. A word not yet in your list is added as a custom word when you mark it.
+- **Saves and syncs on its own.** Changes go to localStorage at once and to the cloud in the background (same compare-and-set merge as the rest of the app). There is no save button. The reader never calls an AI API and never writes the prompt document.
+- **First visit on a device:** enter your PIN once in the bar at the top (same vault as before).
+
+## Stories are made ahead of time (GitHub job)
+
+`tools/story_runner.mjs` opens the live settings page headless (like the daily runner) and calls `refillReaderBuffer()` (`src/js/readergen.js`). Each story is a normal app story: same prompt, smart rotation, priority counts, usage tallies, repair and proofread (`generateStoryDirect`). Then:
+
+1. **Lemmatise:** `tools/lemmatise.py` (pymorphy3) maps every form in the story to a dictionary word in your list. This includes aspect partners from the sheet's headwords (слышать/у- → услышать). Ambiguous forms take the most likely reading that is in your list, and the other readings are kept for "Not this word?".
+2. **Check comprehension:** every word is checked through its dictionary word against your list. Known + learning words (free grammar words and names count as known) must reach the **comprehension target** (default 95%, Settings → 0. Reader).
+3. **Regenerate if it misses:** the next attempt is told which unknown words to avoid. A failed draft changes nothing (no tallies, no rotation). The third attempt is kept whatever its score (marked "below target"), so the buffer never runs dry.
+4. Meanings for words not in your list come from the off-list judge or one small model call. The story is saved to the `reader` document in Supabase.
+
+Stories made with **Make One Reader Story Here** (settings page, uses this browser's OpenAI key) use `data/lemma_index.json` instead of pymorphy3. The next GitHub run re-annotates them with pymorphy3.
+
+**Lemma index:** `python3 tools/lemmatise.py index` (or `npm run lemma-index`) writes every form of every sheet word: 241k forms of 9,098 words, about 5 MB (not loaded by the reader).
 
 ## Layout
 
 ```
 src/                     ← edit these
-  index.html             Markup for the 4 tabs (Read, Sort, Review, Setup) and the script load order
-  css/app.css            All styles (including E-Ink mode, on by default)
-  js/                    Classic scripts sharing globals, loaded in this order:
+  reader.html            The reader (front page): markup and its short script list (core modules only)
+  settings.html          The full app: tabs Read, Sort, Review, Stats, Setup (Setup → 0. Reader) and its script list
+  css/app.css            Settings page styles (including E-Ink mode, on by default)
+  css/reader.css         Reader styles (e-ink first: underlines, large type, no animation)
+  js/                    Classic scripts sharing globals (each page loads the ones it lists):
     state.js             Constants, default settings, word schema (WORD_FIELDS), runtime state
     utils.js             ids, dates, escaping, toast, clipboard, safe localStorage, pure-JS UTF-8
     vault.js             Encrypted key vault (PIN unlock, auto-unlock, export)
@@ -26,6 +64,11 @@ src/                     ← edit these
     history.js           Story history: every story saved to Supabase through a local outbox
     vocabcheck.js        Off-list check: code finds suspect words, the model judges them, the code verifies; remembered per form
     progress.js          Word event log (outbox → Supabase), per-word milestones, daily activity & streaks, Stats tab
+    lemma.js             Form → dictionary word lookups (story tables), reader statuses, comprehension coverage
+    readerstore.js       The reader's synced story buffer (Supabase doc "reader"), corrections, refill request
+    readergen.js         Makes reader stories (lemmatise, check, regenerate), refillReaderBuffer(), Setup → 0. Reader
+    readerstubs.js       Reader page only: stand-ins for settings-page UI functions the core modules call
+    reader.js            Reader page only: pagination, tap/popup, status cycle, auto-Known, finishing stories
     cover.js             Kindle lock-screen cover with every word and its translation
     epub.js              Pure-JS EPUB 3 builder
     kindle.js            Webhook / Brevo email to Kindle, share & download
@@ -36,23 +79,32 @@ src/                     ← edit these
     daily.js             Daily auto-delivery, headless entry point, GitHub workflow generator
     boot.js              Keyboard shortcuts and start-up
 data/russian_10000.csv   The vocab sheet (9,197 rows, 9,106 unique words): headword, meaning, examples. Served as-is.
+data/lemma_index.json    Every form of every sheet word → the word (pymorphy3; rebuilt by the lemma_index workflow)
+tools/lemmatise.py       pymorphy3 lemmatiser: builds the index; JSON-lines server for the story job
+tools/story_runner.mjs   GitHub story job: keeps the reader's buffer full (headless app + pymorphy3)
+tools/daily_runner.mjs   GitHub daily Kindle delivery (headless app)
 supabase/                Cloud backend: migrations/ (leximeter_docs table) and functions/leximeter-sync (the sync API)
-index.html               GENERATED by "npm run build": the file GitHub Pages serves. Do not edit it.
-tools/build.mjs          Builds index.html: compiles src/ to ES5 for the Kindle and inlines everything
+index.html               GENERATED by "npm run build" from src/reader.html: the reader. Do not edit it.
+settings.html            GENERATED by "npm run build" from src/settings.html: the full app. Do not edit it.
+tools/build.mjs          Builds both pages: compiles src/ to ES5 for the Kindle, inlines everything, and fails if a page
+                         calls an app function that none of its scripts define
 tests/                   selftest.cjs (in-app audit), features.cjs (old-browser mode, queue, prompt flow),
                          e2e.cjs (bundled sheet + 10,000-word run with mocked OpenAI / Supabase / webhook),
-                         stress.cjs (60 simulated days on the real sheet: event log replay, sync, two offline devices)
+                         stress.cjs (60 simulated days on the real sheet: event log replay, sync, two offline devices),
+                         reader.cjs (the reader: taps, forms, auto-Known, pagination, sync with a conflict, old browser),
+                         generator.cjs (the real story job with real pymorphy3; mocked cloud and OpenAI)
 ```
 
 ## Build and test
 
 ```bash
 npm install          # Babel, core-js, esbuild, acorn, whatwg-fetch, Playwright (dev only)
-npm run build        # src/ → index.html (ES5 + polyfills, verified to parse as ES5)
-npm test             # build + audit + feature tests + 10k-word end-to-end test
+pip install -r tools/requirements.txt   # pymorphy3 (for the lemmatiser and tests/generator.cjs)
+npm run build        # src/ → index.html (reader) + settings.html (ES5 + polyfills, verified to parse as ES5)
+npm test             # build + audit + features + reader + story job + 10k-word end-to-end + 60-day stress
 ```
 
-**Always run `npm run build` and commit `index.html` after you change `src/`.** The Kindle's experimental browser is an old WebKit that only runs ES5: no arrow functions, `let`/`const`, template strings, `async`, `Promise`, `fetch`, `Map` or `Set`. The build compiles the source with Babel and adds the polyfills it needs (core-js and whatwg-fetch). It fails if anything in the output is not ES5. During development you can open `src/index.html` directly in a modern browser.
+**Always run `npm run build` and commit `index.html` and `settings.html` after you change `src/`.** The Kindle's experimental browser is an old WebKit that only runs ES5: no arrow functions, `let`/`const`, template strings, `async`, `Promise`, `fetch`, `Map` or `Set`. The build compiles the source with Babel and adds the polyfills it needs (core-js and whatwg-fetch). It fails if anything in the output is not ES5. During development you can open `src/settings.html` or `src/reader.html` directly in a modern browser.
 
 ## Your keys: encrypted key vault (works out of the box)
 
@@ -71,7 +123,7 @@ The GitHub token (also the cloud sync key), OpenAI key and Kindle webhook URL ar
 
 ## Cloud sync (Supabase)
 
-Data lives in the Supabase project **RusReader** (ref `hwttvokywncjuohcwrcb`), table `leximeter_docs`. It holds two JSON documents: `data` (packed words, rules, daily state) and `prompt`. The browser never talks to the database directly. It calls the edge function `leximeter-sync` (`supabase/functions/leximeter-sync/index.ts`):
+Data lives in the Supabase project **RusReader** (ref `hwttvokywncjuohcwrcb`), table `leximeter_docs`. It holds three JSON documents: `data` (packed words, rules, daily state), `prompt`, and `reader` (the story buffer, finished stories, your "not this word" corrections). The row `backup_data_2026-12-11_pre_reader` is a copy of `data` taken before the reader was added; the app never reads it. The browser never talks to the database directly. It calls the edge function `leximeter-sync` (`supabase/functions/leximeter-sync/index.ts`):
 
 - **Auth:** the app sends the GitHub token from the key vault in the `x-lexi-token` header. The function checks it against GitHub's `/user` and only accepts the owner's account (`amangargindia`). No new secret is needed on any device.
 - **Conflicts:** every write is compare-and-set on the document's `updated_at`. If another device saved in between, the app gets a 409, re-reads, merges word by word and writes again.
@@ -104,7 +156,7 @@ Words are stored:
 
 The old GitHub Gists are no longer used (the bundled sheet replaced the word list). Settings and words saved by the earlier single-file version are migrated automatically.
 
-**Statuses:** `new` → `dont_know` (queued) → `learning` (up to the learning cap) → `known`. "Do Not Know" words move into Learning, oldest first, as soon as a slot frees up:
+**Statuses:** `new` → `dont_know` (queued) → `learning` (up to the learning cap) → `known`, plus `ignored` (set in the reader for names and words that should never count). "Do Not Know" words move into Learning, oldest first, as soon as a slot frees up:
 - on graduation;
 - on load;
 - before each story;
@@ -162,8 +214,7 @@ Results:
 
 ## Daily delivery while your devices are off
 
-1. In Setup → Daily Auto-Delivery, set the time and tap **Download 24/7 GitHub Cron (.yml)**.
-2. Commit the file as `.github/workflows/daily_kindle.yml`.
-3. Add the repository secret `VAULT_PIN`, which unlocks the vault. Alternatively, add `GIST_TOKEN` (the GitHub token, used as the cloud sync key), `OPENAI_API_KEY` and `KINDLE_WEBHOOK_URL` separately.
+1. In Settings → Setup → Daily Auto-Delivery, switch it on and set the time (saved with your time zone and synced).
+2. The committed workflow `.github/workflows/daily_kindle.yml` checks every 15 minutes and sends the story once it is due. It needs the `VAULT_PIN` secret (see Setup above).
 
 The run skips itself if any device already delivered today's story.

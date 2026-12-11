@@ -386,7 +386,7 @@ function saveWordEditInner() {
   if (w.status !== newStatus) {
     const today = todayStr();
     w.status = newStatus;
-    if (newStatus === 'new') {
+    if (newStatus === 'new' || newStatus === 'ignored') {
       w.reps = 0; w.interval = 0; w.nextReview = ''; w.lastReviewed = ''; w.graduatedAt = ''; w.queuedAt = '';
     } else if (newStatus === 'dont_know') {
       w.status = 'new';

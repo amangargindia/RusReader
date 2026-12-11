@@ -2,7 +2,7 @@
 // Usage: node tests/selftest.cjs [path/to/page.html]
 const { chromium } = require('playwright');
 const path = require('path');
-const page = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'index.html'));
+const page = 'file://' + path.resolve(process.argv[2] || path.join(__dirname, '..', 'settings.html'));
 (async () => {
   const browser = await require('./launch.cjs')();
   const ctx = await browser.newContext();

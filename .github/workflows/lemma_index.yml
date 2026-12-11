@@ -1,0 +1,38 @@
+# Rebuilds data/lemma_index.json (every form of every sheet word -> the word, by pymorphy3) whenever the vocab sheet
+# changes, and commits it. The settings page uses it for stories made in the browser; the GitHub story job uses
+# pymorphy3 directly. Can also be started by hand (Actions > Lemma index > Run workflow).
+name: Lemma index
+on:
+  push:
+    branches: [main]
+    paths:
+      - data/russian_10000.csv
+      - tools/lemmatise.py
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: leximeter-lemma-index
+  cancel-in-progress: true
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
+      - run: pip install --quiet -r tools/requirements.txt
+      - name: Build the index
+        run: python tools/lemmatise.py index data/russian_10000.csv data/lemma_index.json
+      - name: Commit it if it changed
+        run: |
+          if git diff --quiet -- data/lemma_index.json; then echo "Index unchanged."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add data/lemma_index.json
+          git commit -m "Rebuild lemma index (pymorphy3)"
+          git push

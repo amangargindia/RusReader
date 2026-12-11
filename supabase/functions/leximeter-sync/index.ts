@@ -6,7 +6,7 @@
 // (header x-lexi-token). It is checked against GitHub's /user endpoint and must belong to
 // ALLOWED_GITHUB_LOGIN. No new secret is needed on the devices.
 //
-//   GET  ?doc=data|prompt            -> { content, updatedAt }   (content null if not written yet)
+//   GET  ?doc=data|prompt|reader     -> { content, updatedAt }   (content null if not written yet)
 //   POST { doc, content, baseUpdatedAt } -> { updatedAt }  or 409 { conflict: true } if another device wrote first
 //   POST { doc: "story", content }       -> { id }   saves one story + its word links (leximeter_stories, leximeter_story_words)
 //   GET  ?doc=stories                    -> { content: [stories, newest first] }
@@ -16,7 +16,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").toLowerCase();
-const DOCS = ["data", "prompt"];
+// "reader": the story buffer for the reader page (stories ready to read, finished ones, lemma corrections)
+const DOCS = ["data", "prompt", "reader"];
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",

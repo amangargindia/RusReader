@@ -147,23 +147,11 @@ function applySafeNewCount() {
   showToast('Set new words per story to 3');
 }
 
-function getStoryLengthWords() {
-  const inp = document.getElementById('inpStoryLength');
-  const val = parseInt(inp ? inp.value : cfg.storyLengthWords, 10);
-  if (isNaN(val)) return cfg.storyLengthWords || 250;
-  return Math.min(1500, Math.max(50, val));
-}
-
 function onStoryLengthChange() {
   cfg.storyLengthWords = getStoryLengthWords();
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
   refreshFixedPromptPreview();
-}
-
-function llmEffort() {
-  if (cfg.llmEffort === 'minimal') return 'none';   // older setting name
-  return LLM_EFFORTS.indexOf(cfg.llmEffort) >= 0 ? cfg.llmEffort : 'low';
 }
 
 function renderEffortSlider() {
@@ -184,10 +172,6 @@ function onPromptCacheChange() {
   cfg.promptCaching = !el || el.checked;
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
-}
-
-function proofreadEffort() {
-  return LLM_EFFORTS.indexOf(cfg.proofreadEffort) >= 0 ? cfg.proofreadEffort : 'high';
 }
 
 function renderProofreadToggle() {

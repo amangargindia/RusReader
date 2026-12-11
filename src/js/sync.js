@@ -72,14 +72,21 @@ function scheduleAutoSync(delayMs) {
 
 async function runAutoSync() {
   autoSyncTimer = null;
-  if (!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length || eventOutbox.length)) return;
+  const readerPending = typeof readerDirty !== 'undefined' && readerDirty;
+  if (!cloudReady() || !(hasUnsyncedCloud || hasUnsyncedPrompt || readerPending || loadStoryOutbox().length || eventOutbox.length)) return;
   if (isSyncing || isGenerating || dailyRunning) return scheduleAutoSync();   // try again a bit later
-  await syncWithCloud(true, false);
+  if (hasUnsyncedCloud || hasUnsyncedPrompt || loadStoryOutbox().length || eventOutbox.length) await syncWithCloud(true, false);
+  if (typeof syncReaderDoc === 'function' && readerDirty) await syncReaderDoc();
 }
 
 async function startupAutoSync() {
   if (!cloudReady()) return;
   await syncWithCloud(true, false);
+  // The reader's story buffer (stories, finished ones, lemma corrections): a separate small document
+  if (typeof syncReaderDoc === 'function') {
+    await syncReaderDoc();
+    if (typeof renderReaderBufferStatus === 'function') renderReaderBufferStatus();
+  }
 }
 
 function buildPromptPayload() {
@@ -326,7 +333,8 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
       }
     }
 
-    await syncPromptCloud(true);
+    // The reader page never touches the prompt document (it has no prompt editor); settings.html syncs it
+    if (!(typeof window !== 'undefined' && window.__LEXI_READER)) await syncPromptCloud(true);
     await flushStoryOutbox();
     await flushEventOutbox();
 
@@ -339,7 +347,9 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
     const actionLabel = shouldPushData ? 'Merged & pushed' : 'Pulled & verified';
     const msg = `${actionLabel} ${liveCount} words, rules & prompt (${new Date().toLocaleTimeString()}).`;
     showCloudFeedback(msg, false);
-    if (!silent || shouldPushData) showToast(`${actionLabel} (${liveCount} words)`);
+    // The reader page stays quiet: syncing is invisible there
+    const quiet = typeof window !== 'undefined' && window.__LEXI_READER;
+    if (!silent || (shouldPushData && !quiet)) showToast(`${actionLabel} (${liveCount} words)`);
     return true;
   } catch (err) {
     const msg = err.message || 'Cloud sync failed';
@@ -373,7 +383,10 @@ function buildRulesPayload() {
     dailyTime: cfg.dailyTime || '07:30',
     dailyCatchUp: cfg.dailyCatchUp !== false,
     timeZone: cfg.timeZone || '',
-    vocabLimit: vocabLimit()
+    vocabLimit: vocabLimit(),
+    readerBuffer: cfg.readerBuffer,
+    readerTarget: cfg.readerTarget,
+    readerAutoKnown: cfg.readerAutoKnown !== false
   };
 }
 
@@ -398,6 +411,9 @@ function applyRemoteRules(r) {
   if (r.dailyCatchUp !== undefined) cfg.dailyCatchUp = !!r.dailyCatchUp;
   if (typeof r.timeZone === 'string' && r.timeZone) cfg.timeZone = r.timeZone;
   if (r.vocabLimit !== undefined) cfg.vocabLimit = int(r.vocabLimit, 1000, 0, 100000);
+  if (r.readerBuffer !== undefined) cfg.readerBuffer = int(r.readerBuffer, 4, 1, 10);
+  if (r.readerTarget !== undefined) cfg.readerTarget = int(r.readerTarget, 95, 50, 100);
+  if (typeof r.readerAutoKnown === 'boolean') cfg.readerAutoKnown = r.readerAutoKnown;
 }
 
 function setSyncBusy(label) {

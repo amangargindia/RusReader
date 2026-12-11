@@ -7,14 +7,14 @@ const os = require('os');
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'leximeter-e2e-'));
 // Served from a mocked http origin so the page can fetch the bundled vocab sheet (data/russian_10000.csv)
 const ROOT = path.join(__dirname, '..');
-const PAGE_FILE = path.resolve(process.argv[2] || path.join(ROOT, 'index.html'));
+const PAGE_FILE = path.resolve(process.argv[2] || path.join(ROOT, 'settings.html'));
 const ORIGIN = 'http://leximeter.test/';
-const APP = ORIGIN + 'index.html';
+const APP = ORIGIN + 'settings.html';
 function serveLocal(route) {
   const url = route.request().url();
   if (!url.startsWith(ORIGIN)) return false;
   const rel = decodeURIComponent(new URL(url).pathname.slice(1));
-  const file = rel === 'index.html' ? PAGE_FILE : path.join(ROOT, rel);
+  const file = rel === 'settings.html' ? PAGE_FILE : path.join(ROOT, rel);
   if (!file.startsWith(ROOT) || !fs.existsSync(file)) { route.fulfill({ status: 404, body: '' }); return true; }
   const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.csv') ? 'text/csv; charset=utf-8' : 'application/octet-stream';
   route.fulfill({ status: 200, contentType: type, body: fs.readFileSync(file) });

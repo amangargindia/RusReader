@@ -432,7 +432,8 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   llmUsageRun = newLlmUsageTally();
   try {
     const sig = activeAbortCtrl ? activeAbortCtrl.signal : undefined;
-    let { rawStory, usage } = await callLlmOnce(plan, sig);
+    // opts.extraNudge: a retry of a reader story that missed its comprehension target (readergen.js)
+    let { rawStory, usage } = await callLlmOnce(plan, sig, opts.extraNudge || '');
     let parsedStory = extractTitleBodyAndOffList(rawStory, plan.title);
     let quality = checkInterlinearQuality(parsedStory.body, plan.storyLen);
 
@@ -542,6 +543,13 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
 
     // Learning-word forms the model forgot to tag ("по" in "по улице") get underlined too
     parsedStory.body = autoTagLearningWords(parsedStory.body, plan.activeLearning);
+    // Reader stories: lemmatise and check comprehension before anything is counted. A story that misses the
+    // target throws here, so no tally, rotation or status changes (the caller regenerates it).
+    if (typeof opts.verifyStory === 'function') {
+      setStatus('Checking comprehension...');
+      const verdict = await opts.verifyStory(parsedStory, plan, vocab);
+      if (!verdict || !verdict.ok) throw new Error((verdict && verdict.message) || 'Story failed the comprehension check');
+    }
     plan.title = parsedStory.title;
     commitPromptPlan(plan, parsedStory.body);
     lastGeneratedStory = parsedStory.body;

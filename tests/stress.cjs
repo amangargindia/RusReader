@@ -10,9 +10,9 @@ const fs = require('fs');
 const path = require('path');
 const launch = require('./launch.cjs');
 const ROOT = path.join(__dirname, '..');
-const PAGE_FILE = path.resolve(process.argv[2] || path.join(ROOT, 'index.html'));
+const PAGE_FILE = path.resolve(process.argv[2] || path.join(ROOT, 'settings.html'));
 const ORIGIN = 'http://leximeter.test/';
-const APP = ORIGIN + 'index.html';
+const APP = ORIGIN + 'settings.html';
 const DAYS = 60;
 const START = '2027-01-01';
 let failed = 0;
@@ -50,7 +50,7 @@ async function newDevice(browser, label) {
     const req = route.request(), url = req.url();
     if (url.startsWith(ORIGIN)) {
       const rel = decodeURIComponent(new URL(url).pathname.slice(1));
-      const file = rel === 'index.html' ? PAGE_FILE : path.join(ROOT, rel);
+      const file = rel === 'settings.html' ? PAGE_FILE : path.join(ROOT, rel);
       if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: '' });
       return route.fulfill({ status: 200, contentType: file.endsWith('.csv') ? 'text/csv' : 'text/html', body: fs.readFileSync(file) });
     }

@@ -30,7 +30,7 @@ function serveLocal(route) {
   const url = route.request().url();
   if (!url.startsWith(ORIGIN)) return false;
   const rel = decodeURIComponent(new URL(url).pathname.slice(1));
-  const file = path.join(ROOT, rel || 'index.html');
+  const file = path.join(ROOT, rel || 'settings.html');
   if (!file.startsWith(ROOT) || !fs.existsSync(file)) { route.fulfill({ status: 404, body: '' }); return true; }
   const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.csv') ? 'text/csv; charset=utf-8' : 'application/octet-stream';
   route.fulfill({ status: 200, contentType: type, body: fs.readFileSync(file) });
@@ -90,7 +90,7 @@ function callKind(body) {
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.goto(ORIGIN + 'index.html');
+  await page.goto(ORIGIN + 'settings.html');
   await page.waitForFunction(() => typeof planPromptSession === 'function' && !isSyncing, null, { timeout: 30000 });
 
   // Real vocab sheet + real statuses + real settings

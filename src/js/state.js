@@ -20,6 +20,10 @@ const CLOUD_SYNC_URL = 'https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/le
 // the old list) and pushes it; every other device adopts that list. Bump the version to roll out a new sheet.
 const BUNDLED_VOCAB_VERSION = 'ru10k-2026-12-04';
 const BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
+// Every form of every sheet word -> the word (built by tools/lemmatise.py with pymorphy3)
+const LEMMA_INDEX_URL = 'data/lemma_index.json';
+const READER_URL = 'index.html';
+const SETTINGS_URL = 'settings.html';
 // AI effort slider steps, and how long a story may take at each (more reasoning = slower)
 const LLM_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 const LLM_EFFORT_TIMEOUT_S = { none: 120, low: 180, medium: 300, high: 480, xhigh: 720, max: 900 };
@@ -51,7 +55,8 @@ const WORD_DEFAULTS = {
 };
 
 // Word statuses. dont_know = "Do Not Know" queue: waits (oldest first) for a free Learning slot.
-const WORD_STATUSES = ['new', 'dont_know', 'learning', 'known'];
+// ignored = set in the reader for names and other words that should never count (not new, not known).
+const WORD_STATUSES = ['new', 'dont_know', 'learning', 'known', 'ignored'];
 
 const COUNTER_FIELDS = ['tally', 'priorityCount', 'storyUses', 'storyHits', 'learnStoryUses', 'learnHits', 'reviewCount', 'storyMisses', 'maxInterval', 'relapses'];
 
@@ -128,7 +133,13 @@ const DEFAULT_CFG = {
   timeZone: '',
   dailyLastDate: '',
   dailyUpdatedAt: '',
-  dailyLastResult: ''
+  dailyLastResult: '',
+  // Reader (the front page, index.html). Synced with the rules, so the GitHub story job uses the same values.
+  readerBuffer: 4,        // stories kept ready to read
+  readerTarget: 95,       // comprehension target: % of a story's words you know or are learning
+  readerAutoKnown: true,  // turning the page marks every untapped new word on it Known (LingQ-style)
+  readerColor: '',        // '' = auto (colour off on a Kindle), 'on', 'off'; this device only
+  readerFont: 0           // reader font size in px (0 = auto); this device only
 };
 
 let cfg = { ...DEFAULT_CFG };
@@ -233,3 +244,20 @@ const RU_GRAMMAR_WORDS = [
   // auxiliary / linking verbs
   'быть', 'это', 'есть'
 ];
+
+// Settings read by both pages (the synced rules use them), so they live here rather than in ui.js
+function getStoryLengthWords() {
+  const inp = typeof document !== 'undefined' ? document.getElementById('inpStoryLength') : null;
+  const val = parseInt(inp ? inp.value : cfg.storyLengthWords, 10);
+  if (isNaN(val)) return cfg.storyLengthWords || 250;
+  return Math.min(1500, Math.max(50, val));
+}
+
+function llmEffort() {
+  if (cfg.llmEffort === 'minimal') return 'none';   // older setting name
+  return LLM_EFFORTS.indexOf(cfg.llmEffort) >= 0 ? cfg.llmEffort : 'low';
+}
+
+function proofreadEffort() {
+  return LLM_EFFORTS.indexOf(cfg.proofreadEffort) >= 0 ? cfg.proofreadEffort : 'high';
+}
