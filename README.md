@@ -5,6 +5,10 @@ A Russian reading app built on comprehensible input, LingQ-style: **open it and 
 - Reader: https://amangargindia.github.io/RusReader/
 - Settings and every tool: https://amangargindia.github.io/RusReader/settings.html (the **Settings** link on the reader)
 
+## Kindle plugin (KOReader)
+
+A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.1 is a test build with a working cloud update button.
+
 ## Setup: GitHub secrets and Actions (do this once)
 
 1. **Add the repository secret `VAULT_PIN`** (repo → Settings → Secrets and variables → Actions → New repository secret). Its value is the PIN you type to unlock the app. It lets the GitHub job unlock the encrypted key vault (sync key, OpenAI key, Kindle webhook). Without it, the job skips everything: no daily Kindle story and no reader stories.

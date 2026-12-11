@@ -3,11 +3,12 @@
   "private": true,
   "description": "LexiMeter / RusReader: open-and-read Russian reader (LingQ-style) with SRS, pymorphy3 word forms and Kindle delivery",
   "scripts": {
-    "build": "node tools/build.mjs",
-    "test": "node tools/build.mjs && node tests/selftest.cjs && node tests/features.cjs && node tests/reader.cjs && node tests/generator.cjs && node tests/e2e.cjs && node tests/stress.cjs",
+    "build": "node tools/build.mjs && node tools/build_kindle.mjs",
+    "test": "node tools/build.mjs && node tools/build_kindle.mjs && node tests/selftest.cjs && node tests/features.cjs && node tests/reader.cjs && node tests/kindle.cjs && node tests/generator.cjs && node tests/e2e.cjs && node tests/stress.cjs",
     "test:src": "node tests/selftest.cjs src/settings.html",
     "test:real": "node tools/build.mjs && node tests/real.cjs",
     "test:reader": "node tools/build.mjs && node tests/reader.cjs && node tests/generator.cjs",
+    "test:kindle": "node tools/build_kindle.mjs && node tests/kindle.cjs",
     "lemma-index": "python3 tools/lemmatise.py index"
   },
   "devDependencies": {

@@ -1,0 +1,1 @@
+First test build: checks long press, word tap, underline styles, page text and popup speed on this Kindle. Updates itself from the cloud.

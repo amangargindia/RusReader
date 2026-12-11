@@ -1,0 +1,32 @@
+{
+  "name": "rusreader",
+  "version": "0.1.0",
+  "dir": "rusreader.koplugin",
+  "notes": "First test build: checks long press, word tap, underline styles, page text and popup speed on this Kindle. Updates itself from the cloud.",
+  "files": [
+    {
+      "path": "_meta.lua",
+      "size": 295,
+      "sha256": "253747535fd00a8bc6eda0a1efa8371d9b97bb5d6783b4d2bce03f20558d8bd6",
+      "md5": "67e3288db3c61bc40eaa1a4572270465"
+    },
+    {
+      "path": "main.lua",
+      "size": 22126,
+      "sha256": "1152db53d448a523ed0352db44c5031d3354ae6cbdf95dafba0833999fb59a1f",
+      "md5": "2c9cbbfffe32613e59604553f83c0a3d"
+    },
+    {
+      "path": "rr_probe_page.lua",
+      "size": 5529,
+      "sha256": "8aeb1b6972a6b42fbcc24ee927802ff5fa15439f085b50c41d4f43bd3cfc78be",
+      "md5": "de6842e8a773944c737bb1b446a06eb6"
+    },
+    {
+      "path": "rr_updater.lua",
+      "size": 7863,
+      "sha256": "3d86eeeb7cb718311f3f503d9020d965db15b602a45b47e6d0e0fab8d733b392",
+      "md5": "251fa76f56b7367850883ae52b6e998e"
+    }
+  ]
+}
