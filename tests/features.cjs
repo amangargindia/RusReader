@@ -98,6 +98,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   // ---- Build Prompt Only must not change anything until "Mark Plan Read"
   await p.evaluate(() => { cfg.learningCap = 10; document.getElementById('inpNewCount').value = 3; });
   const before = await p.evaluate(() => ({ learning: activeWords().filter(w => w.status === 'learning').length, prio: activeWords().reduce((s, w) => s + (w.priorityCount || 0), 0) }));
+  await p.evaluate(() => switchTab('prompt'));
   await p.click('text=Build Prompt Only');
   const mid = await p.evaluate(() => ({ learning: activeWords().filter(w => w.status === 'learning').length, prio: activeWords().reduce((s, w) => s + (w.priorityCount || 0), 0), prompt: document.getElementById('promptText').value.length, btn: !document.getElementById('markPlanReadBtn').classList.contains('hidden') }));
   ok(mid.prompt > 100 && mid.learning === before.learning && mid.prio === before.prio && mid.btn, 'Build Prompt Only shows the prompt without committing', JSON.stringify({ before, mid }));
@@ -267,7 +268,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     const objs = [{ id: 'a', word: 'книга', meaning: 'book; volume' }, { id: 'b', word: 'писать', meaning: 'to write (by hand)' }];
     const md = 'Я вижу [[книгу]] и [[пишу]].\nEN: x\nGR: y';
     const html = renderSimpleMarkdown(md, objs), xhtml = formatStoryToSafeXhtmlParagraphs(md, objs);
-    document.getElementById('inpEffort').value = '2'; onEffortChange();
+    document.getElementById('inpEffort').value = 'medium'; onEffortChange();
     return { html: /книгу<\/u><span class="gloss"> \(book\)/.test(html) && /пишу<\/u><span class="gloss"> \(to write\)/.test(html),
       xhtml: /\(book\)/.test(xhtml), effort: cfg.llmEffort, rulesEffort: buildRulesPayload().llmEffort,
       reps10: learningRepeatRange(250, 10, 7).lo, reps2: learningRepeatRange(250, 2, 7).lo, reps1: learningRepeatRange(1000, 1, 10).lo };
@@ -462,7 +463,27 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
 
   // ---- Tab names
   const tabs = await p.evaluate(() => [].map.call(document.querySelectorAll('.tab-btn'), b => b.textContent.trim()).join(','));
-  ok(tabs === 'Read,Sort,Review,Stats,Setup', 'Tabs: Read, Sort, Review, Stats, Setup', tabs);
+  ok(tabs === 'Stories,Words,Advanced', 'Tabs: Stories, Words, Advanced', tabs);
+  const kindleHidden = await p.evaluate(() => [].every.call(document.querySelectorAll('.kindle-only'), el => el.classList.contains('hidden') && !el.offsetParent));
+  ok(kindleHidden, 'Kindle delivery controls are hidden (KINDLE_UI off)');
+
+  // ---- Each setting syncs on its own: another device's older copy can't bring back an old AI effort
+  const rules = await p.evaluate(() => {
+    const t0 = new Date(Date.now() - 3600e3).toISOString();
+    const t2 = new Date(Date.now() + 60e3).toISOString();
+    document.getElementById('inpEffort').value = 'low'; onEffortChange();          // chosen here, now
+    const remoteRules = { ...buildRulesPayload(), llmEffort: 'xhigh', promptTopic: 'cafe' };
+    const remoteTs = { ...cfg.rulesTs, llmEffort: t0, promptTopic: t2 };           // stale effort, newer topic
+    const push = mergeRemoteRules({ rules: remoteRules, rulesTs: remoteTs, rulesUpdatedAt: t2 });
+    const a = { effort: cfg.llmEffort, topic: cfg.promptTopic, push };
+    // Remote has a newer effort: it wins
+    const t3 = new Date(Date.now() + 120e3).toISOString();
+    mergeRemoteRules({ rules: { ...buildRulesPayload(), llmEffort: 'high' }, rulesTs: { ...cfg.rulesTs, llmEffort: t3 }, rulesUpdatedAt: t3 });
+    a.effort2 = cfg.llmEffort;
+    a.payloadTs = !!buildDataPayload().rulesTs.llmEffort;
+    return a;
+  });
+  ok(rules.effort === 'low' && rules.topic === 'cafe' && rules.push && rules.effort2 === 'high' && rules.payloadTs, 'Settings merge one by one (old effort from another device is ignored, newer topic taken)', JSON.stringify(rules));
 
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   // ---- A model that refuses the cache parameters (run last: it generates another story)

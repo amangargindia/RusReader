@@ -286,15 +286,74 @@ function refreshPageStatuses() {
   }
 }
 
+// ---- no story ready: "Make a story now" asks GitHub to write one, then this page checks back --------
+const RD_WAIT_MS = 15 * 60000;        // keep checking for this long after asking
+const RD_WAIT_EVERY_MS = 30000;
+let rdWaitUntil = 0;
+let rdWaitTimer = null;
+let rdMakeNote = '';
+let rdMakeFailed = false;
+
 function emptyHtml() {
   const done = readerFinished();
   const again = done.length
-    ? `<p class="rd-muted">Read one again:</p>${done.map(s => `<p><a href="#" class="rd-again" data-id="${escapeHtml(s.id)}">${escapeHtml(s.title)}</a></p>`).join('')}`
+    ? `<p class="rd-muted">Or read one again:</p>${done.map(s => `<p><a href="#" class="rd-again" data-id="${escapeHtml(s.id)}">${escapeHtml(s.title)}</a></p>`).join('')}`
     : '';
-  const why = !cloudReady()
-    ? 'Enter your PIN above once on this device to load your stories.'
-    : 'No story is ready yet. New stories are made by the GitHub job (every 15 minutes), or in Settings &rarr; Reader.';
-  return `<p>${why}</p>${again}`;
+  if (!cloudReady()) return `<p>Enter your PIN above once on this device to load your stories.</p>${again}`;
+  const here = `<p class="rd-muted">You can also <a href="${SETTINGS_URL}" class="rd-again-link">write one on this device in Settings</a>.</p>`;
+  if (rdWaitUntil > Date.now()) {
+    return `<p><strong>Your story is being written.</strong></p>` +
+      `<p>It usually takes 3 to 6 minutes. Keep this page open: it checks every 30 seconds and opens the story when it arrives.</p>` +
+      (rdMakeNote ? `<p class="rd-muted">${escapeHtml(rdMakeNote)}</p>` : '') + here + again;
+  }
+  return `<p>No story is ready yet.</p>` +
+    `<p><button type="button" class="rd-btn rd-make" data-make="1">Make a story now</button></p>` +
+    (rdMakeNote ? `<p class="rd-muted">${escapeHtml(rdMakeNote)}</p>` : '') +
+    (rdMakeFailed ? here : '') + again;
+}
+
+function readerMakeStory() {
+  rdMakeNote = 'Asking GitHub...';
+  rdMakeFailed = false;
+  renderReader();
+  return Promise.resolve(requestStoryRefill(true)).then(r => {
+    rdMakeNote = r.ok ? '' : r.message;
+    rdMakeFailed = !r.ok;
+    if (r.ok) startStoryWait();
+    renderReader();
+    return r;
+  });
+}
+
+function startStoryWait() {
+  rdWaitUntil = Date.now() + RD_WAIT_MS;
+  if (rdWaitTimer) clearInterval(rdWaitTimer);
+  rdWaitTimer = setInterval(checkForNewStory, RD_WAIT_EVERY_MS);
+}
+
+function stopStoryWait() {
+  rdWaitUntil = 0;
+  if (rdWaitTimer) { clearInterval(rdWaitTimer); rdWaitTimer = null; }
+}
+
+function checkForNewStory() {
+  if (Date.now() > rdWaitUntil) {
+    stopStoryWait();
+    rdMakeNote = 'No story arrived yet. GitHub may be busy: try again, or write one in Settings.';
+    rdMakeFailed = true;
+    if (!rdStory) renderReader();
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(syncReaderDoc()).catch(() => false).then(() => {
+    if (readerUnread().length) {
+      stopStoryWait();
+      rdMakeNote = '';
+      if (!rdStory) openSavedOrNext();
+      readerUpdateProgress();
+      return true;
+    }
+    return false;
+  });
 }
 
 // The last page of every story: its learning words and the words still new to you, with meanings
@@ -444,6 +503,12 @@ function onPageTap(e) {
     e.preventDefault();
     return openStory(t.getAttribute('data-id'), 0);
   }
+  if (t && t.getAttribute && t.getAttribute('data-make')) {
+    e.preventDefault();
+    if (!t.disabled) { t.disabled = true; readerMakeStory(); }
+    return;
+  }
+  if (t && t.className === 'rd-again-link') return;   // a normal link
   while (t && t !== this && !(t.getAttribute && t.getAttribute('data-f'))) t = t.parentNode;
   if (!t || t === this) return hidePop();
   onWordTap(t);

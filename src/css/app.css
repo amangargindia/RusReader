@@ -515,3 +515,12 @@ body.eink .gloss { color: #000000 !important; }
 .stat-list { padding-left: 18px; margin: 4px 0 0 0; font-size: 13px; }
 .stat-list li { margin-bottom: 3px; }
 .section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; color: #52525b; margin: 6px 0 4px 0; }
+
+/* ---- Settings page (simplified layout) ---- */
+.hint { font-size: 11px; line-height: 1.45; color: #71717a; margin: 0; }
+.back-link { background: none; border: 0; padding: 4px 0; font-size: 13px; font-weight: 600; color: #27272a; cursor: pointer; text-align: left; }
+details.card > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: '\203A'; font-size: 18px; color: #a1a1aa; transform: rotate(90deg); transition: none; }
+details.card[open] > summary::after { transform: rotate(-90deg); }
+body.eink .hint { color: #000 !important; }

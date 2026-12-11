@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LexiMeter — Settings &amp; Tools</title>
+  <title>RusReader — Settings</title>
   <style>
 /* ==================== SELF-CONTAINED ZERO-CDN STYLES (100% OFFLINE & KINDLE READY) ==================== */
 *, *::before, *::after { box-sizing: border-box; }
@@ -523,6 +523,15 @@ body.eink .gloss { color: #000000 !important; }
 .stat-list { padding-left: 18px; margin: 4px 0 0 0; font-size: 13px; }
 .stat-list li { margin-bottom: 3px; }
 .section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; color: #52525b; margin: 6px 0 4px 0; }
+
+/* ---- Settings page (simplified layout) ---- */
+.hint { font-size: 11px; line-height: 1.45; color: #71717a; margin: 0; }
+.back-link { background: none; border: 0; padding: 4px 0; font-size: 13px; font-weight: 600; color: #27272a; cursor: pointer; text-align: left; }
+details.card > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after { content: '\203A'; font-size: 18px; color: #a1a1aa; transform: rotate(90deg); transition: none; }
+details.card[open] > summary::after { transform: rotate(-90deg); }
+body.eink .hint { color: #000 !important; }
 </style>
 </head>
 <body>
@@ -538,19 +547,18 @@ body.eink .gloss { color: #000000 !important; }
 
   <div class="app-shell">
 
-    <!-- ==================== HEADER & COMPREHENSION METER ==================== -->
-    <header style="margin-bottom: 16px;">
-      <div class="flex items-start justify-between gap-2" style="margin-bottom: 12px;">
-        <div class="min-w-0">
-          <h1 class="h1">LexiMeter</h1>
-          <p id="connectionLabel" class="text-xs c-500 truncate" style="margin: 3px 0 0 0;">Loading...</p>
+    <!-- ==================== HEADER ==================== -->
+    <header style="margin-bottom: 14px;">
+      <div class="flex items-center justify-between gap-2" style="margin-bottom: 10px;">
+        <div class="flex items-center gap-2 min-w-0">
+          <a href="index.html" class="btn-pill btn-dark" style="text-decoration: none; white-space: nowrap;">&#8249; Reader</a>
+          <div class="min-w-0">
+            <h1 class="h1">Settings</h1>
+            <p id="connectionLabel" class="text-xs c-500 truncate" style="margin: 2px 0 0 0;">Loading...</p>
+          </div>
         </div>
-
         <div class="flex items-center gap-15 shrink-0">
-          <a href="index.html" class="btn-pill btn-dark" style="text-decoration: none;">&#8249; Reader</a>
-          <button id="einkBtn" type="button" onclick="toggleEink()" title="Toggle E-Ink High Contrast" class="btn-pill btn-outline">
-            E-Ink
-          </button>
+          <button id="einkBtn" type="button" onclick="toggleEink()" title="Black and white, no shading (for e-ink screens)" class="btn-pill btn-outline">E-Ink</button>
           <button id="syncBtn" type="button" onclick="manualCloudSync()" class="hidden btn-pill btn-dark">
             <span id="syncBtnText">Sync</span>
           </button>
@@ -568,7 +576,122 @@ body.eink .gloss { color: #000000 !important; }
           <button type="button" onclick="unlockVaultWithPin()" class="btn btn-sm btn-dark shrink-0">Unlock</button>
         </div>
       </div>
+    </header>
 
+    <!-- ==================== TABS ==================== -->
+    <nav class="tab-bar" aria-label="Settings sections">
+      <button type="button" data-tab="stories" onclick="switchTab('stories')" class="tab-btn active">Stories</button>
+      <button type="button" data-tab="words" onclick="switchTab('words')" class="tab-btn">Words</button>
+      <button type="button" data-tab="setup" onclick="switchTab('setup')" class="tab-btn">Advanced</button>
+    </nav>
+
+    <!-- Shown on every tab while a story is being written on this device -->
+    <div id="cancelGenRow" class="hidden flex items-center justify-between gap-2 alert alert-amber" style="margin-bottom: 12px;">
+      <span>Writing a story with translations and grammar notes (a few minutes)...</span>
+      <button type="button" onclick="abortStoryGeneration()" class="btn btn-xs btn-rose-soft">Cancel</button>
+    </div>
+
+    <!-- ==================== STORIES: make stories, what each story looks like, the reader ==================== -->
+    <section id="tab-stories" class="tab-panel stack-4">
+      <div class="card stack-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="h2">Stories ready to read</h2>
+          <a href="index.html" class="text-xs c-800 underline">Open the reader</a>
+        </div>
+        <div id="readerBufferStatus" class="text-xs c-700 stack-1"></div>
+        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
+          <button id="readerMakeBtn" type="button" onclick="makeReaderStoryHere()" class="btn btn-full btn-emerald">Make a Story Now</button>
+          <button type="button" onclick="askGithubRefill()" class="btn btn-full btn-outline">Ask GitHub to Make Stories</button>
+        </div>
+        <p class="hint">"Make a Story Now" writes one on this device with your OpenAI key (a few minutes; keep this page open). GitHub also tops up the stories on its own about every 15 minutes, and when you finish one in the reader.</p>
+      </div>
+
+      <div class="card stack-3">
+        <h2 class="h2">Each story</h2>
+        <div class="grid grid-cols-2 gap-25">
+          <label>
+            <span class="field-label">New words per story</span>
+            <input id="inpNewCount" type="number" min="0" max="20" value="5" oninput="updatePromptBadges()" onchange="savePromptPrefs()" class="input" />
+          </label>
+          <label>
+            <span id="storyLenLabel" class="field-label">Russian words (excl. EN/GR)</span>
+            <input id="inpStoryLength" type="number" min="50" max="1500" step="25" value="250" onchange="onStoryLengthChange()" class="input" />
+          </label>
+        </div>
+        <label>
+          <span class="field-label">Topic or style (optional)</span>
+          <input id="inpTopic" type="text" placeholder="e.g. morning walk, cafe chat" onchange="savePromptPrefs()" class="input" />
+        </label>
+        <div class="grid grid-cols-2 gap-25">
+          <label>
+            <span class="field-label">AI effort</span>
+            <select id="inpEffort" onchange="onEffortChange()" class="select">
+              <option value="none">None (cheapest)</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+              <option value="max">Max (most expensive)</option>
+            </select>
+          </label>
+          <label>
+            <span class="field-label">Proofread effort</span>
+            <select id="selProofreadEffort" class="select" onchange="onProofreadEffortChange()">
+              <option value="none">None</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high" selected>High</option>
+              <option value="xhigh">Extra high</option>
+              <option value="max">Max</option>
+            </select>
+          </label>
+        </div>
+        <span id="effortValue" class="hint"></span>
+        <label class="chk-label">
+          <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
+          <span>Proofread each story <span class="c-400">(one more AI call that fixes wrong translations and grammar notes)</span></span>
+        </label>
+        <p class="hint">Higher effort writes more carefully but costs more and takes longer. Your choices are saved and used on every device, including the GitHub job.</p>
+      </div>
+
+      <div class="card stack-3">
+        <h2 class="h2">Reader</h2>
+        <div class="grid grid-cols-2 gap-25">
+          <label>
+            <span class="field-label">Stories kept ready</span>
+            <select id="cfgReaderBuffer" class="select" onchange="saveReaderSettings()">
+              <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
+              <option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option>
+            </select>
+          </label>
+          <label>
+            <span class="field-label">Words I should know (%)</span>
+            <input id="cfgReaderTarget" type="number" min="50" max="100" class="input" onchange="saveReaderSettings()" />
+          </label>
+          <label>
+            <span class="field-label">Text size</span>
+            <select id="cfgReaderFont" class="select" onchange="saveReaderSettings()">
+              <option value="0">Auto</option><option value="18">Small</option><option value="22">Medium</option>
+              <option value="26">Large</option><option value="30">Extra large</option>
+            </select>
+          </label>
+          <label>
+            <span class="field-label">Colour</span>
+            <select id="cfgReaderColor" class="select" onchange="saveReaderSettings()">
+              <option value="">Auto (off on Kindle)</option><option value="on">On</option><option value="off">Off (underlines only)</option>
+            </select>
+          </label>
+        </div>
+        <label class="chk-label">
+          <input id="cfgReaderAutoKnown" type="checkbox" onchange="saveReaderSettings()" />
+          <span>Turning the page marks new words I didn't tap as Known</span>
+        </label>
+        <p class="hint">In the reader, tap a word to see its meaning. A new word becomes Learning; tap again to cycle Learning &rarr; Known &rarr; New.</p>
+      </div>
+    </section>
+
+    <!-- ==================== WORDS: progress, word list, practice ==================== -->
+    <section id="tab-words" class="tab-panel hidden stack-4">
       <!-- Compact Comprehension Meter Card -->
       <div class="card">
         <div class="flex items-baseline justify-between" style="margin-bottom: 8px;">
@@ -605,244 +728,11 @@ body.eink .gloss { color: #000000 !important; }
           </div>
         </div>
       </div>
-    </header>
 
-    <!-- ==================== TAB NAVIGATION ==================== -->
-    <nav class="tab-bar" aria-label="Primary tabs">
-      <button type="button" data-tab="prompt" onclick="switchTab('prompt')" class="tab-btn active">Read</button>
-      <button type="button" data-tab="sort" onclick="switchTab('sort')" class="tab-btn">Sort</button>
-      <button type="button" data-tab="review" onclick="switchTab('review')" class="tab-btn">Review</button>
-      <button type="button" data-tab="stats" onclick="switchTab('stats')" class="tab-btn">Stats</button>
-      <button type="button" data-tab="setup" onclick="switchTab('setup')" class="tab-btn">Setup</button>
-    </nav>
-
-    <!-- ==================== TAB 1: READING PROMPT & KINDLE EPUB ==================== -->
-    <section id="tab-prompt" class="tab-panel stack-4">
-      <div class="card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">Comprehensible Input Builder</h2>
-          <span id="capBadge" class="pill pill-zinc">0 slots free</span>
-        </div>
-
-        <div class="grid grid-cols-2 gap-25">
-          <label>
-            <span class="field-label">New words</span>
-            <input id="inpNewCount" type="number" min="0" max="20" value="5" oninput="updatePromptBadges()" onchange="savePromptPrefs()" class="input" />
-          </label>
-          <label>
-            <span class="field-label">Priority known words</span>
-            <input id="inpKnownCount" type="number" min="5" max="200" value="35" onchange="savePromptPrefs()" class="input" />
-          </label>
-          <label>
-            <span class="field-label">Target %</span>
-            <input id="inpTargetPct" type="number" min="1" max="30" value="7" oninput="refreshFixedPromptPreview()" onchange="savePromptPrefs()" class="input" />
-          </label>
-          <label>
-            <span id="storyLenLabel" class="field-label">Russian words (excl. EN/GR)</span>
-            <input id="inpStoryLength" type="number" min="50" max="1500" step="25" value="250" oninput="onStoryLengthChange()" class="input" />
-          </label>
-        </div>
-
-        <label class="stack-1">
-          <span class="flex items-center justify-between gap-2">
-            <span class="field-label">AI effort (reasoning)</span>
-            <span id="effortValue" class="text-11 c-500">Low</span>
-          </span>
-          <input id="inpEffort" type="range" min="0" max="5" step="1" value="1" oninput="onEffortChange()" onchange="onEffortChange()" style="width: 100%;" />
-          <span class="text-11 c-400">None → Max. Higher = more careful grammar notes and word control, but slower and more tokens. Medium is the model's default.</span>
-        </label>
-
-        <label class="flex items-center gap-2">
-          <input id="chkPromptCache" type="checkbox" checked onchange="onPromptCacheChange()" />
-          <span class="text-xs">Prompt caching <span class="c-400">(OpenAI: the fixed rules and your known-word list are cached for 30 min; the retries, extension and repair of a story then cost ~90% less input. Off = no cache charges at all.)</span></span>
-        </label>
-
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
-          <label>
-            <span class="field-label">Priority Selection</span>
-            <select id="inpKnownMode" onchange="savePromptPrefs()" class="select">
-              <option value="rotate">Smart rotate (least recently sent first)</option>
-              <option value="lowest">Lowest reading tally first</option>
-              <option value="top">Top rank first (most frequent words)</option>
-              <option value="random">Random known batch</option>
-            </select>
-          </label>
-          <label>
-            <span class="field-label">Topic / Style (optional)</span>
-            <input id="inpTopic" type="text" placeholder="e.g. morning walk, cafe chat" onchange="savePromptPrefs()" class="input" />
-          </label>
-        </div>
-
-        <!-- Beginner Scaffold Notice (when Known < 25) -->
-        <div id="compGuardBanner" class="hidden alert alert-amber flex flex-wrap items-center justify-between gap-2">
-          <span id="compGuardText"></span>
-          <button type="button" onclick="applySafeNewCount()" class="btn btn-xs btn-dark shrink-0">Use 3 New Words</button>
-        </div>
-
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2" style="padding-top: 2px;">
-          <button id="kindleSendBtn" type="button" onclick="generateStoryDirect(false, { forceEmail: true })" class="btn btn-full btn-dark">
-            Generate &amp; Email Kindle
-          </button>
-          <button id="generateHereBtn" type="button" onclick="generateStoryDirect(false, { forceEmail: false })" class="btn btn-full btn-emerald">
-            Generate Story Here
-          </button>
-        </div>
-        <button type="button" onclick="buildPromptOnly()" class="btn btn-full btn-outline-dark">
-          Build Prompt Only (copy into ChatGPT / Claude)
-        </button>
-
-        <div id="cancelGenRow" class="hidden flex items-center justify-between gap-2 alert alert-amber">
-          <span>Writing story with EN translations &amp; grammar (180s timeout)...</span>
-          <button type="button" onclick="abortStoryGeneration()" class="btn btn-xs btn-rose-soft">Cancel</button>
-        </div>
-
-        <div id="regenRow" class="hidden flex flex-wrap items-center justify-between gap-2 divider-t text-xs">
-          <span class="c-500">Different story with the same word batch?</span>
-          <div class="flex gap-2">
-            <button type="button" onclick="generateCopyPrompt(true)" class="btn btn-sm btn-outline">Rebuild Prompt</button>
-            <button id="regenKindleBtn" type="button" onclick="generateStoryDirect(true, { forceEmail: false })" class="btn btn-sm btn-soft">Retry AI Story</button>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <input id="chkAutoEmailKindle" type="checkbox" class="hidden" checked />
-          <label class="chk-label">
-            <input id="chkIncludeGlossary" type="checkbox" onchange="syncQuickKindlePrefs()" checked />
-            <span>Attach DB vocab (Learning + Known)</span>
-          </label>
-        </div>
-
-        <p id="capWarning" class="hidden alert alert-amber" style="margin: 0;"></p>
-      </div>
-
-      <!-- Direct AI Story Output Card -->
-      <div id="storyOutputCard" class="hidden card card-lg stack-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 divider-b">
-          <div class="min-w-0">
-            <h3 id="storyTitle" class="h2 truncate">Generated Story</h3>
-            <p id="storyDeliveryStatus" class="text-11 c-emerald font-medium" style="margin: 2px 0 0 0;"></p>
-          </div>
-          <div class="flex flex-wrap items-center gap-15 shrink-0">
-            <button id="emailKindleNowBtn" type="button" onclick="emailCurrentStoryToKindle()" class="btn btn-sm btn-dark">Email Kindle</button>
-            <button type="button" onclick="shareOrDownloadKindle('share')" class="btn btn-sm btn-outline">Share</button>
-            <button type="button" onclick="shareOrDownloadKindle('download')" class="btn btn-sm btn-outline">.epub</button>
-            <button type="button" onclick="copyText(buildStoryPlainText(), 'Story copied')" class="btn btn-sm btn-outline">Copy</button>
-          </div>
-        </div>
-
-        <div id="storyBody" class="story-prose"></div>
-
-        <!-- Database-Backed Vocabulary Appendix Preview -->
-        <details id="vocabAppendixDetails" class="divider-t">
-          <summary id="vocabAppendixSummary" class="text-xs font-medium c-600">Preview Attached Database Vocabulary (Learning + Known)</summary>
-          <div id="vocabAppendixBody" class="stack-2 text-xs c-700" style="margin-top: 10px;"></div>
-        </details>
-
-        <!-- Lock Screen Cover Preview -->
-        <details id="coverPreviewDetails" class="divider-t">
-          <summary class="text-xs font-medium c-600">Preview Kindle Lock Screen Cover</summary>
-          <div class="flex justify-center" style="margin-top: 12px;">
-            <img id="coverPreviewImg" alt="Kindle EPUB Lock Screen Cover" class="cover-thumb" />
-          </div>
-        </details>
-
-        <div class="divider-t flex flex-wrap items-center justify-between gap-2 text-11 c-500">
-          <span>EPUB 3 + Lock Screen Cover • Underlined learning words</span>
-          <a href="https://www.amazon.com/sendtokindle" target="_blank" rel="noopener" class="font-medium c-800 underline">Open Amazon Send to Kindle ↗</a>
-        </div>
-
-        <div id="offListWrap" class="hidden divider-t stack-2">
-          <div class="text-11 font-medium c-500">Flagged off-list words (stripped from EPUB • tap to add as custom):</div>
-          <div id="offListChips" class="flex flex-wrap gap-15"></div>
-        </div>
-      </div>
-
-      <!-- Copy-Paste Prompt Output Card -->
-      <div id="promptOutputCard" class="hidden card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold c-800">Active Learning Batch (<span id="outLearnCount">0</span>)</span>
-          <div class="flex items-center gap-15">
-            <button type="button" onclick="copyLearningOnly()" class="btn btn-xs btn-outline">Copy Words</button>
-            <button type="button" onclick="copyFullPrompt()" class="btn btn-xs btn-dark">Copy Prompt</button>
-            <button id="markPlanReadBtn" type="button" onclick="commitManualPromptPlan()" class="hidden btn btn-xs btn-emerald-soft" title="Counts this word batch as used: promotes the new learning words and updates the known-word rotation counters">Mark Plan Read</button>
-          </div>
-        </div>
-        <div id="outLearnPills" class="flex flex-wrap gap-15"></div>
-        <textarea id="promptText" rows="8" readonly class="textarea font-mono"></textarea>
-        <details class="divider-t">
-          <summary class="text-xs font-medium c-600">Paste AI story here → Verify Tallies &amp; Convert to Kindle EPUB</summary>
-          <div class="stack-2" style="margin-top: 8px;">
-            <textarea id="manualStoryInput" rows="4" placeholder="Paste the story returned by ChatGPT / Claude / Gemini..." class="textarea"></textarea>
-            <button type="button" onclick="loadManualStoryToEpub()" class="btn btn-full btn-dark">Build Kindle EPUB from Pasted Story</button>
-          </div>
-        </details>
-      </div>
-    </section>
-
-    <!-- ==================== TAB 2: SORT, CUSTOM & WORD LIST ==================== -->
-    <section id="tab-sort" class="tab-panel hidden stack-4">
-
-      <div class="card card-lg text-center stack-3">
-        <div class="flex items-center justify-between text-xs c-500">
-          <span>Sort New Words</span>
-          <div class="flex items-center gap-2">
-            <button id="sortPeekToggleBtn" type="button" onclick="toggleSortHideMode()" class="btn btn-xs btn-outline">Anki Hide: On</button>
-            <button id="sortUndoBtn" type="button" onclick="undoLastAction('sort')" class="hidden btn btn-xs btn-outline">Undo</button>
-            <span id="sortRemaining" class="font-medium c-700">0 left</span>
-          </div>
-        </div>
-
-        <div id="sortFlipZone" role="button" tabindex="0" onclick="revealSortMeaning()" onkeydown="handleZoneKey(event, revealSortMeaning)" class="flip-zone">
-          <div id="sortMeta" class="text-11 font-medium c-400" style="margin-bottom: 4px;"></div>
-          <div id="sortWord" class="text-3xl c-900 break-words">—</div>
-          <div id="sortRevealHint" style="margin-top: 12px;">
-            <span class="pill pill-zinc">Tap or press Space to reveal meaning</span>
-          </div>
-          <div id="sortAnswerWrap" class="hidden divider-t" style="margin-top: 14px;">
-            <div id="sortMeaning" class="text-sm font-medium c-700 break-words">—</div>
-            <div id="sortNotes" class="text-xs c-400 italic break-words" style="margin-top: 4px;"></div>
-          </div>
-        </div>
-
-        <div id="sortActions" class="grid grid-cols-3 gap-2">
-          <button type="button" onclick="sortDecision('skip')" class="btn btn-col btn-soft">
-            Unknown
-            <span class="btn-sub">Keep new (1)</span>
-          </button>
-          <button type="button" onclick="sortDecision('learning')" class="btn btn-col btn-amber-soft">
-            Do Not Know
-            <span class="btn-sub">Queue → Learning (2)</span>
-          </button>
-          <button type="button" onclick="sortDecision('known')" class="btn btn-col btn-emerald-soft">
-            Known
-            <span class="btn-sub">Skip to SRS (3)</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="card stack-3">
-        <div class="flex items-center justify-between">
-          <h2 class="h2">Add Custom Word</h2>
-          <span class="text-11 c-400">Tracked separately from Core</span>
-        </div>
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
-          <input id="customWord" type="text" placeholder="Word (e.g. кофе)" class="input" />
-          <input id="customMeaning" type="text" placeholder="Meaning (optional)" class="input" />
-        </div>
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
-          <input id="customPos" type="text" placeholder="Part of speech (e.g. noun, verb)" class="input" />
-          <input id="customNotes" type="text" placeholder="Notes (gender, aspect, hint...)" class="input" />
-        </div>
-        <div class="flex gap-2">
-          <select id="customStatus" class="select" style="width: auto; min-width: 112px;">
-            <option value="learning">Learning (queued if full)</option>
-            <option value="new">New</option>
-            <option value="known">Known</option>
-          </select>
-          <button type="button" onclick="addCustomWord()" class="btn flex-1 btn-dark">
-            Add Word
-          </button>
-        </div>
+      <div class="grid grid-cols-3 gap-2">
+        <button type="button" onclick="switchTab('sort')" class="btn btn-full btn-outline">Sort New Words</button>
+        <button type="button" onclick="switchTab('review')" class="btn btn-full btn-outline">Flashcards</button>
+        <button type="button" onclick="switchTab('stats')" class="btn btn-full btn-outline">Progress</button>
       </div>
 
       <div class="card stack-3">
@@ -911,10 +801,77 @@ body.eink .gloss { color: #000000 !important; }
           <button id="listNextBtn" type="button" onclick="changeListPage(1)" class="btn btn-sm btn-outline">Next ›</button>
         </div>
       </div>
+
+      <details class="card">
+        <summary class="h2">Add a word of your own</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
+          <input id="customWord" type="text" placeholder="Word (e.g. кофе)" class="input" />
+          <input id="customMeaning" type="text" placeholder="Meaning (optional)" class="input" />
+        </div>
+        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
+          <input id="customPos" type="text" placeholder="Part of speech (e.g. noun, verb)" class="input" />
+          <input id="customNotes" type="text" placeholder="Notes (gender, aspect, hint...)" class="input" />
+        </div>
+        <div class="flex gap-2">
+          <select id="customStatus" class="select" style="width: auto; min-width: 112px;">
+            <option value="learning">Learning (queued if full)</option>
+            <option value="new">New</option>
+            <option value="known">Known</option>
+          </select>
+          <button type="button" onclick="addCustomWord()" class="btn flex-1 btn-dark">
+            Add Word
+          </button>
+        </div>
+      </div>
+      </details>
     </section>
 
-    <!-- ==================== TAB 3: SPACED REPETITION FLASHCARDS (ADAPTIVE SM-2) ==================== -->
+    <!-- ==================== WORDS > SORT NEW WORDS ==================== -->
+    <section id="tab-sort" class="tab-panel hidden stack-4">
+      <button type="button" onclick="switchTab('words')" class="back-link">&#8249; Words</button>
+      <div class="card card-lg text-center stack-3">
+        <div class="flex items-center justify-between text-xs c-500">
+          <span>Sort New Words</span>
+          <div class="flex items-center gap-2">
+            <button id="sortPeekToggleBtn" type="button" onclick="toggleSortHideMode()" class="btn btn-xs btn-outline">Anki Hide: On</button>
+            <button id="sortUndoBtn" type="button" onclick="undoLastAction('sort')" class="hidden btn btn-xs btn-outline">Undo</button>
+            <span id="sortRemaining" class="font-medium c-700">0 left</span>
+          </div>
+        </div>
+
+        <div id="sortFlipZone" role="button" tabindex="0" onclick="revealSortMeaning()" onkeydown="handleZoneKey(event, revealSortMeaning)" class="flip-zone">
+          <div id="sortMeta" class="text-11 font-medium c-400" style="margin-bottom: 4px;"></div>
+          <div id="sortWord" class="text-3xl c-900 break-words">—</div>
+          <div id="sortRevealHint" style="margin-top: 12px;">
+            <span class="pill pill-zinc">Tap or press Space to reveal meaning</span>
+          </div>
+          <div id="sortAnswerWrap" class="hidden divider-t" style="margin-top: 14px;">
+            <div id="sortMeaning" class="text-sm font-medium c-700 break-words">—</div>
+            <div id="sortNotes" class="text-xs c-400 italic break-words" style="margin-top: 4px;"></div>
+          </div>
+        </div>
+
+        <div id="sortActions" class="grid grid-cols-3 gap-2">
+          <button type="button" onclick="sortDecision('skip')" class="btn btn-col btn-soft">
+            Unknown
+            <span class="btn-sub">Keep new (1)</span>
+          </button>
+          <button type="button" onclick="sortDecision('learning')" class="btn btn-col btn-amber-soft">
+            Do Not Know
+            <span class="btn-sub">Queue → Learning (2)</span>
+          </button>
+          <button type="button" onclick="sortDecision('known')" class="btn btn-col btn-emerald-soft">
+            Known
+            <span class="btn-sub">Skip to SRS (3)</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== WORDS > FLASHCARDS (ADAPTIVE SM-2) ==================== -->
     <section id="tab-review" class="tab-panel hidden stack-4">
+      <button type="button" onclick="switchTab('words')" class="back-link">&#8249; Words</button>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-15">
           <button type="button" data-rfilter="all" onclick="setReviewFilter('all')" class="rfilter-btn active">All Due</button>
@@ -980,8 +937,9 @@ body.eink .gloss { color: #000000 !important; }
       </div>
     </section>
 
-    <!-- ==================== TAB: PROGRESS & STATISTICS (progress.js) ==================== -->
+    <!-- ==================== WORDS > PROGRESS (progress.js) ==================== -->
     <section id="tab-stats" class="tab-panel hidden stack-4">
+      <button type="button" onclick="switchTab('words')" class="back-link">&#8249; Words</button>
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold">Progress</h2>
@@ -991,67 +949,71 @@ body.eink .gloss { color: #000000 !important; }
       </div>
     </section>
 
-    <!-- ==================== TAB 4: IMPORT, LLM, KINDLE & CLOUD SYNC ==================== -->
-    <section id="tab-setup" class="tab-panel hidden stack-4">
+    <!-- ==================== ADVANCED: everything you set once ==================== -->
+    <section id="tab-setup" class="tab-panel hidden stack-3">
+      <p class="hint" style="margin: 0 2px;">Settings you rarely need. Tap a section to open it.</p>
 
-      <!-- 0. Reader (the front page) -->
-      <div class="card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">0. Reader (front page)</h2>
-          <a href="index.html" class="text-xs c-800 underline">Open the reader</a>
-        </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">The front page shows the next ready story. Tap a word for its meaning; a new word becomes Learning, and tapping it again cycles Learning &rarr; Known &rarr; New. Stories are made ahead of time by the GitHub job (every 15 minutes, pymorphy3 links every word form to its dictionary word) and kept only if you understand enough of them.</p>
-        <div class="grid grid-cols-2 gap-2">
-          <label class="text-xs c-600">Stories kept ready
-            <select id="cfgReaderBuffer" class="select" onchange="saveReaderSettings()">
-              <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
-              <option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option>
+      <details class="card">
+        <summary class="h2">Story fine-tuning</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+          <div class="grid grid-cols-2 gap-25">
+            <label>
+              <span class="field-label">Known words to repeat per story</span>
+              <input id="inpKnownCount" type="number" min="5" max="200" value="35" onchange="savePromptPrefs()" class="input" />
+            </label>
+            <label>
+              <span class="field-label">New-word share of the story (%)</span>
+              <input id="inpTargetPct" type="number" min="1" max="30" value="7" oninput="refreshFixedPromptPreview()" onchange="savePromptPrefs()" class="input" />
+            </label>
+          </div>
+          <label>
+            <span class="field-label">Which known words to repeat</span>
+            <select id="inpKnownMode" onchange="savePromptPrefs()" class="select">
+              <option value="rotate">Smart rotate (least recently used first)</option>
+              <option value="lowest">Fewest times read first</option>
+              <option value="top">Most frequent words first</option>
+              <option value="random">Random</option>
             </select>
           </label>
-          <label class="text-xs c-600">Comprehension target (% of words known or learning)
-            <input id="cfgReaderTarget" type="number" min="50" max="100" class="input" onchange="saveReaderSettings()" />
-          </label>
-          <label class="text-xs c-600">Colour (as well as underlines)
-            <select id="cfgReaderColor" class="select" onchange="saveReaderSettings()">
-              <option value="">Auto (off on Kindle)</option><option value="on">On</option><option value="off">Off</option>
-            </select>
-          </label>
-          <label class="text-xs c-600">Reader font size
-            <select id="cfgReaderFont" class="select" onchange="saveReaderSettings()">
-              <option value="0">Auto</option><option value="18">Small</option><option value="22">Medium</option>
-              <option value="26">Large</option><option value="30">Extra large</option>
-            </select>
+          <label class="chk-label">
+            <input id="chkPromptCache" type="checkbox" checked onchange="onPromptCacheChange()" />
+            <span>Prompt caching <span class="c-400">(the fixed rules and your known words are cached for 30 minutes, so retries and proofreading cost ~90% less input)</span></span>
           </label>
         </div>
-        <label class="flex items-center gap-2 text-xs c-700">
-          <input id="cfgReaderAutoKnown" type="checkbox" onchange="saveReaderSettings()" />
-          Turning the page marks every new word I did not tap as Known
-        </label>
-        <div id="readerBufferStatus" class="text-11 c-700 stack-1"></div>
-        <div class="grid grid-cols-2 gap-2">
-          <button type="button" onclick="syncReaderNow()" class="btn btn-outline">Sync Reader Stories</button>
-          <button type="button" onclick="askGithubRefill()" class="btn btn-outline">Ask GitHub to Refill Now</button>
-          <button id="readerMakeBtn" type="button" onclick="makeReaderStoryHere()" class="btn btn-outline">Make One Reader Story Here</button>
-          <button type="button" onclick="checkLemmaIndexNow()" class="btn btn-outline">Check Lemmatiser Index</button>
-        </div>
-      </div>
+      </details>
 
-      <!-- 1. Word list (bundled sheet) & backup -->
-      <div class="card stack-3">
-        <h2 class="h2">1. Word List</h2>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">The word list is the built-in Russian 10,000 sheet, synced to every device. Download a full backup with all SRS progress and stats.</p>
-        <button type="button" onclick="exportCsvBackup()" class="btn btn-full btn-outline">
-          Download CSV Backup
-        </button>
-      </div>
-
-      <!-- 2. Language & Adaptive SRS Rules (synced to the cloud) -->
-      <div class="card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">2. Language &amp; Adaptive SRS Rules</h2>
-          <span class="pill pill-emerald">Synced to Cloud</span>
+      <details class="card">
+        <summary class="h2">Story style instructions</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-11 c-500">Synced to every device</span>
+            <span id="promptSyncPill" class="pill pill-emerald">Cloud Linked</span>
+          </div>
+        <div class="stack-15">
+          <div class="flex items-center justify-between">
+            <label for="editablePromptInput" class="text-11 font-semibold c-700">Editable Style &amp; Storytelling Instructions</label>
+            <button type="button" onclick="resetEditablePrompt()" class="text-11 c-500 underline">Reset default</button>
+          </div>
+          <textarea id="editablePromptInput" rows="4" oninput="onEditablePromptChange()" placeholder="Customize story tone, pacing, dialogue style, genre..." class="textarea"></textarea>
+          <div class="flex items-center justify-between gap-2">
+            <span id="promptCloudHint" class="text-11 c-400 truncate">Stored in Supabase</span>
+            <button type="button" onclick="saveAndSyncPrompt()" class="btn btn-sm btn-dark shrink-0">
+              Save &amp; Sync Prompt
+            </button>
+          </div>
         </div>
-        <p class="text-11 c-500" style="margin: 0;">Uses adaptive SM-2 ease factors (penalizing leeches automatically). Rules sync to every device through Supabase.</p>
+
+        <details class="divider-t">
+          <summary class="text-xs font-medium c-600">View Fixed Uneditable Rules (Syntax, Grammar &amp; Underline Output)</summary>
+          <textarea id="fixedPromptPreview" rows="11" readonly class="textarea textarea-locked" style="margin-top: 8px;"></textarea>
+        </details>
+        </div>
+      </details>
+
+      <details class="card">
+        <summary class="h2">Learning rules &amp; word list size</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+          <p class="hint" style="margin: 0;">Adaptive SM-2 flashcard rules. Synced to every device.</p>
         <div class="grid grid-cols-3 gap-25">
           <label>
             <span class="field-label">Language</span>
@@ -1112,65 +1074,98 @@ body.eink .gloss { color: #000000 !important; }
             <button type="button" onclick="toggleResetConfirm(false)" class="btn btn-xs btn-outline">Cancel</button>
           </div>
         </div>
-      </div>
-
-      <!-- 3. Direct AI Story & Automatic Email-to-Kindle -->
-      <div class="card stack-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">3. Direct AI &amp; Auto-Email to Kindle</h2>
-          <span id="llmStatusPill" class="pill pill-emerald">API Key Saved</span>
         </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Runs directly on your <strong>Kindle web browser</strong>—generates a story with <code>gpt-6-luna</code>, builds a cover-equipped EPUB 3, and emails it via Activepieces.</p>
+      </details>
 
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
-          <label>
-            <span class="field-label">Provider Preset</span>
-            <select id="cfgProviderPreset" onchange="applyProviderPreset()" class="select">
-              <option value="openai" selected>OpenAI (GPT-6 Luna)</option>
-              <option value="groq">Groq (Fast Llama 3.3)</option>
-              <option value="openrouter">OpenRouter (GPT / Llama / Claude)</option>
-              <option value="together">Together AI (Llama)</option>
-            </select>
-          </label>
-          <label>
-            <span class="field-label">Model Name</span>
-            <input id="cfgLlmModel" type="text" value="gpt-6-luna" placeholder="gpt-6-luna" class="input" />
-          </label>
-        </div>
-
-        <label>
-          <span class="field-label">Chat Completions API URL</span>
-          <input id="cfgLlmUrl" type="url" value="https://api.openai.com/v1/chat/completions" class="input" />
-        </label>
-
-        <div>
-          <span class="field-label">OpenAI / LLM API Key</span>
-          <div class="flex gap-15">
-            <input id="cfgLlmKey" type="password" placeholder="sk-..." class="input flex-1" />
-            <button type="button" onclick="toggleSecretVis('cfgLlmKey', this)" class="btn btn-sm btn-outline">Show</button>
+      <details class="card">
+        <summary class="h2">AI connection</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-11 c-500">Used by "Make a Story Now". The reader never calls the AI.</span>
+            <span id="llmStatusPill" class="pill pill-emerald">API Key Saved</span>
           </div>
-        </div>
-
-        <div class="divider-t stack-25">
-          <span class="text-xs font-semibold c-800">Proofreading</span>
-          <label class="flex items-center gap-2">
-            <input id="chkProofread" type="checkbox" checked onchange="onProofreadChange()" />
-            <span class="text-xs">Proofread each story <span class="c-400">(one more AI call after the story is written: it checks every sentence, translation and grammar note and fixes only the wrong ones, with the same word lists. Measured cost: at Low effort it adds about a quarter to a story's cost; at High it costs 2–4× the story itself and adds 1–3 minutes.)</span></span>
+          <div class="grid grid-cols-1 sm-grid-cols-2 gap-25">
+            <label>
+              <span class="field-label">Provider</span>
+              <select id="cfgProviderPreset" onchange="applyProviderPreset()" class="select">
+                <option value="openai" selected>OpenAI (GPT-6 Luna)</option>
+                <option value="groq">Groq (Fast Llama 3.3)</option>
+                <option value="openrouter">OpenRouter (GPT / Llama / Claude)</option>
+                <option value="together">Together AI (Llama)</option>
+              </select>
+            </label>
+            <label>
+              <span class="field-label">Model</span>
+              <input id="cfgLlmModel" type="text" value="gpt-6-luna" placeholder="gpt-6-luna" class="input" />
+            </label>
+          </div>
+          <label>
+            <span class="field-label">Chat Completions API URL</span>
+            <input id="cfgLlmUrl" type="url" value="https://api.openai.com/v1/chat/completions" class="input" />
           </label>
-          <label class="flex items-center gap-2">
-            <span class="text-xs" style="white-space: nowrap;">Proofread effort</span>
-            <select id="selProofreadEffort" class="select" style="width: auto;" onchange="onProofreadEffortChange()">
-              <option value="none">None</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high" selected>High</option>
-              <option value="xhigh">Extra high</option>
-              <option value="max">Max</option>
-            </select>
-            <span class="text-11 c-400">Reasoning for the proofread only, separate from the AI effort on the Read tab: checking needs more thought than writing.</span>
-          </label>
+          <div>
+            <span class="field-label">API key (filled in by the PIN vault)</span>
+            <div class="flex gap-15">
+              <input id="cfgLlmKey" type="password" placeholder="sk-..." class="input flex-1" />
+              <button type="button" onclick="toggleSecretVis('cfgLlmKey', this)" class="btn btn-sm btn-outline">Show</button>
+            </div>
+          </div>
+          <button type="button" onclick="saveLlmSettings()" class="btn btn-full btn-dark">Save AI Settings</button>
         </div>
+      </details>
 
+      <details class="card">
+        <summary class="h2">Cloud sync &amp; keys</summary>
+        <div class="stack-3" style="margin-top: 12px;">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-11 c-500">Words, progress, settings and stories are merged across your devices (Supabase).</span>
+            <span id="cloudStatusPill" class="pill pill-zinc">Ready</span>
+          </div>
+          <div>
+            <span class="field-label">Sync key (GitHub token, filled in by the PIN vault)</span>
+            <div class="flex gap-15">
+              <input id="cfgGistToken" type="password" placeholder="github_pat_..." class="input flex-1" />
+              <button type="button" onclick="toggleSecretVis('cfgGistToken', this)" class="btn btn-sm btn-outline">Show</button>
+            </div>
+          </div>
+          <div id="cloudFeedbackBox" class="hidden alert"></div>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="saveCloudSettings()" class="btn btn-full btn-dark">Save &amp; Sync</button>
+            <button type="button" onclick="syncReaderNow()" class="btn btn-full btn-outline">Sync Stories</button>
+          </div>
+        <!-- Encrypted key vault -->
+        <div class="subcard stack-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-xs font-semibold c-700">Encrypted Key Vault (GitHub Pages &amp; Kindle)</div>
+            <span id="vaultKeysStatus" class="text-11 c-500">Checking keys...</span>
+          </div>
+          <div class="text-11 c-500">Your sync key (GitHub token), OpenAI key and webhook URL are built into this page in encrypted form. Enter your PIN once per device; updates pushed later unlock on their own. Keys are never written to the cloud database.</div>
+          <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft">Lock Keys on This Device</button>
+        </div>
+        </div>
+      </details>
+
+      <details class="card">
+        <summary class="h2">Backups &amp; tools</summary>
+        <div class="stack-2" style="margin-top: 12px;">
+          <button type="button" onclick="exportCsvBackup()" class="btn btn-full btn-outline">Download Word List Backup (CSV)</button>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="downloadStoryHistory()" class="btn btn-full btn-outline" title="Every story created so far, with its words, as JSON">Story History (JSON)</button>
+            <button type="button" onclick="downloadProgressHistory()" class="btn btn-full btn-outline">Progress History (JSON)</button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="switchTab('prompt')" class="btn btn-full btn-outline">Manual Story Builder</button>
+            <button type="button" onclick="checkLemmaIndexNow()" class="btn btn-full btn-outline">Check Word-Form List</button>
+          </div>
+          <button type="button" onclick="runSelfTest()" class="btn btn-full btn-soft">Run Self-Test</button>
+          <div id="selfTestOutput" class="hidden subcard text-11 font-mono leading-relaxed stack-1"></div>
+        </div>
+      </details>
+
+      <!-- Kindle delivery: kept in the code, hidden for now. Set KINDLE_UI = true in js/state.js to show it again. -->
+      <div id="kindleTools" class="kindle-only hidden stack-3">
+        <div class="card stack-3">
+          <h2 class="h2">Email to Kindle</h2>
         <!-- Automatic Email-to-Kindle Bridge -->
         <div class="divider-t stack-25">
           <div class="flex items-center justify-between">
@@ -1228,17 +1223,11 @@ body.eink .gloss { color: #000000 !important; }
             </div>
           </div>
         </div>
-
-        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
-          <button type="button" onclick="saveLlmSettings()" class="btn btn-full btn-dark">
-            Save AI &amp; Kindle Settings
-          </button>
-          <button type="button" onclick="sendTestKindleEmail()" class="btn btn-full btn-outline">
-            Send Test EPUB to Kindle
-          </button>
+          <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
+            <button type="button" onclick="saveLlmSettings()" class="btn btn-full btn-dark">Save Kindle Settings</button>
+            <button type="button" onclick="sendTestKindleEmail()" class="btn btn-full btn-outline">Send Test EPUB to Kindle</button>
+          </div>
         </div>
-      </div>
-
       <!-- 3b. Daily Auto-Delivery -->
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
@@ -1266,80 +1255,109 @@ body.eink .gloss { color: #000000 !important; }
           <button id="dailyRunNowBtn" type="button" onclick="runDailyNowManual()" class="btn btn-full btn-outline">Run Daily Delivery Now</button>
         </div>
       </div>
+      </div>
+    </section>
 
-      <!-- 4. Cloud Sync via Supabase (Conflict-Safe Merge) -->
+    <!-- ==================== ADVANCED > MANUAL STORY BUILDER (copy the prompt into any chatbot) ==================== -->
+    <section id="tab-prompt" class="tab-panel hidden stack-4">
+      <button type="button" onclick="switchTab('setup')" class="back-link">&#8249; Advanced</button>
       <div class="card stack-3">
         <div class="flex items-center justify-between gap-2">
-          <h2 class="h2">4. Cloud Sync (Supabase)</h2>
-          <span id="cloudStatusPill" class="pill pill-zinc">Ready</span>
+          <h2 class="h2">Manual story builder</h2>
+          <span id="capBadge" class="pill pill-zinc">0 slots free</span>
         </div>
-        <p class="text-xs c-500 leading-relaxed" style="margin: 0;">Words, SRS progress, rules, prompt and daily-delivery state are stored in Supabase and merged word by word across Phone &amp; Kindle. Two devices saving at once is detected and merged; nothing is silently overwritten.</p>
+        <p class="hint" style="margin: 0;">Uses the settings on the Stories tab. Stories made here are shown below, not added to the reader.</p>
 
-        <div>
-          <span class="field-label">Sync Key (GitHub token, filled in by the PIN vault)</span>
-          <div class="flex gap-15">
-            <input id="cfgGistToken" type="password" placeholder="github_pat_..." class="input flex-1" />
-            <button type="button" onclick="toggleSecretVis('cfgGistToken', this)" class="btn btn-sm btn-outline">Show</button>
+        <div id="compGuardBanner" class="hidden alert alert-amber flex flex-wrap items-center justify-between gap-2">
+          <span id="compGuardText"></span>
+          <button type="button" onclick="applySafeNewCount()" class="btn btn-xs btn-dark shrink-0">Use 3 New Words</button>
+        </div>
+
+        <div class="grid grid-cols-1 sm-grid-cols-2 gap-2">
+          <button id="generateHereBtn" type="button" onclick="generateStoryDirect(false, { forceEmail: false })" class="btn btn-full btn-dark">Write a Story Here</button>
+          <button type="button" onclick="buildPromptOnly()" class="btn btn-full btn-outline-dark">Build Prompt Only (copy into ChatGPT / Claude)</button>
+        </div>
+        <button id="kindleSendBtn" type="button" onclick="generateStoryDirect(false, { forceEmail: true })" class="btn btn-full btn-dark kindle-only hidden">Generate &amp; Email Kindle</button>
+
+        <div id="regenRow" class="hidden flex flex-wrap items-center justify-between gap-2 divider-t text-xs">
+          <span class="c-500">Different story with the same word batch?</span>
+          <div class="flex gap-2">
+            <button type="button" onclick="generateCopyPrompt(true)" class="btn btn-sm btn-outline">Rebuild Prompt</button>
+            <button id="regenKindleBtn" type="button" onclick="generateStoryDirect(true, { forceEmail: false })" class="btn btn-sm btn-soft">Retry AI Story</button>
           </div>
         </div>
 
-        <div id="cloudFeedbackBox" class="hidden alert"></div>
-
-        <div class="grid grid-cols-2 gap-2">
-          <button type="button" onclick="saveCloudSettings()" class="btn btn-full btn-dark">
-            Save &amp; Sync
-          </button>
-          <button type="button" onclick="downloadStoryHistory()" class="btn btn-full btn-outline" title="Every story created so far, with its words, as JSON">
-            Story History (JSON)
-          </button>
+        <div class="flex flex-wrap items-center justify-between gap-2 kindle-only hidden">
+          <input id="chkAutoEmailKindle" type="checkbox" class="hidden" checked />
+          <label class="chk-label">
+            <input id="chkIncludeGlossary" type="checkbox" onchange="syncQuickKindlePrefs()" checked />
+            <span>Attach DB vocab (Learning + Known)</span>
+          </label>
         </div>
 
-        <!-- Encrypted key vault -->
-        <div class="subcard stack-2">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="text-xs font-semibold c-700">Encrypted Key Vault (GitHub Pages &amp; Kindle)</div>
-            <span id="vaultKeysStatus" class="text-11 c-500">Checking keys...</span>
+        <p id="capWarning" class="hidden alert alert-amber" style="margin: 0;"></p>
+      </div>
+
+      <!-- Direct AI Story Output Card -->
+      <div id="storyOutputCard" class="hidden card card-lg stack-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 divider-b">
+          <div class="min-w-0">
+            <h3 id="storyTitle" class="h2 truncate">Generated Story</h3>
+            <p id="storyDeliveryStatus" class="text-11 c-emerald font-medium" style="margin: 2px 0 0 0;"></p>
           </div>
-          <div class="text-11 c-500">Your sync key (GitHub token), OpenAI key and webhook URL are built into this page in encrypted form. Enter your PIN once per device; updates pushed later unlock on their own. Keys are never written to the cloud database.</div>
-          <button type="button" onclick="lockVaultKeys()" class="btn btn-sm btn-amber-soft">Lock Keys on This Device</button>
+          <div class="flex flex-wrap items-center gap-15 shrink-0">
+            <button id="emailKindleNowBtn" type="button" onclick="emailCurrentStoryToKindle()" class="btn btn-sm btn-dark kindle-only hidden">Email Kindle</button>
+            <button type="button" onclick="shareOrDownloadKindle('share')" class="btn btn-sm btn-outline kindle-only hidden">Share</button>
+            <button type="button" onclick="shareOrDownloadKindle('download')" class="btn btn-sm btn-outline kindle-only hidden">.epub</button>
+            <button type="button" onclick="copyText(buildStoryPlainText(), 'Story copied')" class="btn btn-sm btn-outline">Copy</button>
+          </div>
         </div>
 
-        <!-- Built-in Comprehensive Diagnostics -->
-        <div class="divider-t stack-2">
-          <button type="button" onclick="runSelfTest()" class="btn btn-full btn-soft">
-            Run Full Audit Stress Test (Sync, SM-2, Tallies, EPUB &amp; Cover)
-          </button>
-          <div id="selfTestOutput" class="hidden subcard text-11 font-mono leading-relaxed stack-1"></div>
+        <div id="storyBody" class="story-prose"></div>
+
+        <!-- Database-Backed Vocabulary Appendix Preview -->
+        <details id="vocabAppendixDetails" class="divider-t">
+          <summary id="vocabAppendixSummary" class="text-xs font-medium c-600">Preview Attached Database Vocabulary (Learning + Known)</summary>
+          <div id="vocabAppendixBody" class="stack-2 text-xs c-700" style="margin-top: 10px;"></div>
+        </details>
+
+        <!-- Lock Screen Cover Preview -->
+        <details id="coverPreviewDetails" class="divider-t kindle-only hidden">
+          <summary class="text-xs font-medium c-600">Preview Kindle Lock Screen Cover</summary>
+          <div class="flex justify-center" style="margin-top: 12px;">
+            <img id="coverPreviewImg" alt="Kindle EPUB Lock Screen Cover" class="cover-thumb" />
+          </div>
+        </details>
+
+        <div class="divider-t flex flex-wrap items-center justify-between gap-2 text-11 c-500 kindle-only hidden">
+          <span>EPUB 3 + Lock Screen Cover • Underlined learning words</span>
+          <a href="https://www.amazon.com/sendtokindle" target="_blank" rel="noopener" class="font-medium c-800 underline">Open Amazon Send to Kindle ↗</a>
+        </div>
+
+        <div id="offListWrap" class="hidden divider-t stack-2">
+          <div class="text-11 font-medium c-500">Flagged off-list words (stripped from EPUB • tap to add as custom):</div>
+          <div id="offListChips" class="flex flex-wrap gap-15"></div>
         </div>
       </div>
 
-      <!-- System Prompt Studio (Editable Style + Fixed Uneditable Rules, synced to the cloud) -->
-      <div class="card stack-3">
+      <!-- Copy-Paste Prompt Output Card -->
+      <div id="promptOutputCard" class="hidden card stack-3">
         <div class="flex items-center justify-between gap-2">
-          <div>
-            <h2 class="h2">5. System Prompt Studio</h2>
-            <p class="text-11 c-500" style="margin: 2px 0 0 0;">Synced to the cloud • Line-by-line EN + Grammar</p>
-          </div>
-          <span id="promptSyncPill" class="pill pill-emerald">Cloud Linked</span>
-        </div>
-
-        <div class="stack-15">
-          <div class="flex items-center justify-between">
-            <label for="editablePromptInput" class="text-11 font-semibold c-700">Editable Style &amp; Storytelling Instructions</label>
-            <button type="button" onclick="resetEditablePrompt()" class="text-11 c-500 underline">Reset default</button>
-          </div>
-          <textarea id="editablePromptInput" rows="4" oninput="onEditablePromptChange()" placeholder="Customize story tone, pacing, dialogue style, genre..." class="textarea"></textarea>
-          <div class="flex items-center justify-between gap-2">
-            <span id="promptCloudHint" class="text-11 c-400 truncate">Stored in Supabase</span>
-            <button type="button" onclick="saveAndSyncPrompt()" class="btn btn-sm btn-dark shrink-0">
-              Save &amp; Sync Prompt
-            </button>
+          <span class="text-xs font-semibold c-800">Active Learning Batch (<span id="outLearnCount">0</span>)</span>
+          <div class="flex items-center gap-15">
+            <button type="button" onclick="copyLearningOnly()" class="btn btn-xs btn-outline">Copy Words</button>
+            <button type="button" onclick="copyFullPrompt()" class="btn btn-xs btn-dark">Copy Prompt</button>
+            <button id="markPlanReadBtn" type="button" onclick="commitManualPromptPlan()" class="hidden btn btn-xs btn-emerald-soft" title="Counts this word batch as used: promotes the new learning words and updates the known-word rotation counters">Mark Plan Read</button>
           </div>
         </div>
-
+        <div id="outLearnPills" class="flex flex-wrap gap-15"></div>
+        <textarea id="promptText" rows="8" readonly class="textarea font-mono"></textarea>
         <details class="divider-t">
-          <summary class="text-xs font-medium c-600">View Fixed Uneditable Rules (Syntax, Grammar &amp; Underline Output)</summary>
-          <textarea id="fixedPromptPreview" rows="11" readonly class="textarea textarea-locked" style="margin-top: 8px;"></textarea>
+          <summary class="text-xs font-medium c-600">Paste the AI story here → count the words as used</summary>
+          <div class="stack-2" style="margin-top: 8px;">
+            <textarea id="manualStoryInput" rows="4" placeholder="Paste the story returned by ChatGPT / Claude / Gemini..." class="textarea"></textarea>
+            <button type="button" onclick="loadManualStoryToEpub()" class="btn btn-full btn-dark">Use Pasted Story</button>
+          </div>
         </details>
       </div>
     </section>
@@ -1542,6 +1560,9 @@ var BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
 var LEMMA_INDEX_URL = 'data/lemma_index.json';
 var READER_URL = 'index.html';
 var SETTINGS_URL = 'settings.html';
+// Kindle email delivery (EPUB, cover, daily email) is kept in the code but hidden on the settings page.
+// Set to true to show its controls again (elements with class "kindle-only").
+var KINDLE_UI = false;
 // AI effort slider steps, and how long a story may take at each (more reasoning = slower)
 var LLM_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 var LLM_EFFORT_TIMEOUT_S = {
@@ -2595,6 +2616,7 @@ function scheduleWordsSave() {
 function saveLocal() {
   var markCloudDirty = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : false;
   if (markCloudDirty) hasUnsyncedCloud = true;
+  if (stampRuleFields()) hasUnsyncedCloud = true; // a synced setting changed (sync.js)
   var okCfg = safeSet(STORAGE_CFG, JSON.stringify(cfg));
   safeSet(STORAGE_DIRTY, hasUnsyncedCloud ? '1' : '0');
   safeSet(STORAGE_PROMPT_DIRTY, hasUnsyncedPrompt ? '1' : '0');
@@ -3824,14 +3846,7 @@ function mergeRemoteData(remoteParsed) {
     shouldPush = true;
   }
   if (remoteParsed.rules && _typeof(remoteParsed.rules) === 'object') {
-    var remoteRuleTs = Date.parse(remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || '') || 0;
-    var localRuleTs = Date.parse(cfg.rulesUpdatedAt || '') || 0;
-    if (remoteRuleTs > localRuleTs) {
-      applyRemoteRules(remoteParsed.rules);
-      cfg.rulesUpdatedAt = remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || nowIso();
-    } else if (localRuleTs > remoteRuleTs) {
-      shouldPush = true;
-    }
+    if (mergeRemoteRules(remoteParsed)) shouldPush = true;
   } else {
     shouldPush = true;
   }
@@ -3863,8 +3878,9 @@ function buildDataPayload() {
     language: cfg.language,
     vocabVersion: cfg.vocabVersion || '',
     bundledVocab: cfg.bundledVocab || '',
-    rulesUpdatedAt: cfg.rulesUpdatedAt || nowIso(),
+    rulesUpdatedAt: (stampRuleFields(), cfg.rulesUpdatedAt || nowIso()),
     rules: buildRulesPayload(),
+    rulesTs: _objectSpread({}, cfg.rulesTs || {}),
     kindle: {
       email: cfg.kindleEmail || DEFAULT_CFG.kindleEmail
     },
@@ -4052,6 +4068,72 @@ function buildRulesPayload() {
     readerAutoKnown: cfg.readerAutoKnown !== false
   };
 }
+
+// ---- Per-setting sync times ---------------------------------------------------------------------
+// Each synced setting carries its own change time (cfg.rulesTs), so changing one setting on a device
+// can no longer push that device's older copy of every other setting (that is how an AI effort chosen
+// on one device came back as the old value from another). cfg.rulesSeen is the last value of each
+// setting this device saw or saved; a setting that differs from it was changed here and gets the time now.
+function stampRuleFields() {
+  var cur = buildRulesPayload();
+  if (!cfg.rulesSeen || _typeof(cfg.rulesSeen) !== 'object' || !cfg.rulesTs || _typeof(cfg.rulesTs) !== 'object') {
+    // First run of this version: every setting dates from the last whole-rules save
+    cfg.rulesSeen = cur;
+    cfg.rulesTs = {};
+    Object.keys(cur).forEach(function (k) {
+      cfg.rulesTs[k] = cfg.rulesUpdatedAt || '';
+    });
+    return false;
+  }
+  var now = nowIso();
+  var changed = false;
+  Object.keys(cur).forEach(function (k) {
+    if (JSON.stringify(cur[k]) !== JSON.stringify(cfg.rulesSeen[k])) {
+      cfg.rulesSeen[k] = cur[k];
+      cfg.rulesTs[k] = now;
+      changed = true;
+    }
+  });
+  if (changed) cfg.rulesUpdatedAt = now;
+  return changed;
+}
+
+// Takes each remote setting that is newer than this device's copy; true = this device has newer ones
+function mergeRemoteRules(remote) {
+  stampRuleFields();
+  var blobR = remote.rulesUpdatedAt || remote.updatedAt || '';
+  var rts = remote.rulesTs && _typeof(remote.rulesTs) === 'object' ? remote.rulesTs : {};
+  var lts = cfg.rulesTs || {};
+  var take = {};
+  var taken = [];
+  var localNewer = false;
+  var local = buildRulesPayload();
+  Object.keys(local).forEach(function (k) {
+    if (!(k in remote.rules)) {
+      localNewer = true;
+      return;
+    }
+    var r = Date.parse(rts[k] || blobR) || 0;
+    var l = Date.parse(lts[k] || '') || 0;
+    if (r > l) {
+      take[k] = remote.rules[k];
+      taken.push(k);
+    } else if (l > r && JSON.stringify(local[k]) !== JSON.stringify(remote.rules[k])) localNewer = true;else if (l > r && !rts[k]) localNewer = true; // an older copy of the app wrote it: give it this time
+  });
+  if (taken.length) {
+    applyRemoteRules(take);
+    var now = buildRulesPayload();
+    taken.forEach(function (k) {
+      cfg.rulesSeen[k] = now[k];
+      cfg.rulesTs[k] = rts[k] || blobR;
+    });
+  }
+  var latest = Object.keys(cfg.rulesTs).reduce(function (m, k) {
+    return (cfg.rulesTs[k] || '') > m ? cfg.rulesTs[k] : m;
+  }, '');
+  if (latest) cfg.rulesUpdatedAt = latest;
+  return localNewer;
+}
 function applyRemoteRules(r) {
   if (!r || _typeof(r) !== 'object') return;
   var int = function int(v, d, lo, hi) {
@@ -4115,9 +4197,23 @@ function switchTab(tab) {
   });
   var activePanel = document.getElementById("tab-".concat(tab));
   if (activePanel) activePanel.classList.remove('hidden');
+
+  // Sub-pages light up the tab they belong to
+  var parent = {
+    sort: 'words',
+    review: 'words',
+    stats: 'words',
+    prompt: 'setup'
+  }[tab] || tab;
   document.querySelectorAll('.tab-btn').forEach(function (btn) {
-    btn.classList.toggle('active', btn.dataset.tab === tab);
+    btn.classList.toggle('active', btn.dataset.tab === parent);
   });
+  if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  if (tab === 'words') {
+    updateHeaderAndStats();
+    renderWordList();
+  }
+  if (tab === 'stories') renderReaderBufferStatus();
   if (tab === 'sort') {
     renderSortCard();
     renderWordList();
@@ -4195,7 +4291,7 @@ function updateHeaderAndStats() {
       if (floatDot) floatDot.className = dirty ? 'dot dot-dirty' : 'dot dot-ok';
     }
   } else {
-    label.textContent = isDemo ? "Demo Mode \u2022 Upload your CSV in Setup" : "Saved Locally \u2022 ".concat(coreWords.length, " core, ").concat(live.length - coreWords.length, " custom");
+    label.textContent = isDemo ? "Not synced yet \u2022 enter your PIN to load your words" : "Saved Locally \u2022 ".concat(coreWords.length, " core, ").concat(live.length - coreWords.length, " custom");
     syncBtn.classList.add('hidden');
     if (floatBtn) floatBtn.classList.add('hidden');
   }
@@ -4256,12 +4352,17 @@ function onStoryLengthChange() {
   saveLocal(true);
   refreshFixedPromptPreview();
 }
+function effortLabel(e) {
+  return e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1);
+}
+
+// The AI effort control is a <select> of effort names (an older page used a 0-5 slider)
 function renderEffortSlider() {
   var el = document.getElementById('inpEffort');
   var label = document.getElementById('effortValue');
   var e = llmEffort();
-  if (el) el.value = String(LLM_EFFORTS.indexOf(e));
-  if (label) label.textContent = "".concat(e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1), " (up to ").concat(Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10, " min)");
+  if (el) el.value = el.tagName === 'SELECT' ? e : String(LLM_EFFORTS.indexOf(e));
+  if (label) label.textContent = "".concat(effortLabel(e), ": up to ").concat(Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10, " min a story");
 }
 function renderPromptCacheToggle() {
   var el = document.getElementById('chkPromptCache');
@@ -4294,12 +4395,14 @@ function onProofreadChange() {
 }
 function onEffortChange() {
   var el = document.getElementById('inpEffort');
-  var e = LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(el && el.value, 10) || 0))];
+  var v = el ? el.value : '';
+  var e = LLM_EFFORTS.indexOf(v) >= 0 ? v : LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(v, 10) || 0))];
   if (e === cfg.llmEffort) return renderEffortSlider();
   cfg.llmEffort = e;
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
   renderEffortSlider();
+  showToast("AI effort: ".concat(effortLabel(e), " (saved for every device)"));
 }
 function renderAllViews() {
   updateHeaderAndStats();
@@ -9461,11 +9564,10 @@ function renderReaderBufferStatus() {
   var want = cfg.readerBuffer || 4;
   var rows = unread.map(function (s, i) {
     var cov = storyCoverage(s);
-    var lem = s.src === 'pymorphy3' ? 'pymorphy3' : 'index only (GitHub will re-check)';
-    return "<div>".concat(i + 1, ". <strong>").concat(escapeHtml(s.title), "</strong> \u2014 ").concat(cov.pct, "% understood now") + "".concat(s.cov ? " (".concat(s.cov.pct, "% when made, ").concat(s.cov.attempts, " attempt").concat(s.cov.attempts > 1 ? 's' : '', ")") : '', " \u2022 ").concat(cov.tokens, " words \u2022 lemmas: ").concat(lem, "</div>");
+    return "<div>".concat(i + 1, ". <strong>").concat(escapeHtml(s.title), "</strong> <span class=\"c-500\">\u2022 ").concat(cov.tokens, " words \u2022 you know ").concat(cov.pct, "%</span></div>");
   }).join('');
-  var done = readerFinished().length;
-  box.innerHTML = "<div class=\"font-semibold\">".concat(unread.length, " of ").concat(want, " stories ready").concat(unread.length < want ? ' (GitHub refills every 15 minutes)' : '', " \u2022 ").concat(done, " finished kept</div>") + (rows || '<div class="c-400">No story ready yet.</div>') + (lemmaIndexInfo ? "<div class=\"c-500\">Lemma index: ".concat(lemmaIndexInfo.words, " words, ").concat(lemmaIndexInfo.forms, " forms (").concat(escapeHtml(lemmaIndexInfo.tool), ", sheet ").concat(escapeHtml(lemmaIndexInfo.sheet), ")</div>") : '');
+  var head = !cloudReady() ? 'Enter your PIN above to load your stories.' : unread.length >= want ? "".concat(unread.length, " stories ready.") : unread.length ? "".concat(unread.length, " of ").concat(want, " stories ready. More are on the way.") : 'No story is ready yet.';
+  box.innerHTML = "<div class=\"font-semibold\">".concat(head, "</div>").concat(rows) + (lemmaIndexInfo ? "<div class=\"c-500\">Word-form list: ".concat(lemmaIndexInfo.words, " words, ").concat(lemmaIndexInfo.forms, " forms</div>") : '');
 }
 function syncReaderNow() {
   return _syncReaderNow.apply(this, arguments);
@@ -9529,7 +9631,7 @@ function _makeReaderStoryHere() {
           btn = document.getElementById('readerMakeBtn');
           if (btn) {
             btn.disabled = true;
-            btn.textContent = 'Making a story...';
+            btn.textContent = 'Writing a story...';
           }
           _context41.p = 1;
           _context41.n = 2;
@@ -9544,7 +9646,7 @@ function _makeReaderStoryHere() {
           _context41.p = 4;
           if (btn) {
             btn.disabled = false;
-            btn.textContent = 'Make One Reader Story Here';
+            btn.textContent = 'Make a Story Now';
           }
           renderReaderBufferStatus();
           return _context41.f(4);
@@ -11355,7 +11457,7 @@ function _saveLlmSettings() {
           cfg.brevoApiKey = document.getElementById('cfgBrevoApiKey').value.trim();
           saveLocal(false);
           updateLlmPill();
-          showToast('AI & Kindle settings saved');
+          showToast('AI settings saved');
         case 1:
           return _context48.a(2);
       }
@@ -12316,8 +12418,12 @@ window.addEventListener('DOMContentLoaded', function () {
   hydrateSettingsUI();
   updateVaultBanner();
   setReviewFilter('all');
-  // settings.html#setup (the reader's Settings link) opens the Setup tab
-  switchTab(/^#(prompt|sort|review|stats|setup)$/.test(location.hash) ? location.hash.slice(1) : 'prompt');
+  if (KINDLE_UI) document.querySelectorAll('.kindle-only').forEach(function (el) {
+    return el.classList.remove('hidden');
+  });
+  // settings.html#words etc. opens that tab; plain settings.html opens Stories
+  var hashTab = (location.hash || '').slice(1);
+  switchTab(/^(stories|words|setup|prompt|sort|review|stats)$/.test(hashTab) ? hashTab : 'stories');
   updateHeaderAndStats();
   renderDailyStatus();
   Promise.resolve(startupAutoSync()).catch(function () {}).finally(function () {

@@ -24,6 +24,9 @@ const BUNDLED_VOCAB_URL = 'data/russian_10000.csv';
 const LEMMA_INDEX_URL = 'data/lemma_index.json';
 const READER_URL = 'index.html';
 const SETTINGS_URL = 'settings.html';
+// Kindle email delivery (EPUB, cover, daily email) is kept in the code but hidden on the settings page.
+// Set to true to show its controls again (elements with class "kindle-only").
+const KINDLE_UI = false;
 // AI effort slider steps, and how long a story may take at each (more reasoning = slower)
 const LLM_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 const LLM_EFFORT_TIMEOUT_S = { none: 120, low: 180, medium: 300, high: 480, xhigh: 720, max: 900 };

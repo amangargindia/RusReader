@@ -22,9 +22,14 @@ function switchTab(tab) {
   const activePanel = document.getElementById(`tab-${tab}`);
   if (activePanel) activePanel.classList.remove('hidden');
 
+  // Sub-pages light up the tab they belong to
+  const parent = { sort: 'words', review: 'words', stats: 'words', prompt: 'setup' }[tab] || tab;
   document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.tab === tab);
+    btn.classList.toggle('active', btn.dataset.tab === parent);
   });
+  if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  if (tab === 'words') { updateHeaderAndStats(); renderWordList(); }
+  if (tab === 'stories') renderReaderBufferStatus();
   if (tab === 'sort') { renderSortCard(); renderWordList(); }
   if (tab === 'review') renderReviewCard();
   if (tab === 'stats') renderStatsTab();
@@ -91,7 +96,7 @@ function updateHeaderAndStats() {
     }
   } else {
     label.textContent = isDemo
-      ? `Demo Mode • Upload your CSV in Setup`
+      ? `Not synced yet • enter your PIN to load your words`
       : `Saved Locally • ${coreWords.length} core, ${live.length - coreWords.length} custom`;
     syncBtn.classList.add('hidden');
     if (floatBtn) floatBtn.classList.add('hidden');
@@ -154,12 +159,17 @@ function onStoryLengthChange() {
   refreshFixedPromptPreview();
 }
 
+function effortLabel(e) {
+  return e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1);
+}
+
+// The AI effort control is a <select> of effort names (an older page used a 0-5 slider)
 function renderEffortSlider() {
   const el = document.getElementById('inpEffort');
   const label = document.getElementById('effortValue');
   const e = llmEffort();
-  if (el) el.value = String(LLM_EFFORTS.indexOf(e));
-  if (label) label.textContent = `${e === 'xhigh' ? 'Extra high' : e.charAt(0).toUpperCase() + e.slice(1)} (up to ${Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10} min)`;
+  if (el) el.value = el.tagName === 'SELECT' ? e : String(LLM_EFFORTS.indexOf(e));
+  if (label) label.textContent = `${effortLabel(e)}: up to ${Math.round(LLM_EFFORT_TIMEOUT_S[e] / 60 * 10) / 10} min a story`;
 }
 
 function renderPromptCacheToggle() {
@@ -198,12 +208,14 @@ function onProofreadChange() {
 
 function onEffortChange() {
   const el = document.getElementById('inpEffort');
-  const e = LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(el && el.value, 10) || 0))];
+  const v = el ? el.value : '';
+  const e = LLM_EFFORTS.indexOf(v) >= 0 ? v : LLM_EFFORTS[Math.min(LLM_EFFORTS.length - 1, Math.max(0, parseInt(v, 10) || 0))];
   if (e === cfg.llmEffort) return renderEffortSlider();
   cfg.llmEffort = e;
   cfg.rulesUpdatedAt = nowIso();
   saveLocal(true);
   renderEffortSlider();
+  showToast(`AI effort: ${effortLabel(e)} (saved for every device)`);
 }
 
 function renderAllViews() {

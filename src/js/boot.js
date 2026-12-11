@@ -41,8 +41,10 @@ window.addEventListener('DOMContentLoaded', () => {
   hydrateSettingsUI();
   updateVaultBanner();
   setReviewFilter('all');
-  // settings.html#setup (the reader's Settings link) opens the Setup tab
-  switchTab(/^#(prompt|sort|review|stats|setup)$/.test(location.hash) ? location.hash.slice(1) : 'prompt');
+  if (KINDLE_UI) document.querySelectorAll('.kindle-only').forEach(el => el.classList.remove('hidden'));
+  // settings.html#words etc. opens that tab; plain settings.html opens Stories
+  const hashTab = (location.hash || '').slice(1);
+  switchTab(/^(stories|words|setup|prompt|sort|review|stats)$/.test(hashTab) ? hashTab : 'stories');
   updateHeaderAndStats();
   renderDailyStatus();
   Promise.resolve(startupAutoSync()).catch(() => {}).finally(() => checkDailyDelivery());

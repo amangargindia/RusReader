@@ -10,7 +10,7 @@ A Russian reading app built on comprehensible input, LingQ-style: **open it and 
 1. **Add the repository secret `VAULT_PIN`** (repo → Settings → Secrets and variables → Actions → New repository secret). Its value is the PIN you type to unlock the app. It lets the GitHub job unlock the encrypted key vault (sync key, OpenAI key, Kindle webhook). Without it, the job skips everything: no daily Kindle story and no reader stories.
 2. **Optional: `OPENAI_API_KEY`.** If set, story generation uses this key instead of the vault's.
 3. **Actions must be enabled** (repo → Actions). `.github/workflows/daily_kindle.yml` runs every 15 minutes. It sends the daily Kindle story when due, then tops up the reader's buffer of ready stories. `.github/workflows/lemma_index.yml` rebuilds `data/lemma_index.json` when the vocab sheet changes.
-4. To fill the buffer right away: Actions → Daily Kindle Story → Run workflow (tick "Refill"), or Settings → 0. Reader → **Ask GitHub to Refill Now**. Stories appear on the reader a few minutes later.
+4. To fill the buffer right away: Actions → Daily Kindle Story → Run workflow (tick "Refill"), or tap **Make a story now** on the reader when none is ready (or Settings → Stories → **Ask GitHub to Make Stories**). Stories appear on the reader a few minutes later.
 
 GitHub runs scheduled workflows late on quiet repositories (sometimes only every few hours). The buffer (default 4 stories) covers that. When you finish a story, the reader also asks GitHub to refill. This works only if the vault's GitHub token may start workflows (classic token with `workflow` scope, or a fine-grained token with Actions: write). Otherwise the next scheduled run refills.
 
@@ -22,7 +22,7 @@ GitHub runs scheduled workflows late on quiet repositories (sometimes only every
   - The first tap on a **new** word makes it **learning** (you looked it up, so you don't know it yet).
   - Tapping the same word again cycles learning → known → new.
   - Words you tap jump to the front of the Do Not Know queue, so your next stories teach them.
-- **Turning the page marks every new word on it that you didn't tap as known** (LingQ-style). Switch it off in Settings → 0. Reader.
+- **Turning the page marks every new word on it that you didn't tap as known** (LingQ-style). Switch it off in Settings → Stories → Reader.
 - **Status is per dictionary word** (one row of your word list), so книга, книгу and книге change together. A word not yet in your list is added as a custom word when you mark it.
 - **Saves and syncs on its own.** Changes go to localStorage at once and to the cloud in the background (same compare-and-set merge as the rest of the app). There is no save button. The reader never calls an AI API and never writes the prompt document.
 - **First visit on a device:** enter your PIN once in the bar at the top (same vault as before).
@@ -45,7 +45,9 @@ Stories made with **Make One Reader Story Here** (settings page, uses this brows
 ```
 src/                     ← edit these
   reader.html            The reader (front page): markup and its short script list (core modules only)
-  settings.html          The full app: tabs Read, Sort, Review, Stats, Setup (Setup → 0. Reader) and its script list
+  settings.html          Settings: tabs Stories (make stories, story & reader settings), Words (progress, word list,
+                         sort, flashcards, stats) and Advanced (fine-tuning, style, rules, AI, sync, backups, manual
+                         story builder). Kindle delivery is hidden there (KINDLE_UI in js/state.js) but still in the code
   css/app.css            Settings page styles (including E-Ink mode, on by default)
   css/reader.css         Reader styles (e-ink first: underlines, large type, no animation)
   js/                    Classic scripts sharing globals (each page loads the ones it lists):
@@ -66,16 +68,16 @@ src/                     ← edit these
     progress.js          Word event log (outbox → Supabase), per-word milestones, daily activity & streaks, Stats tab
     lemma.js             Form → dictionary word lookups (story tables), reader statuses, comprehension coverage
     readerstore.js       The reader's synced story buffer (Supabase doc "reader"), corrections, refill request
-    readergen.js         Makes reader stories (lemmatise, check, regenerate), refillReaderBuffer(), Setup → 0. Reader
+    readergen.js         Makes reader stories (lemmatise, check, regenerate), refillReaderBuffer(), Settings → Stories
     readerstubs.js       Reader page only: stand-ins for settings-page UI functions the core modules call
     reader.js            Reader page only: pagination, tap/popup, status cycle, auto-Known, finishing stories
     cover.js             Kindle lock-screen cover with every word and its translation
     epub.js              Pure-JS EPUB 3 builder
     kindle.js            Webhook / Brevo email to Kindle, share & download
-    words.js             Sort tab, custom words, word list (40 per page) and editor
+    words.js             Sort new words, custom words, word list (40 per page) and editor
     review.js            SM-2 review, practice-ahead, "Learned: graduate & pull next"
-    settings.js          Setup tab
-    selftest.js          In-app audit (Setup → Run Full Audit)
+    settings.js          Advanced tab
+    selftest.js          In-app audit (Advanced → Backups & tools → Run Self-Test)
     daily.js             Daily auto-delivery, headless entry point, GitHub workflow generator
     boot.js              Keyboard shortcuts and start-up
 data/russian_10000.csv   The vocab sheet (9,197 rows, 9,106 unique words): headword, meaning, examples. Served as-is.
@@ -117,7 +119,7 @@ The GitHub token (also the cloud sync key), OpenAI key and Kindle webhook URL ar
   2. Run `xorHexEncrypt(JSON.stringify({g: gistToken, k: openaiKey, w: webhookUrl}), PIN)`.
   3. Paste the result into the `ENCRYPTED_VAULT` string in `src/js/vault.js`.
   4. Run `npm run build` and push to `main`.
-- **Lock Keys on This Device** (Setup → 4) removes the keys from that browser.
+- **Lock Keys on This Device** (Advanced → Cloud sync & keys) removes the keys from that browser.
 - **Keys and the cloud:** keys are never written to the cloud database.
 - **Daily GitHub job:** it unlocks the vault with the `VAULT_PIN` repository secret.
 
@@ -137,8 +139,9 @@ Data lives in the Supabase project **RusReader** (ref `hwttvokywncjuohcwrcb`), t
   - The word is the first form (`слышать`). The full headword goes in the `headword` field. The examples go in `exampleSentence`.
   - Repeated headwords (`ходить/с-`, `ходить/по-`) are merged into one word.
 - **Rolling out a new sheet:** replace the file and bump `BUNDLED_VOCAB_VERSION` in `src/js/state.js`.
+- **Settings sync one by one:** each synced setting (AI effort, story length, buffer size...) carries its own change time (`rulesTs`), so changing one setting on a device never pushes that device's older copy of the others.
 - A CSV **Replace** import in Setup works the same way: it gives the list a new `vocabVersion`, and other devices adopt it.
-- **Vocab limit** (Setup → 2, default 1,000; synced): only the top N words by rank are in play. Untouched `new` words ranked past N are parked: they are hidden from Sort, prompts, stats and the list. Words you have sorted, are learning or know always stay. Raise the limit as you progress, or pick "All".
+- **Vocab limit** (Advanced → Learning rules, default 1,000; synced): only the top N words by rank are in play. Untouched `new` words ranked past N are parked: they are hidden from Sort, prompts, stats and the list. Words you have sorted, are learning or know always stay. Raise the limit as you progress, or pick "All".
 
 ## Data
 
@@ -191,7 +194,7 @@ Results:
 
 - **Event log** (Supabase `leximeter_word_events`): one row per review (grade, outcome, interval before/after, ease, lapses), per status change (from → to, and what caused it: sort, review, edit, story, queue, rules, undo, custom, offlist), per milestone (`mature`) and per added word.
   - Events wait in a local outbox (newest 3,000 kept) and are sent in batches on every sync. Retries are safe: the server ignores ids it already has.
-  - **Download Full History** (Stats tab) exports everything as JSON.
+  - **Download Full History** (Words → Progress) exports everything as JSON.
 - **Milestones on each word** (synced, in the CSV backup):
   - `statusAt`: when the current status began;
   - `firstSeenAt`: first story it appeared in;
@@ -203,7 +206,7 @@ Results:
   - Each device only raises its own counters, and devices merge by taking the maximum per device. Totals are therefore exact however devices sync.
   - Undo does not subtract from these counters.
 
-**Stats tab:**
+**Words → Progress:**
 - day streak and best streak (a day counts when you reviewed, sorted or made a story; daily deliveries alone don't);
 - words learned (this week, 30 days, all time), known, mature;
 - recall rate over 30 days and average days and stories to learn;
@@ -214,7 +217,7 @@ Results:
 
 ## Daily delivery while your devices are off
 
-1. In Settings → Setup → Daily Auto-Delivery, switch it on and set the time (saved with your time zone and synced).
+1. Kindle delivery is hidden on the settings page for now: set `KINDLE_UI = true` in `src/js/state.js` and build to show it. Then, under Advanced → Daily Auto-Delivery, switch it on and set the time (saved with your time zone and synced).
 2. The committed workflow `.github/workflows/daily_kindle.yml` checks every 15 minutes and sends the story once it is due. It needs the `VAULT_PIN` secret (see Setup above).
 
 The run skips itself if any device already delivered today's story.

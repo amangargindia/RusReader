@@ -238,7 +238,7 @@ const tap = (page, f, s) => page.click(`#rdPage span[data-f="${f}"]${s !== undef
     await ctx3.route('**/*', route => {
       const url = route.request().url();
       if (url.includes('leximeter-sync')) return cloudRoute(cloud3)(route);
-      if (url.includes('api.github.com')) return route.fulfill({ status: 204, body: '' });
+      if (url.includes('api.github.com')) { cloud3.dispatches = (cloud3.dispatches || 0) + 1; cloud3.dispatchBody = route.request().postData(); return route.fulfill({ status: 204, body: '' }); }
       const rel = decodeURIComponent(new URL(url).pathname.slice(1)) || 'index.html';
       const file = path.join(ROOT, rel);
       return fs.existsSync(file) ? route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: fs.readFileSync(file) }) : route.fulfill({ status: 404, body: '' });
@@ -250,6 +250,18 @@ const tap = (page, f, s) => page.click(`#rdPage span[data-f="${f}"]${s !== undef
     await p3.waitForTimeout(1500);
     const t3 = await p3.textContent('#rdPage');
     ok(/No story is ready yet/.test(t3) && e3.length === 0, 'Empty buffer: a clear message instead of an error', t3.slice(0, 80));
+    // "Make a story now" asks GitHub (even if the page asked a minute ago), then opens the story when it arrives
+    const before3 = cloud3.dispatches || 0;
+    await p3.click('#rdPage button[data-make]');
+    await p3.waitForTimeout(500);
+    const w3 = await p3.textContent('#rdPage');
+    ok((cloud3.dispatches || 0) === before3 + 1 && /"refill":"true"/.test(cloud3.dispatchBody || '') && /being written/.test(w3), 'Make a story now: asks GitHub and shows that it is being written', { dispatches: cloud3.dispatches, w3: w3.slice(0, 60) });
+    cloud3.reader.content = JSON.parse(JSON.stringify(cloud3.reader.content));
+    cloud3.reader.content.stories.push({ id: 'st-new', createdAt: '2026-12-11T02:00:00.000Z', title: 'Новая история', src: 'pymorphy3', s: [sent('Мы видим дом.', 'We see the house.')], f: {}, n: [], g: {} });
+    cloud3.reader.updatedAt = new Date(Date.parse(cloud3.reader.updatedAt || T0) + 5000).toISOString();
+    const got3 = await p3.evaluate(() => checkForNewStory());
+    const title3 = await p3.textContent('#rdTitle');
+    ok(got3 === true && title3 === 'Новая история' && e3.length === 0, 'The new story opens by itself when it arrives', { got3, title3, e3 });
     await ctx3.close();
   } else {
     ok(false, 'Empty buffer should leave no story open');

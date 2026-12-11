@@ -257,14 +257,15 @@ function renderReaderBufferStatus() {
   const want = cfg.readerBuffer || 4;
   const rows = unread.map((s, i) => {
     const cov = storyCoverage(s);
-    const lem = s.src === 'pymorphy3' ? 'pymorphy3' : 'index only (GitHub will re-check)';
-    return `<div>${i + 1}. <strong>${escapeHtml(s.title)}</strong> — ${cov.pct}% understood now` +
-      `${s.cov ? ` (${s.cov.pct}% when made, ${s.cov.attempts} attempt${s.cov.attempts > 1 ? 's' : ''})` : ''} • ${cov.tokens} words • lemmas: ${lem}</div>`;
+    return `<div>${i + 1}. <strong>${escapeHtml(s.title)}</strong> <span class="c-500">• ${cov.tokens} words • you know ${cov.pct}%</span></div>`;
   }).join('');
-  const done = readerFinished().length;
-  box.innerHTML = `<div class="font-semibold">${unread.length} of ${want} stories ready${unread.length < want ? ' (GitHub refills every 15 minutes)' : ''} • ${done} finished kept</div>` +
-    (rows || '<div class="c-400">No story ready yet.</div>') +
-    (lemmaIndexInfo ? `<div class="c-500">Lemma index: ${lemmaIndexInfo.words} words, ${lemmaIndexInfo.forms} forms (${escapeHtml(lemmaIndexInfo.tool)}, sheet ${escapeHtml(lemmaIndexInfo.sheet)})</div>` : '');
+  const head = !cloudReady()
+    ? 'Enter your PIN above to load your stories.'
+    : unread.length >= want ? `${unread.length} stories ready.`
+    : unread.length ? `${unread.length} of ${want} stories ready. More are on the way.`
+    : 'No story is ready yet.';
+  box.innerHTML = `<div class="font-semibold">${head}</div>${rows}` +
+    (lemmaIndexInfo ? `<div class="c-500">Word-form list: ${lemmaIndexInfo.words} words, ${lemmaIndexInfo.forms} forms</div>` : '');
 }
 
 async function syncReaderNow() {
@@ -285,13 +286,13 @@ async function checkLemmaIndexNow() {
 
 async function makeReaderStoryHere() {
   const btn = document.getElementById('readerMakeBtn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Making a story...'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Writing a story...'; }
   try {
     await syncReaderDoc();
     const r = await generateReaderStory();
     showToast(r.ok ? `Added to the reader: ${r.message}` : `Not added: ${r.message}`);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Make One Reader Story Here'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Make a Story Now'; }
     renderReaderBufferStatus();
   }
 }

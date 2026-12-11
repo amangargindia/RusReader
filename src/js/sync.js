@@ -237,14 +237,7 @@ function mergeRemoteData(remoteParsed, skipWords = false) {
   }
 
   if (remoteParsed.rules && typeof remoteParsed.rules === 'object') {
-    const remoteRuleTs = Date.parse(remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || '') || 0;
-    const localRuleTs = Date.parse(cfg.rulesUpdatedAt || '') || 0;
-    if (remoteRuleTs > localRuleTs) {
-      applyRemoteRules(remoteParsed.rules);
-      cfg.rulesUpdatedAt = remoteParsed.rulesUpdatedAt || remoteParsed.updatedAt || nowIso();
-    } else if (localRuleTs > remoteRuleTs) {
-      shouldPush = true;
-    }
+    if (mergeRemoteRules(remoteParsed)) shouldPush = true;
   } else {
     shouldPush = true;
   }
@@ -275,8 +268,9 @@ function buildDataPayload() {
     language: cfg.language,
     vocabVersion: cfg.vocabVersion || '',
     bundledVocab: cfg.bundledVocab || '',
-    rulesUpdatedAt: cfg.rulesUpdatedAt || nowIso(),
+    rulesUpdatedAt: (stampRuleFields(), cfg.rulesUpdatedAt || nowIso()),
     rules: buildRulesPayload(),
+    rulesTs: { ...(cfg.rulesTs || {}) },
     kindle: { email: cfg.kindleEmail || DEFAULT_CFG.kindleEmail },
     daily: {
       lastDate: cfg.dailyLastDate || '',
@@ -388,6 +382,61 @@ function buildRulesPayload() {
     readerTarget: cfg.readerTarget,
     readerAutoKnown: cfg.readerAutoKnown !== false
   };
+}
+
+// ---- Per-setting sync times ---------------------------------------------------------------------
+// Each synced setting carries its own change time (cfg.rulesTs), so changing one setting on a device
+// can no longer push that device's older copy of every other setting (that is how an AI effort chosen
+// on one device came back as the old value from another). cfg.rulesSeen is the last value of each
+// setting this device saw or saved; a setting that differs from it was changed here and gets the time now.
+function stampRuleFields() {
+  const cur = buildRulesPayload();
+  if (!cfg.rulesSeen || typeof cfg.rulesSeen !== 'object' || !cfg.rulesTs || typeof cfg.rulesTs !== 'object') {
+    // First run of this version: every setting dates from the last whole-rules save
+    cfg.rulesSeen = cur;
+    cfg.rulesTs = {};
+    Object.keys(cur).forEach(k => { cfg.rulesTs[k] = cfg.rulesUpdatedAt || ''; });
+    return false;
+  }
+  const now = nowIso();
+  let changed = false;
+  Object.keys(cur).forEach(k => {
+    if (JSON.stringify(cur[k]) !== JSON.stringify(cfg.rulesSeen[k])) {
+      cfg.rulesSeen[k] = cur[k];
+      cfg.rulesTs[k] = now;
+      changed = true;
+    }
+  });
+  if (changed) cfg.rulesUpdatedAt = now;
+  return changed;
+}
+
+// Takes each remote setting that is newer than this device's copy; true = this device has newer ones
+function mergeRemoteRules(remote) {
+  stampRuleFields();
+  const blobR = remote.rulesUpdatedAt || remote.updatedAt || '';
+  const rts = remote.rulesTs && typeof remote.rulesTs === 'object' ? remote.rulesTs : {};
+  const lts = cfg.rulesTs || {};
+  const take = {};
+  const taken = [];
+  let localNewer = false;
+  const local = buildRulesPayload();
+  Object.keys(local).forEach(k => {
+    if (!(k in remote.rules)) { localNewer = true; return; }
+    const r = Date.parse(rts[k] || blobR) || 0;
+    const l = Date.parse(lts[k] || '') || 0;
+    if (r > l) { take[k] = remote.rules[k]; taken.push(k); }
+    else if (l > r && JSON.stringify(local[k]) !== JSON.stringify(remote.rules[k])) localNewer = true;
+    else if (l > r && !rts[k]) localNewer = true;   // an older copy of the app wrote it: give it this time
+  });
+  if (taken.length) {
+    applyRemoteRules(take);
+    const now = buildRulesPayload();
+    taken.forEach(k => { cfg.rulesSeen[k] = now[k]; cfg.rulesTs[k] = rts[k] || blobR; });
+  }
+  const latest = Object.keys(cfg.rulesTs).reduce((m, k) => (cfg.rulesTs[k] || '') > m ? cfg.rulesTs[k] : m, '');
+  if (latest) cfg.rulesUpdatedAt = latest;
+  return localNewer;
 }
 
 function applyRemoteRules(r) {

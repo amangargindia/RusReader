@@ -349,6 +349,7 @@ function scheduleWordsSave() {
 
 function saveLocal(markCloudDirty = false) {
   if (markCloudDirty) hasUnsyncedCloud = true;
+  if (stampRuleFields()) hasUnsyncedCloud = true;   // a synced setting changed (sync.js)
   const okCfg = safeSet(STORAGE_CFG, JSON.stringify(cfg));
   safeSet(STORAGE_DIRTY, hasUnsyncedCloud ? '1' : '0');
   safeSet(STORAGE_PROMPT_DIRTY, hasUnsyncedPrompt ? '1' : '0');

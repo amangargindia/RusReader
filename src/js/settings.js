@@ -147,7 +147,7 @@ async function saveLlmSettings() {
   cfg.brevoApiKey = document.getElementById('cfgBrevoApiKey').value.trim();
   saveLocal(false);
   updateLlmPill();
-  showToast('AI & Kindle settings saved');
+  showToast('AI settings saved');
 }
 
 async function saveCloudSettings() {
