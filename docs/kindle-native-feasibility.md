@@ -23,7 +23,7 @@ I read "CoreReader" as KOReader.
 | Depends on | KOReader installed and kept working | Only the jailbreak + a launcher (KUAL or its successor) |
 | Cloud updates | Easy (pattern already used by other plugins) | Doable (own updater script), more care needed |
 
-**Recommendation:** build Route 1 first, **but split the code so the logic is not tied to KOReader**
+**Update after your answers (section 10): Route 1 is now clearly the choice.** Original recommendation: build Route 1 first, **but split the code so the logic is not tied to KOReader**
 (see section 6). Then Route 2 later only reuses the logic and needs just a new screen layer. That way "explore both"
 costs little extra. Do **one device test** (section 8) before committing to either.
 
@@ -178,3 +178,61 @@ the merge it already has. One more doc name added to the `leximeter-sync` edge f
 2. Is the point of Route 2 *independence from KOReader*, or just a separate icon? (If just an icon, a KOReader plugin plus a KUAL shortcut that starts KOReader straight into RusReader gives that, for much less work.)
 3. OK to add the `kobox` doc to the edge function?
 4. Plain numeric PIN today: want a stronger vault while we're at it?
+
+## 10. Follow-up: your device, "is standalone rebuilding the firmware?", and replacing the long-press menu
+
+### 10.1 Standalone does not mean rewriting the firmware
+No. The Kindle's operating system (Linux, the Wi-Fi stack, the drivers, the battery and sleep handling) stays exactly as it
+is. A standalone app only replaces the **Amazon reading app on top of it**: you stop Amazon's UI, then your program
+draws on the screen and reads the touch panel itself. KOReader works the same way. What you would own:
+
+- drawing to the e-ink screen and choosing when to do a fast vs a full refresh;
+- reading touches;
+- asking the OS to turn Wi-Fi on (Amazon exposes this through its own command tool, `lipc`: ? unverified in detail), and sleep/wake;
+- certificates for HTTPS.
+
+Wi-Fi itself, the screen driver and the filesystem are not yours to fix. **But** your device matters: the Paperwhite 12th
+generation (2024) is new. Reports say KOReader needed a small device-definition file (`device.lua`) or a nightly build to run on it,
+which is exactly the "device bring-up" work (which touch device, which screen, front light) that KOReader's developers already did
+and a standalone app would have to redo. That is the strongest practical reason to stay inside KOReader.
+
+### 10.2 Your device
+- ✔ The WinterBreak jailbreak is reported to work on 2024 models including the 12th-gen Paperwhite; users report success on
+  firmware 5.17.0 and 5.17.1.0.4, and a hotfix is needed to stay jailbroken after updates. Amazon may patch it, so **do not
+  update the firmware**. ([Android Authority](https://www.androidauthority.com/amazon-kindle-jailbreak-3514143/), [MobileRead](https://www.mobileread.com/forums/showthread.php?p=4479514))
+- ✔ One 12th-gen user needed a `device.lua` edit and others used nightly KOReader builds (early 2025 reports). Since you already
+  run KOReader, you are past this; the version you have installed is still worth knowing.
+- Black-and-white screen: good for us. Underlines (dotted / solid / plain) are the design anyway, no colour needed.
+
+### 10.3 Replacing the long-press menu: what is possible
+What you want: the web reader's feel inside KOReader. A fast RusReader popup (dictionary form, meaning, big New / Learning /
+Known / Ignore buttons, "not this word") instead of the dictionary-only screen, drawn with **KOReader's own widgets**.
+This is not a webview: it is native Lua widgets, like KOReader's own menus. There are three ways to catch the word, in order of safety:
+
+| Way to catch the word | How it works | Status |
+|---|---|---|
+| **1. Long press (as today), popup replaced or extended** | KOReader selects the word and shows its highlight/dictionary popup. The plugin adds its buttons there or shows the RusReader popup first. | ✔ Precedent: KOAssistant adds its own buttons next to KOReader's dictionary results when a word is selected. ([release notes](https://newreleases.io/project/github/zeeyado/koassistant.koplugin/release/v0.11.0)) ? Exact hook names (`addToHighlightDialog`, a dictionary-buttons event) not confirmed: I could not read them. Adding buttons is proven; fully replacing the popup is not. |
+| **2. Single tap on a word (faster)** | Because RusReader builds the document itself, each word can be a link. A tap on a word is then handled by KOReader's link code, which the plugin can intercept. No finger-to-word calculation needed. | ? Idea, not confirmed: depends on whether a plugin can intercept links with a custom address before KOReader shows its "open link" box. First thing to test. |
+| **3. Single tap through your own tap zone** | The plugin registers a touch zone, works out which word is under the finger, shows the popup. | ✔ Risk confirmed: KOReader's developers **removed** the function that finds the word at a position because it was unreliable (wrong word, or far-away words near the margins). So this needs a different method and is the least safe. ([commit](https://git.blob42.xyz/Archives/koreader/src/commit/dd74194e0a1b2f722ef6acae08e8d395c958dc4c)) |
+
+Plan: build **1** first (it works even if 2 fails), test **2** on the device in step 0 (it is the one that makes it as fast as the website),
+and use **3** only as a last resort. Also confirmed: touch zones are checked in order, and a handler must consume the tap or
+it falls through to the next one. ([same commit](https://git.blob42.xyz/Archives/koreader/src/commit/dd74194e0a1b2f722ef6acae08e8d395c958dc4c))
+
+Popup look (copying the website): a bordered box under the word with the dictionary form large, meaning, then four large
+touch buttons (New, Learning, Known, Ignore), the current one inverted, plus "Not this word" and the example sentence. Built from
+KOReader's frame, text and button widgets, with big fonts and tap targets for the e-ink screen.
+
+Speed: the popup is local (no network). Setting a status updates the underline on the page and queues the change for sync; the
+only slow part is a possible e-ink refresh, which can be limited to the small area that changed (fast partial refresh) ? to measure on
+your device in the test.
+
+### 10.4 Updated recommendation
+1. **Route 1 (KOReader plugin)**, long-press popup first, single-tap-on-a-word as the goal.
+2. Shared logic in `rusreader-core` so a standalone version stays possible later.
+3. Cloud updates through the manifest on GitHub Pages (section 5).
+4. Step 0 test on your Paperwhite: (a) does the plugin catch a long press and show our popup? (b) does a tap on a word-link reach the plugin?
+   (c) Cyrillic and dotted underlines on screen, (d) cost of one status change on the page.
+
+Still needed from you: your firmware version and KOReader version (KOReader menu → ⓘ About, and Kindle Settings → Device
+Options → Device Info), and a go-ahead for the `kobox` doc in the edge function.
