@@ -45,7 +45,7 @@ fs.writeFileSync(statePath, JSON.stringify({
 
 const t0 = Date.now();
 const run = spawn('node', [path.join(ROOT, 'tools', 'story_runner.mjs')], {
-  env: { ...process.env, VAULT_PIN: '0000', OPENAI_API_KEY: 'sk-test', APP_URL: 'http://gen.test/settings.html', GEN_STATE: statePath,
+  env: { ...process.env, VAULT_PIN: '0000', GITHUB_RUN_ID: '4242', OPENAI_API_KEY: 'sk-test', APP_URL: 'http://gen.test/settings.html', GEN_STATE: statePath,
     LEXI_TEST_ROUTES: path.join(__dirname, 'generator_routes.cjs'), CHROMIUM_PATH: process.env.CHROMIUM_PATH || '' },
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -77,6 +77,16 @@ run.on('exit', code => {
   ok(Math.max.apply(null, prio) === 1, 'Smart rotation and usage counted once (not for the rejected draft)', { maxPriority: Math.max.apply(null, prio), withPriority: prio.filter(Boolean).length });
   const old = rd.stories.find(s => s.id === 'st-old');
   ok(old && old.src === 'pymorphy3' && (old.f['видели'] || [])[0] === 'видеть' && (old.f['звезды'] || [])[0] === 'звезда', 'A story made without pymorphy3 was re-annotated', old && old.f);
+  const prog = st.progress || [];
+  const stages = prog.map(p => p.stage).concat([].concat.apply([], prog.map(p => (p.log || []).map(l => l.text))));
+  const has = re => stages.some(s => re.test(s));
+  ok(prog.length >= 8 && prog.every(p => p.runId === '4242'), 'The job reports its progress, tagged with the GitHub run', { reports: prog.length });
+  ok(has(/Unlocking your keys/) && has(/Loading your \d+ words/) && has(/The AI is writing the story/) && has(/Proofreading/) && has(/Checking every word/) && has(/Saving the story/),
+    'Progress names the small steps: unlock, load words, AI writing, proofread, word check, save', [...new Set(stages)].slice(0, 14));
+  ok(has(/only [\d.]+% of the words .*again with simpler words/) && prog.some(p => p.attempt === 2 && p.attempts === 3), 'A rejected draft shows its percent and "try 2 of 3"');
+  ok(prog.some(p => p.story === 2 && p.of === 2) || prog.some(p => p.story === 1 && p.of >= 1), 'Progress carries which story of how many');
+  const lastP = prog[prog.length - 1];
+  ok(lastP && lastP.ended === true && /Finished: 1 new story/.test(lastP.stage), 'The last report says the job finished', lastP && lastP.stage);
   ok(!/\[app error\]/.test(out), 'No page errors in the headless app', lines.filter(l => /\[app error\]/.test(l)).slice(0, 3));
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(failed ? `${failed} story job check(s) FAILED` : 'All story job checks passed');

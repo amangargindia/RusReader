@@ -433,6 +433,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
   try {
     const sig = activeAbortCtrl ? activeAbortCtrl.signal : undefined;
     // opts.extraNudge: a retry of a reader story that missed its comprehension target (readergen.js)
+    if (typeof jobStage === 'function') jobStage('The AI is writing the story (this takes a minute or two)');
     let { rawStory, usage } = await callLlmOnce(plan, sig, opts.extraNudge || '');
     let parsedStory = extractTitleBodyAndOffList(rawStory, plan.title);
     let quality = checkInterlinearQuality(parsedStory.body, plan.storyLen);
@@ -443,6 +444,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
       if (quality.tooShort && !quality.grNotEnglish && quality.targetWordCount >= Math.floor(plan.storyLen * 0.45)) {
         const neededExtra = Math.max(80, plan.storyLen - quality.targetWordCount + Math.round(plan.storyLen * 0.12));
         btn1.textContent = `Extending story ${attempt}/${maxQualityRetries} (${quality.targetWordCount}/${plan.storyLen}w)...`;
+        if (typeof jobStage === 'function') jobStage(`The story is short (${quality.targetWordCount} of ${plan.storyLen} words): the AI is adding a scene`);
         const contRes = await callLlmOnce(plan, sig, '', [
           { role: 'assistant', content: rawStory },
           { role: 'user', content: `Great start (${quality.targetWordCount} ${cfg.language} words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ${neededExtra} MORE ${cfg.language} words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (${cfg.language} sentence with [[learning]] words, EN: ..., GR: detailed notes strictly in English). Then write a new "## Grammar Summary" that covers the WHOLE story (earlier part included), and, only if needed, the Off-list words line.` }
@@ -469,6 +471,7 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
       }
 
       btn1.textContent = `Retrying ${attempt}/${maxQualityRetries} (${quality.targetWordCount}/${plan.storyLen}w)...`;
+      if (typeof jobStage === 'function') jobStage(`The story needs a fix (${quality.targetWordCount} of ${plan.storyLen} words): the AI is rewriting it`);
       const retryRes = await callLlmOnce(plan, sig, fixes.join(' '));
       if (retryRes.rawStory) {
         const retryParsed = extractTitleBodyAndOffList(retryRes.rawStory, plan.title);
@@ -497,7 +500,10 @@ async function generateStoryDirect(reuseLastBatch = false, opts = {}) {
 
     // Off-list check (code finds suspects, the model judges them), then one surgical repair pass for
     // missing learning words and undeclared off-list words. Neither can lose the story: on failure it is kept as is.
-    const setStatus = t => { btn1.textContent = t; };
+    const setStatus = t => {
+      btn1.textContent = t;
+      if (typeof jobStage === 'function') jobStage(t === 'Proofreading...' ? 'Proofreading: the AI rereads the story like an editor' : t.replace(/\.\.\.$/, ''));
+    };
     let repairNote = '';
     let historyRaw = rawStory;
     let vocab = null;

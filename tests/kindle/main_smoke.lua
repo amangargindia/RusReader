@@ -344,6 +344,15 @@ ok(jq.url:find("doc=jobstatus", 1, true) and jq.url:find("after=2", 1, true), "p
 job_state = { found = true, status = "in_progress", step = "Install Playwright", done = 4, total = 10 }
 run_poll()
 ok(last().text:find("Installing the tools", 1, true) and last().text:find("Step 4 of 10", 1, true) and last().text:find("%d:%d%d"), "progress: the step, step count and elapsed time", last().text)
+job_state = { found = true, status = "in_progress", step = "Refill the reader's story buffer", done = 8, total = 12,
+    progress = { stage = "Proofreading: the AI rereads the story like an editor", story = 1, of = 2, attempt = 1, attempts = 3, ageSeconds = 4,
+                 log = { { t = 2, text = "Unlocking your keys" }, { t = 9, text = "The AI is writing the story" } } } }
+run_poll()
+ok(last().text:find("Story 1 of 2", 1, true) and last().text:find("Proofreading", 1, true) and last().text:find("✓ The AI is writing the story", 1, true) and last().text:find("last news 4 s ago", 1, true),
+    "progress: what the job is doing now, what it finished, and when it last reported", last().text)
+job_state.progress.ageSeconds = 150
+run_poll()
+ok(last().text:find("No news for a while", 1, true), "progress: a silent job is flagged, not hidden")
 local box = last()
 local n_shown = #shown
 box.dismiss_callback()   -- you tap the box away

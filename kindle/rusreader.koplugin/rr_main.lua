@@ -41,7 +41,7 @@ local EVENTS_PATH = DATA_DIR .. "/events.jsonl"
 local ICONS_DIR = DataStorage:getDataDir() .. "/icons"
 local AUTO_SYNC_SECONDS = 10 * 60
 local JOB_FIRST_POLL = 5           -- after "Make a story now": first look at the GitHub job after 5 s,
-local JOB_POLL_SECONDS = 15        -- then every 15 s (only while Wi-Fi is on)
+local JOB_POLL_SECONDS = 10        -- then every 10 s (only while Wi-Fi is on)
 local JOB_TIMEOUT = 30 * 60        -- give up watching after 30 minutes
 
 -- ---- log --------------------------------------------------------------------------------------------------
@@ -855,10 +855,24 @@ function RusReader:pollJob(job)
             job.last_text = stage.text
         end
         if stage.finished then return self:jobFinished(job, stage, js) end
-        local steps = (tonumber(js.total) or 0) > 0 and string.format(_("Step %d of %d"), tonumber(js.done) or 0, tonumber(js.total)) or ""
-        self:showProgress(_("Making your story") .. "\n\n" .. _(stage.text) .. "…\n" ..
-            (steps ~= "" and (steps .. " · ") or "") .. Core.clock_text(elapsed) ..
-            "\n\n" .. _("Tap to hide. RusReader tells you when it is ready."))
+        local lines = { _("Making your story"), "" }
+        if stage.head then lines[#lines + 1] = stage.head end
+        lines[#lines + 1] = "▸ " .. _(stage.text) .. "…"
+        if stage.done then   -- what is already finished, newest first (the last two)
+            for i = #stage.done, math.max(1, #stage.done - 1), -1 do lines[#lines + 1] = "✓ " .. stage.done[i] end
+        end
+        lines[#lines + 1] = ""
+        local foot = Core.clock_text(elapsed)
+        if stage.age then
+            foot = foot .. string.format(" · " .. _("last news %d s ago"), stage.age)
+        elseif (tonumber(js.total) or 0) > 0 then
+            foot = string.format(_("Step %d of %d"), tonumber(js.done) or 0, tonumber(js.total)) .. " · " .. foot
+        end
+        lines[#lines + 1] = foot
+        if stage.quiet then lines[#lines + 1] = _("No news for a while: GitHub may be busy. Still waiting.") end
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = _("Tap to hide. RusReader tells you when it is ready.")
+        self:showProgress(table.concat(lines, "\n"))
     end
     UIManager:scheduleIn(JOB_POLL_SECONDS, function() guarded("story job", function() self:pollJob(job) end)() end)
 end

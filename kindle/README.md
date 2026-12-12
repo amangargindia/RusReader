@@ -24,8 +24,10 @@ version, Show log, Send log to the cloud, version).
   the website takes it if it is newer than the website's own change of that setting.
 - **Make a story now** asks the cloud function (`refill`), which starts the GitHub story job with the
   `GITHUB_DISPATCH_TOKEN` secret (or follows the job already running). A progress box then shows what the job is
-  doing (waiting for GitHub, installing tools, writing your story), the step and the time so far, updated every 15 s
-  from `?doc=jobstatus`. Tap it to hide it; when the story is ready RusReader offers to open it. Finishing a story
+  doing in small steps, updated every 10 s from `?doc=jobstatus`: which story and try ("Story 1 of 2 · try 2 of 3"),
+  the AI writing, proofreading, looking up words, the percent you know, saving; what just finished (✓); and when the
+  job last reported. The job reports itself every 8 s to the doc `jobprogress` (`jobStage` in `src/js/readergen.js`);
+  if it goes quiet for 2 minutes the box says so. Tap it to hide it; when the story is ready RusReader offers to open it. Finishing a story
   with fewer than "Stories kept ready" left asks quietly too. Supabase also starts the job every 20 minutes when
   stories run low (`tick`), so stories keep coming without asking.
 - **Every failure shows an error code** (e.g. `RR-GH-403`), what happened and what to do; the list is in

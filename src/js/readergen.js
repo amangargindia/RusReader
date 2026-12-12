@@ -9,6 +9,54 @@
 // Classic script: shares globals with the other js/*.js files. Load order is set in settings.html.
 
 const READER_MAX_ATTEMPTS = 3;
+
+// ---- progress of the GitHub story job ----------------------------------------------------------------
+// Only the headless GitHub job reports (window.__LEXI_HEADLESS). Every stage change, and a heartbeat every 8 s while a
+// stage lasts (the AI call takes a minute or more), is saved to the cloud doc "jobprogress" through the sync function.
+// The Kindle plugin shows it ("Make a story now"), so you can see the job is alive and what it is doing.
+const jobProg = { runId: '', stage: '', story: 0, of: 0, attempt: 0, attempts: 0, log: [], start: 0, seq: 0, timer: null, busy: false, again: false, ended: false };
+
+function jobStage(text, ctx) {
+  if (typeof window === 'undefined' || !window.__LEXI_HEADLESS) return;
+  if (!jobProg.start) { jobProg.start = Date.now(); jobProg.runId = String(window.__LEXI_RUN_ID || ''); }
+  if (ctx) Object.keys(ctx).forEach(k => { jobProg[k] = ctx[k]; });
+  if (text && text !== jobProg.stage) {
+    if (jobProg.stage) jobProg.log.push({ t: Math.round((Date.now() - jobProg.start) / 1000), text: jobProg.stage });
+    if (jobProg.log.length > 8) jobProg.log.shift();
+    jobProg.stage = text;
+    console.log('[progress]', (jobProg.story ? `story ${jobProg.story}/${jobProg.of} · ` : '') + text);
+  }
+  jobProg.ended = false;
+  if (!jobProg.timer) jobProg.timer = setInterval(jobProgressSend, 8000);
+  jobProgressSend();
+}
+
+function jobStageEnd(text) {
+  if (typeof window === 'undefined' || !window.__LEXI_HEADLESS || !jobProg.start) return Promise.resolve();
+  if (jobProg.timer) { clearInterval(jobProg.timer); jobProg.timer = null; }
+  if (jobProg.stage) jobProg.log.push({ t: Math.round((Date.now() - jobProg.start) / 1000), text: jobProg.stage });
+  jobProg.stage = text || jobProg.stage;
+  jobProg.ended = true;
+  return jobProgressSend();
+}
+
+async function jobProgressSend() {
+  if (jobProg.busy) { jobProg.again = true; return; }
+  if (typeof cloudReady === 'function' && !cloudReady()) return;
+  jobProg.busy = true;
+  try {
+    jobProg.seq++;
+    await cloudRequest('POST', 'jobprogress', { doc: 'jobprogress', content: {
+      runId: jobProg.runId, stage: jobProg.stage, story: jobProg.story, of: jobProg.of, attempt: jobProg.attempt, attempts: jobProg.attempts,
+      log: jobProg.log.slice(-4), elapsed: Math.round((Date.now() - jobProg.start) / 1000), seq: jobProg.seq, ended: jobProg.ended,
+      at: new Date().toISOString()
+    } });
+  } catch (err) {
+    console.log('[progress] could not report:', err && err.message);   // never stops the job
+  }
+  jobProg.busy = false;
+  if (jobProg.again) { jobProg.again = false; jobProgressSend(); }
+}
 const COMPREHENSION_MARK = 'Comprehension ';
 
 // ---- lemma table ----------------------------------------------------------------------------------
@@ -114,6 +162,7 @@ async function buildReaderStory(parsedStory, plan, signal) {
   const parsed = parseInterlinearBlocks(parsedStory.body);
   const blocks = parsed.isInterlinear ? parsed.blocks : splitGrammarSummary(parsedStory.body).story.split(/\n+/).map(t => ({ target: t, en: '', gr: '' }));
   const sents = blocks.filter(b => b.target && stripStoryTags(b.target)).map(b => ({ ru: stripStoryTags(b.target), en: b.en || '', gr: b.gr || '' }));
+  jobStage('Looking up every word in the dictionary (pymorphy3)');
   const ann = await annotateStoryForms(sents);
   const now = nowIso();
   const story = {
@@ -130,6 +179,7 @@ async function buildReaderStory(parsedStory, plan, signal) {
     cov: null,
     rev: now
   };
+  jobStage('Adding short English meanings for new words');
   await glossMissingLemmas(story, signal);
   return story;
 }
@@ -153,17 +203,23 @@ async function generateReaderStory(opts = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let built = null;
     const isLast = attempt === maxAttempts;
+    jobStage(`The AI is writing the story${attempt > 1 ? ' again' : ''}`, { attempt, attempts: maxAttempts });
     const res = await generateStoryDirect(false, {
       forceEmail: false,
       source: 'reader',
       extraNudge: nudge,
       verifyStory: async (parsedStory, plan) => {
+        jobStage('Checking every word against your word list');
         built = await buildReaderStory(parsedStory, plan, activeAbortCtrl ? activeAbortCtrl.signal : undefined);
         const cov = storyCoverage(built);
         built.cov = { pct: cov.pct, known: cov.known, learning: cov.learning, unknown: cov.unknown, tokens: cov.tokens,
           target, attempts: attempt, below: cov.pct < target };
         console.log(`[reader] attempt ${attempt}: ${coverageSummary(cov)}; target ${target}%`);
-        if (cov.pct >= target || isLast) return { ok: true };
+        if (cov.pct >= target || isLast) {
+          jobStage(`You know ${cov.pct}% of the words (needs ${target}%): ${cov.pct >= target ? 'keeping it' : 'keeping it anyway, last try'}`);
+          return { ok: true };
+        }
+        jobStage(`You know only ${cov.pct}% of the words (needs ${target}%): writing it again with simpler words`);
         const worst = cov.unknownWords.slice(0, 25).map(x => x.lemma);
         nudge = `Your previous draft used too many words the reader does not know (${cov.unknown} of ${cov.tokens} words: ${worst.join(', ')}). ` +
           `At least ${target}% of the words must be KNOWN WORDS, LEARNING WORDS or FREE GRAMMAR WORDS. Do not use those unknown words; ` +
@@ -173,6 +229,7 @@ async function generateReaderStory(opts = {}) {
     });
     if (res.ok && built) {
       addReaderStories([built]);
+      jobStage('Saving the story to your reader');
       await syncReaderDoc();
       return { ok: true, story: built, attempts: attempt, message: `"${built.title}": ${built.cov.pct}% understood${built.cov.below ? ' (below target)' : ''}` };
     }
@@ -208,18 +265,22 @@ async function refillReaderBuffer(opts = {}) {
   await waitForSyncIdle();
   if (!(await syncWithCloud(true, false))) return { ok: false, message: 'Could not sync words with the cloud' };
   await syncReaderDoc();
+  jobStage('Checking the stories you already have');
   const fixed = await reannotateReaderStories();
   if (fixed) { log(`re-annotated ${fixed} stories with pymorphy3`); await syncReaderDoc(); }
   const want = Math.max(1, Math.min(10, parseInt(cfg.readerBuffer, 10) || 4));
   const made = [];
   const maxNew = Math.max(1, opts.maxNew || want);
+  const total = Math.max(1, Math.min(maxNew, want - readerUnread().length));
   while (readerUnread().length < want && made.length < maxNew) {
     if (!cfg.llmKey) return { ok: false, message: 'No OpenAI key (set OPENAI_API_KEY or VAULT_PIN)' };
     log(`buffer ${readerUnread().length}/${want}: generating...`);
+    jobStage('Choosing words for the next story', { story: made.length + 1, of: total, attempt: 0, attempts: 0 });
     const r = await generateReaderStory();
     if (!r.ok) return { ok: false, made: made.length, message: r.message };
     made.push(r.message);
     log(r.message);
+    jobStage(`Story ${made.length} is ready: ${r.message}`);
     await syncWithCloud(true, false);   // tallies and rotation of the story just made
   }
   return { ok: true, made: made.length, ready: readerUnread().length, want, stories: made };

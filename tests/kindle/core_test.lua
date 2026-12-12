@@ -300,6 +300,12 @@ local okj = stage({ found = true, status = "completed", conclusion = "success", 
 ok(okj.finished and okj.outcome == "ok", "job: finished")
 ok(stage({ found = true, status = "completed", conclusion = "failure" }).outcome == "failed", "job: failed")
 ok(stage({ found = true, status = "completed", conclusion = "success", story = "skipped" }).outcome == "nopin", "job: story step skipped = VAULT_PIN missing")
+local pj = stage({ found = true, status = "in_progress", step = "Refill the reader's story buffer",
+    progress = { stage = "The AI is writing the story again", story = 1, of = 2, attempt = 2, attempts = 3, ageSeconds = 5,
+                 log = { { t = 3, text = "Loading your 10000 words" }, { t = 20, text = "Checking every word against your word list" } } } })
+ok(pj.text == "The AI is writing the story again" and pj.head == "Story 1 of 2 · try 2 of 3" and #pj.done == 2 and pj.age == 5 and not pj.quiet, "job progress: stage, story and try, finished steps, age")
+ok(stage({ found = true, status = "in_progress", step = "x", progress = { stage = "Proofreading", ageSeconds = 200 } }).quiet == true, "job progress: no news for 2+ minutes is flagged")
+ok(stage({ found = true, status = "in_progress", step = "Install Playwright", progress = { stage = "old", ended = true } }).text == "Installing the tools", "job progress: a finished report is not shown as current")
 ok(Core.clock_text(155) == "2:35" and Core.clock_text(-3) == "0:00", "elapsed time text")
 
 -- ---- error messages ----

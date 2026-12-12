@@ -14,6 +14,8 @@
 //        If a story job is already queued or running, nothing new is started ({ ok: true, running: true }).
 //   GET  ?doc=jobstatus&after=<ISO>     -> { found, status, conclusion, step, done, total, story, createdAt, startedAt }
 //        the story job running now (or the newest one started after "after"), for progress on the Kindle
+//        + progress: { stage, story, of, attempt, attempts, log, ageSeconds, ended } when the job itself reports
+//          (it saves its stage every 8 s with POST { doc: "jobprogress", content } while it works)
 //   POST { doc: "tick" } + x-cron-secret -> called every 20 minutes by pg_cron (migration 20261212000000):
 //        starts the story job if fewer stories are ready than "Stories kept ready" or the daily Kindle story is
 //        due, and no job is running. GitHub's own schedule runs only every 6-14 hours, so this is the real clock.
@@ -239,6 +241,12 @@ Deno.serve(async (req) => {
           runs.find((r) => Date.parse(r.created_at) >= after - 120000);
         if (!run) return json({ found: false });
         let step = "", doneSteps = 0, total = 0, story = "";
+        let progress: Record<string, unknown> | null = null;
+        const pr = await db.from("leximeter_docs").select("content").eq("id", "jobprogress").maybeSingle();
+        const pc = pr.data?.content as Record<string, unknown> | undefined;
+        if (pc && String(pc.runId || "") === String(run.id)) {
+          progress = { ...pc, ageSeconds: Math.max(0, Math.round((Date.now() - (Date.parse(String(pc.at || "")) || 0)) / 1000)) };
+        }
         const jr = await fetch(`https://api.github.com/repos/${REPO}/actions/runs/${run.id}/jobs`, { headers: gh(token) });
         if (jr.ok) {
           const steps = ((await jr.json()).jobs?.[0]?.steps || []) as { name: string; status: string; conclusion: string | null }[];
@@ -250,7 +258,7 @@ Deno.serve(async (req) => {
           story = refill ? (refill.conclusion || refill.status) : "";   // "skipped" = VAULT_PIN missing
         }
         return json({
-          found: true, id: run.id, status: run.status, conclusion: run.conclusion, event: run.event, step, done: doneSteps, total, story,
+          found: true, id: run.id, status: run.status, conclusion: run.conclusion, event: run.event, step, done: doneSteps, total, story, progress,
           createdAt: run.created_at, startedAt: run.run_started_at || null, updatedAt: run.updated_at,
         });
       }
@@ -300,6 +308,13 @@ Deno.serve(async (req) => {
           using,
           deviceScopes: serverToken ? undefined : scopes.get(await sha256(caller)) || "",
         });
+      }
+      if (doc === "jobprogress") {
+        // The running story job reports what it is doing; no compare-and-set (one writer, overwritten each time)
+        if (!body.content || typeof body.content !== "object") return json({ error: "Missing content" }, 400);
+        const { error } = await db.from("leximeter_docs").upsert({ id: "jobprogress", content: body.content, updated_at: new Date().toISOString() });
+        if (error) throw error;
+        return json({ ok: true });
       }
       if (doc === "story") {
         const c = body.content;

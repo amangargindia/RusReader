@@ -1,14 +1,14 @@
 {
   "name": "rusreader",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "dir": "rusreader.koplugin",
-  "notes": "Make a story now shows live progress: waiting for GitHub, installing tools, writing your story, with the step and the time so far (tap to hide it; RusReader still tells you when the story is ready and offers to open it). Stories are now made by our own 20-minute clock instead of GitHub's unreliable schedule. New error codes: RR-GH-PIN (the GitHub secret VAULT_PIN is missing), RR-GH-JOB (the job failed), RR-GH-SLOW.",
+  "notes": "Make a story now shows what the job is doing in small steps: which story and try, the AI writing, proofreading, checking every word against your list, the percent you know, saving. It also shows what just finished and when the job last reported, and says so if it goes quiet.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "487eaed042625630ccef13fc9dd3f2fa3a7c3310429228ac44f5724cc1829277",
-      "md5": "6e11dbd6200fe64ee847e168315a2648"
+      "sha256": "7e0fef092b2896842b3205fd5bd643ca1739f54a845109431eb342afa96f38fc",
+      "md5": "0594bb6134282797bb063f8eb0a970f1"
     },
     {
       "path": "main.lua",
@@ -18,9 +18,9 @@
     },
     {
       "path": "rr_core.lua",
-      "size": 32931,
-      "sha256": "c4513c2904642dda5a7ca11617235a58557bdaa9e349c3e3dc868296efd16f74",
-      "md5": "ec36fe38caf8e31f832c92aee64a6611"
+      "size": 34167,
+      "sha256": "9cd4aa57c6b08e8878388916c31c3d8a630ab8c0df1a79f5f15b4c612bbe0c7d",
+      "md5": "3253558487096556302e853b3a3d623f"
     },
     {
       "path": "rr_deps.lua",
@@ -42,9 +42,9 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 50642,
-      "sha256": "1d4d864c449bc658497448ea5dbe1d4d1945407cd16bdb136ec4c736e7b286d3",
-      "md5": "b5842b33bf669b8279184688ed258f2d"
+      "size": 51320,
+      "sha256": "56e18b74f463bf6a3dfc818a230db787acddcc987a2156dce87a9d74b2fe0dd5",
+      "md5": "9c0ffa6382465d77f65c5b60b038ee1a"
     },
     {
       "path": "rr_updater.lua",

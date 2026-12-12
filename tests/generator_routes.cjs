@@ -44,6 +44,7 @@ exports.handle = async route => {
       return reply(route, 200, { content: cloud[doc] ? cloud[doc].content : null, updatedAt: cloud[doc] ? cloud[doc].updatedAt : null });
     }
     const body = JSON.parse(req.postData());
+    if (body.doc === 'jobprogress') { (cloud.progress = cloud.progress || []).push(body.content); save(); return reply(route, 200, { ok: true }); }
     if (body.doc === 'events') return reply(route, 200, { saved: body.content.length });
     if (body.doc === 'story') { cloud.history.push(body.content.source); save(); return reply(route, 200, { id: cloud.history.length }); }
     const d = cloud[body.doc] || (cloud[body.doc] = { content: null, updatedAt: null });

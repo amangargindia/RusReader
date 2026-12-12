@@ -53,10 +53,11 @@ let lem = null;
 let exitCode = 0;
 try {
   const context = await browser.newContext();
-  const overrides = { __vaultPin: env.VAULT_PIN };
+  const overrides = { __vaultPin: env.VAULT_PIN, __runId: env.GITHUB_RUN_ID || '' };
   if (env.OPENAI_API_KEY) overrides.llmKey = env.OPENAI_API_KEY;
   await context.addInitScript(o => {
     window.__LEXI_HEADLESS = true;
+    window.__LEXI_RUN_ID = o.__runId || '';   // the GitHub run: the Kindle matches its progress to this run
     window.__LEXI_NO_AUTOSYNC = true;   // this run syncs explicitly
     window.__LEXI_OVERRIDES = o;
     window.__lexiLemmatise = req => window.__lexiLemmatiseNode(req);
@@ -77,6 +78,7 @@ try {
 
   // Sync first, then teach the lemmatiser your current word list (custom words added while reading included)
   const pre = await page.evaluate(async () => {
+    if (typeof jobStage === 'function') setTimeout(() => jobStage('Unlocking your keys and syncing your words'), 0);
     if (!cloudReady()) return { ok: false, message: 'No sync key: the VAULT_PIN secret did not unlock the vault' };
     await waitForSyncIdle();
     if (!(await syncWithCloud(true, false))) return { ok: false, message: 'Could not sync with the cloud' };
@@ -92,6 +94,7 @@ try {
     console.log('Buffer is full: nothing to do.');
   } else {
     lem = startLemmatiser();
+    await page.evaluate(n => jobStage(`Loading your ${n} words into the word checker`), pre.words.length);
     const loaded = await lem.ask({ cmd: 'words', words: pre.words });
     if (!loaded.ok) throw new Error(`Lemmatiser failed to start: ${loaded.error}`);
     console.log(`pymorphy3 ready: ${loaded.lemmas} dictionary words`);
@@ -99,6 +102,7 @@ try {
     const result = await page.evaluate(o => window.refillReaderBuffer(o), { maxNew });
     console.log('Result: ' + JSON.stringify(result));
     if (!result || !result.ok) exitCode = 1;
+    await page.evaluate(r => jobStageEnd(r && r.ok ? `Finished: ${r.made} new ${r.made === 1 ? 'story' : 'stories'}, ${r.ready} ready` : 'Stopped: ' + ((r && r.message) || 'unknown problem')), result).catch(() => {});
   }
   await context.close();
 } catch (err) {

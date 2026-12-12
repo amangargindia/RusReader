@@ -624,10 +624,29 @@ local STAGES = {
     { "Complete job", "Finishing" },
     { "^Post ", "Finishing" },
 }
+-- When the job reports itself (js.progress: stage, story, of, attempt, attempts, log, ageSeconds) the result also has
+-- detail = what it is doing right now, head = "Story 1 of 2 · try 2 of 3", done = { finished stages, newest last },
+-- age = seconds since its last report, quiet = true when it has not reported for a while.
 function Core.job_stage(js)
     if type(js) ~= "table" or not js.found then return { text = "Asking GitHub to start the story job" } end
     if js.status ~= "completed" then
         if js.status ~= "in_progress" then return { text = "Waiting for GitHub to start the job" } end
+        local p = js.progress
+        if type(p) == "table" and type(p.stage) == "string" and p.stage ~= "" and not p.ended then
+            local head
+            if (tonumber(p.of) or 0) > 0 and (tonumber(p.story) or 0) > 0 then
+                head = string.format("Story %d of %d", p.story, p.of)
+                if (tonumber(p.attempts) or 0) > 1 and (tonumber(p.attempt) or 0) > 0 then
+                    head = head .. string.format(" · try %d of %d", p.attempt, p.attempts)
+                end
+            end
+            local done = {}
+            for _i, l in ipairs(type(p.log) == "table" and p.log or {}) do
+                if type(l) == "table" and type(l.text) == "string" then done[#done + 1] = l.text end
+            end
+            local age = tonumber(p.ageSeconds)
+            return { text = p.stage, head = head, done = done, age = age, quiet = age ~= nil and age > 120 }
+        end
         local step = tostring(js.step or "")
         for _i, st in ipairs(STAGES) do
             if step:find(st[1]) then return { text = st[2] } end
