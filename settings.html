@@ -2630,6 +2630,85 @@ function saveLocal() {
   updateVaultStatusSummary();
 }
 
+// ---- flashcard grading (shared by the Flashcards page and Kindle reviews applied in sync.js) ----
+function computeNextSm2Interval(w) {
+  var cur = Number(w.interval) || 0;
+  var ef = Math.max(1.3, Number(w.easeFactor) || 2.5);
+  if (cur < 1) return 1;
+  if (cur === 1) return (w.lapses || 0) >= 3 ? 2 : 3;
+  var next = Math.round(cur * ef);
+  return Math.max(cur + 1, Math.min(365, next));
+}
+function applyCardRating(w, rating, today, isPracticeAhead) {
+  w.lastSeen = today;
+  w.reviewCount = (w.reviewCount || 0) + 1;
+  if (rating === 'again') {
+    w.lapses = (w.lapses || 0) + 1;
+    w.lastLapseAt = today;
+    w.easeFactor = Math.max(1.3, +((Number(w.easeFactor) || 2.5) - 0.2).toFixed(2));
+    w.interval = 0;
+    w.lastReviewed = '';
+    w.nextReview = today;
+    if (w.status === 'known') {
+      var learningCount = activeWords().filter(function (x) {
+        return x.status === 'learning' && x.id !== w.id;
+      }).length;
+      if (learningCount >= cfg.learningCap) {
+        // Learning queue is full: keep it Known (no extra slot) but restart its interval from 1 day
+        touchWord(w);
+        return 'again_kept_known';
+      }
+    }
+    stampLearningStart(w, today);
+    w.reps = 0;
+    w.status = 'learning';
+    w.graduatedAt = '';
+    touchWord(w);
+    return 'again';
+  }
+  if (rating === 'graduate') {
+    w.status = 'known';
+    w.reps = Math.max(w.reps || 0, cfg.gradReps);
+    w.interval = Math.max(w.interval || 0, (w.lapses || 0) >= 3 ? 4 : 7);
+    w.nextReview = addDays(today, w.interval);
+    w.lastReviewed = today;
+    w.graduatedAt = w.graduatedAt || today;
+    stampGraduation(w, today);
+    touchWord(w);
+    return 'graduated';
+  }
+  if (w.status === 'learning') {
+    if (w.lastReviewed !== today) {
+      w.reps = (w.reps || 0) + 1;
+      w.lastReviewed = today;
+    }
+    if (w.reps >= cfg.gradReps) {
+      w.status = 'known';
+      w.interval = (w.lapses || 0) >= 3 ? 2 : 3;
+      w.nextReview = addDays(today, w.interval);
+      w.graduatedAt = today;
+      stampGraduation(w, today);
+      touchWord(w);
+      return 'graduated';
+    }
+    w.interval = 1;
+    w.nextReview = addDays(today, 1);
+    touchWord(w);
+    return 'learning_step';
+  }
+  if (w.lastReviewed !== today) {
+    w.reps = (w.reps || 0) + 1;
+    w.easeFactor = Math.min(3.0, +((Number(w.easeFactor) || 2.5) + 0.05).toFixed(2));
+    w.interval = computeNextSm2Interval(w);
+    w.nextReview = addDays(today, w.interval);
+    w.lastReviewed = today;
+    touchWord(w);
+    return 'known_advanced';
+  }
+  touchWord(w);
+  return isPracticeAhead ? 'known_practiced_same_day' : 'known_same_day';
+}
+
 // ---- js/merge.js ----
 // LexiMeter: Conflict-safe per-word merge used by cloud sync and CSV backup restore.
 // Classic script: shares globals with the other js/*.js files. Load order is set in index.html.
@@ -3994,7 +4073,8 @@ function applyKindleBox(events) {
   var res = {
     words: 0,
     reader: 0,
-    rules: 0
+    rules: 0,
+    reviews: 0
   };
   var applied = kindleApplied();
   var list = (events || []).filter(function (e) {
@@ -4026,6 +4106,36 @@ function applyKindleBox(events) {
       }
     } else if (e.k === 'r' && KINDLE_RULE_KEYS.indexOf(e.key) >= 0 && e.v !== undefined && e.v !== null) {
       if (applyKindleRule(e.key, e.v, at)) res.rules++;
+    } else if (e.k === 'v' && e.l && ['again', 'good', 'graduate'].indexOf(e.g) >= 0) {
+      // A flashcard answered on the Kindle: graded here with the same rules as the Flashcards page
+      var _w = wordForLemma(e.l);
+      var day = /^\d{4}-\d{2}-\d{2}$/.test(String(e.day || '')) ? String(e.day) : at.slice(0, 10);
+      // a review here on a later day wins (the Kindle's answer is older news)
+      if (_w && (_w.status === 'learning' || _w.status === 'known') && !(_w.lastReviewed && _w.lastReviewed > day)) {
+        withEventVia('kindle', function () {
+          var before = {
+            status: _w.status,
+            interval: _w.interval || 0
+          };
+          var outcome = applyCardRating(_w, e.g, day, !!e.p);
+          logWordEvent(_w, 'review', {
+            grade: e.g,
+            outcome: outcome,
+            from: before.status,
+            to: _w.status,
+            intervalBefore: before.interval,
+            interval: _w.interval || 0,
+            ease: Number(_w.easeFactor) || 2.5,
+            lapses: _w.lapses || 0,
+            reps: _w.reps || 0,
+            practice: e.p ? 1 : 0
+          });
+          bumpActivity('reviews');
+          if (e.g === 'again') bumpActivity('again');
+          if (outcome === 'graduated') refillLearningQueueFromDontKnow();
+        });
+        res.reviews++;
+      }
     } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
       if (!readerDoc.done[e.sid]) {
         readerDoc.done[e.sid] = at;
@@ -4040,7 +4150,7 @@ function applyKindleBox(events) {
       pruneReaderDoc(readerDoc);
       touchReaderDoc();
     }
-    console.log("[kobox] applied ".concat(list.length, " Kindle events (").concat(res.words, " word statuses, ").concat(res.reader, " story changes, ").concat(res.rules, " settings)"));
+    console.log("[kobox] applied ".concat(list.length, " Kindle events (").concat(res.words, " word statuses, ").concat(res.reviews, " flashcard reviews, ").concat(res.reader, " story changes, ").concat(res.rules, " settings)"));
   }
   res.count = list.length;
   return res;
@@ -11488,14 +11598,6 @@ function getDueQueue() {
     return true;
   }));
 }
-function computeNextSm2Interval(w) {
-  var cur = Number(w.interval) || 0;
-  var ef = Math.max(1.3, Number(w.easeFactor) || 2.5);
-  if (cur < 1) return 1;
-  if (cur === 1) return (w.lapses || 0) >= 3 ? 2 : 3;
-  var next = Math.round(cur * ef);
-  return Math.max(cur + 1, Math.min(365, next));
-}
 function renderReviewCard() {
   var queue = getDueQueue();
   document.getElementById('reviewCount').textContent = "".concat(queue.length, " left");
@@ -11582,75 +11684,6 @@ function revealCard() {
   document.getElementById('fcButtons').classList.remove('hidden');
   document.getElementById('fcRevealWrap').classList.add('hidden');
   document.getElementById('fcTapHint').classList.add('hidden');
-}
-function applyCardRating(w, rating, today, isPracticeAhead) {
-  w.lastSeen = today;
-  w.reviewCount = (w.reviewCount || 0) + 1;
-  if (rating === 'again') {
-    w.lapses = (w.lapses || 0) + 1;
-    w.lastLapseAt = today;
-    w.easeFactor = Math.max(1.3, +((Number(w.easeFactor) || 2.5) - 0.2).toFixed(2));
-    w.interval = 0;
-    w.lastReviewed = '';
-    w.nextReview = today;
-    if (w.status === 'known') {
-      var learningCount = activeWords().filter(function (x) {
-        return x.status === 'learning' && x.id !== w.id;
-      }).length;
-      if (learningCount >= cfg.learningCap) {
-        // Learning queue is full: keep it Known (no extra slot) but restart its interval from 1 day
-        touchWord(w);
-        return 'again_kept_known';
-      }
-    }
-    stampLearningStart(w, today);
-    w.reps = 0;
-    w.status = 'learning';
-    w.graduatedAt = '';
-    touchWord(w);
-    return 'again';
-  }
-  if (rating === 'graduate') {
-    w.status = 'known';
-    w.reps = Math.max(w.reps || 0, cfg.gradReps);
-    w.interval = Math.max(w.interval || 0, (w.lapses || 0) >= 3 ? 4 : 7);
-    w.nextReview = addDays(today, w.interval);
-    w.lastReviewed = today;
-    w.graduatedAt = w.graduatedAt || today;
-    stampGraduation(w, today);
-    touchWord(w);
-    return 'graduated';
-  }
-  if (w.status === 'learning') {
-    if (w.lastReviewed !== today) {
-      w.reps = (w.reps || 0) + 1;
-      w.lastReviewed = today;
-    }
-    if (w.reps >= cfg.gradReps) {
-      w.status = 'known';
-      w.interval = (w.lapses || 0) >= 3 ? 2 : 3;
-      w.nextReview = addDays(today, w.interval);
-      w.graduatedAt = today;
-      stampGraduation(w, today);
-      touchWord(w);
-      return 'graduated';
-    }
-    w.interval = 1;
-    w.nextReview = addDays(today, 1);
-    touchWord(w);
-    return 'learning_step';
-  }
-  if (w.lastReviewed !== today) {
-    w.reps = (w.reps || 0) + 1;
-    w.easeFactor = Math.min(3.0, +((Number(w.easeFactor) || 2.5) + 0.05).toFixed(2));
-    w.interval = computeNextSm2Interval(w);
-    w.nextReview = addDays(today, w.interval);
-    w.lastReviewed = today;
-    touchWord(w);
-    return 'known_advanced';
-  }
-  touchWord(w);
-  return isPracticeAhead ? 'known_practiced_same_day' : 'known_same_day';
 }
 function rateCard(rating) {
   if (!currentReviewCard || !isCardFlipped) return;

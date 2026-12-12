@@ -4,8 +4,11 @@
 --     LEARNING; tap the same word again to cycle); Not this word, the sentence's translation, KOReader's dictionary
 --   • long press a word: the same popup (instead of KOReader's highlight menu, only in RusReader stories)
 --   • turning the page makes the NEW words you did not tap KNOWN; "Finished: open the next story" at the end
+--   • flashcards: warm-up cards at the start of each story, the story's words and all due cards at the end, and
+--     "Flashcards" in the RusReader tab (graded on the website with the Flashcards page's own rules)
 -- It has its own tab in KOReader's top menu bar, with the website's settings (synced both ways).
--- Changes are saved on the Kindle at once (works offline) and go to the cloud outbox when Wi-Fi is on.
+-- Changes are saved on the Kindle at once (works offline) and go to the cloud outbox when Wi-Fi is on: by themselves
+-- a minute after your last change, when you close a story or finish flashcards, and with Sync now.
 -- Every failure shows an error code (rr_errors.lua) and is written, with timings, to koreader/rusreader/rusreader.log.
 -- Speed: nothing is loaded until RusReader is used; a sync downloads only the docs that changed; each change is
 -- appended to a small file instead of rewriting everything.
@@ -40,6 +43,7 @@ local LOG_PATH = DATA_DIR .. "/rusreader.log"
 local EVENTS_PATH = DATA_DIR .. "/events.jsonl"
 local ICONS_DIR = DataStorage:getDataDir() .. "/icons"
 local AUTO_SYNC_SECONDS = 10 * 60
+local SEND_AFTER_SECONDS = 60      -- changes go to the cloud this long after the last one (when Wi-Fi is on)
 local JOB_FIRST_POLL = 5           -- after "Make a story now": first look at the GitHub job after 5 s,
 local JOB_POLL_SECONDS = 10        -- then every 10 s (only while Wi-Fi is on)
 local JOB_TIMEOUT = 30 * 60        -- give up watching after 30 minutes
@@ -152,8 +156,10 @@ local function save_local()
 end
 
 -- One line per change: appending is instant however many changes are waiting
+local send_soon   -- defined with the cloud code below
 local function append_events(list)
     if not list or #list == 0 then return true end
+    if send_soon then pcall(send_soon) end
     local lines = {}
     for _i, ev in ipairs(list) do
         local s = Deps.json_encode(ev)
@@ -181,10 +187,12 @@ end
 local function save_words()
     local t0 = now_ms()
     local words = {}
-    for k, w in pairs(S.st.words) do words[k] = { w.s, w.m or "" } end
+    for k, w in pairs(S.st.words) do
+        if w.n or w.r or w.lr or w.iv or w.lp or w.ef or w.x then words[k] = w else words[k] = { w.s, w.m or "" } end
+    end
     local applied = {}
     for id in pairs(S.st.applied) do applied[#applied + 1] = id end
-    save_json(DATA_DIR .. "/words.json", { v = 2, stamp = S.st.stamps.data, words = words, applied = applied, rules = S.st.rules })
+    save_json(DATA_DIR .. "/words.json", { v = 3, stamp = S.st.stamps.data, words = words, applied = applied, rules = S.st.rules })
     info("saved the word list copy in", since(t0))
 end
 
@@ -222,12 +230,14 @@ local function ensure()
         local w = load_json(DATA_DIR .. "/words.json") or {}
         if type(w.words) == "table" then
             for k, v in pairs(w.words) do
-                if type(v) == "table" then S.st.words[k] = { s = v[1], m = v[2] } end
+                if type(v) == "table" then
+                    if v.s then S.st.words[k] = v else S.st.words[k] = { s = v[1], m = v[2] } end
+                end
             end
         end
         for _i, id in ipairs(type(w.applied) == "table" and w.applied or {}) do S.st.applied[id] = true end
         S.st.rules = type(w.rules) == "table" and w.rules or {}
-        S.st.stamps.data = w.v == 2 and w.stamp or nil
+        S.st.stamps.data = w.v == 3 and w.stamp or nil   -- 0.6 kept no flashcard fields: download the list again
         local r = load_json(DATA_DIR .. "/reader.json")
         if type(r) == "table" then
             local doc = r.v == 2 and r.doc or r
@@ -263,7 +273,7 @@ local function write_story(story)
     local t0 = now_ms()
     local others = 0
     for _i, s in ipairs(Core.unread(S.st)) do if s.id ~= story.id then others = others + 1 end end
-    local html = Core.story_html(S.st, story, { ready = others })
+    local html = Core.story_html(S.st, story, { ready = others, today = Core.today() })
     local ok = Deps.write_file(story_path(story), html)
     info(string.format("story page %s written: %d bytes in %s", story.id, #html, since(t0)))
     return ok
@@ -356,10 +366,27 @@ local function do_sync(opts)
     return res
 end
 
+-- Sends the outbox quietly a minute after the last change, if Wi-Fi is on (never turns Wi-Fi on, never asks)
+local send_pending = false
+send_soon = function()
+    if send_pending then return end
+    send_pending = true
+    UIManager:scheduleIn(SEND_AFTER_SECONDS, function()
+        send_pending = false
+        if not (S.token and online()) then return end
+        local pending = 0
+        for _i, ev in ipairs(S.st.events) do if not S.st.applied[ev.id] then pending = pending + 1 end end
+        if pending == 0 then return end
+        local ok, res, err = pcall(do_sync, { skip_words = true })
+        if not ok then warn("quiet send failed:", tostring(res))
+        elseif not res then warn("quiet send failed:", Errors.line(err)) end
+    end)
+end
+
 -- ---- top menu tab with its own icon ---------------------------------------------------------------------------
 local ICON_FALLBACK = "book.opened"
 local TAB_ITEMS = {
-    "rusreader_continue", "rusreader_stories", "rusreader_sync", "rusreader_make",
+    "rusreader_continue", "rusreader_stories", "rusreader_review", "rusreader_sync", "rusreader_make",
     "----------------------------",
     "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
     "----------------------------",
@@ -414,6 +441,9 @@ function RusReader:init()
     Dispatcher:registerAction("rusreader_sync", {
         category = "none", event = "RusReaderSync", title = _("RusReader: sync now"), general = true,
     })
+    Dispatcher:registerAction("rusreader_review", {
+        category = "none", event = "RusReaderReview", title = _("RusReader: flashcards"), general = true,
+    })
     self.ui.menu:registerToMainMenu(self)
     local doc = self.ui.document
     if doc and is_story_file(doc.file) then   -- ordinary books: nothing is loaded, no cost
@@ -430,7 +460,18 @@ function RusReader:init()
 end
 
 function RusReader:onRusReaderContinue() guarded("continue", function() self:continueReading() end)(); return true end
+function RusReader:onRusReaderReview() guarded("flashcards", function() self:reviewDue() end)(); return true end
 function RusReader:onRusReaderSync() guarded("sync", function() self:syncNow(false) end)(); return true end
+
+-- Leaving a story: send what changed now if Wi-Fi is on (quietly; it waits on the Kindle otherwise)
+function RusReader:onCloseDocument()
+    if not self.story or not S.loaded or not (S.token and online()) then return end
+    local pending = 0
+    for _i, ev in ipairs(S.st.events) do if not S.st.applied[ev.id] then pending = pending + 1 end end
+    if pending == 0 then return end
+    local ok, res, err = pcall(do_sync, { skip_words = true })
+    if not ok then warn("send on close failed:", tostring(res)) elseif not res then warn("send on close failed:", Errors.line(err)) end
+end
 
 function RusReader:onReaderReady()
     if S.redraw_t0 then
@@ -478,6 +519,8 @@ function RusReader:onStoryTap(ges)
     if not link then return false end
     guarded("tap", function()
         if link == "rr:next" then return self:finishStory() end
+        if link == "rr:cards:start" or link == "rr:cards:end" then return self:storyCards(link == "rr:cards:end") end
+        if link == "rr:cards:due" then return self:reviewDue() end
         local n = tonumber(link:match("^rr:(%d+)$"))
         if n then self:onWord(n) end
     end)()
@@ -739,6 +782,120 @@ function RusReader:storyList()
     rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
     dlg = ButtonDialog:new{ title = _("RusReader stories"), title_align = "center", buttons = rows }
     UIManager:show(dlg)
+end
+
+-- ---- flashcards ------------------------------------------------------------------------------------------
+-- One card at a time: the front (the word, and in a story the sentence it is in), then the answer with
+-- Again / Good / Easy for words you are learning or know, or Learn it / I know it for words that are new.
+-- "Again" brings the card back at the end of the session. Answers go to the outbox like every other change.
+function RusReader:runCards(cards, title, after)
+    ensure()
+    if #cards == 0 then
+        say(_("No flashcards here right now."))
+        if after then after() end
+        return
+    end
+    local queue, i, done, again = {}, 0, 0, 0
+    for _k, c in ipairs(cards) do queue[#queue + 1] = c end
+    local today = Core.today()
+    local story = self.story
+    local function finish(stopped)
+        if S.dirty and self.story then S.dirty = false; self:redraw() end
+        info(string.format("flashcards (%s): %d answered, %d again%s", title, done, again, stopped and ", stopped" or ""))
+        if done > 0 then
+            say(string.format(_("%d flashcards done."), done) .. (again > 0 and ("\n" .. string.format(_("%d to look at again later."), again)) or ""), 3)
+            if send_soon then pcall(send_soon) end
+        end
+        if after then after() end
+    end
+    local show_front
+    local function answer(c)
+        local lemma = c.lemma
+        local meaning = Core.meaning_of(S.st, c.story, lemma)
+        local w = Core.srs_of(S.st, lemma)
+        local text = lemma .. "\n\n" .. (meaning ~= "" and meaning or _("(no translation yet)"))
+        if c.context then text = text .. "\n\n" .. c.context end
+        if w.x and w.x ~= "" and not c.context then text = text .. "\n\n" .. w.x end
+        local dlg
+        local function next_card() UIManager:close(dlg); show_front() end
+        local rows
+        if Core.reviewable(S.st, lemma) then
+            local function grade(g)
+                return guarded("flashcard", function()
+                    local outcome, ev = Core.review(S.st, clock, lemma, g, today)
+                    if ev then append_events({ ev }); S.dirty = true end
+                    done = done + 1
+                    if g == "again" then again = again + 1; if not c.again then c.again = true; queue[#queue + 1] = c end end
+                    info("flashcard:", lemma, g, "->", tostring(outcome))
+                    next_card()
+                end)
+            end
+            local learn = w.s == "learning"
+            rows = { {
+                { text = _("Again"), callback = grade("again") },
+                { text = _("Good"), callback = grade("good") },
+                { text = learn and _("I know it now") or _("Easy"), callback = grade("graduate") },
+            } }
+        else
+            local function to(target)
+                return guarded("flashcard", function()
+                    if target then
+                        local changed, ev = Core.set_status(S.st, clock, lemma, target, meaning, c.story, nil)
+                        if changed then append_events({ ev }); S.dirty = true end
+                        if c.story then S.touched[c.story.id] = S.touched[c.story.id] or {}; S.touched[c.story.id][lemma] = true end
+                    end
+                    done = done + 1
+                    next_card()
+                end)
+            end
+            local st = Core.status_of(S.st, lemma, c.story, nil)
+            rows = { {
+                { text = (st == "learning" and "✓ " or "") .. _("Learn it"), callback = to("learning") },
+                { text = _("I know it"), callback = to("known") },
+                { text = _("Skip"), callback = to(nil) },
+            } }
+        end
+        rows[#rows + 1] = { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } }
+        dlg = ButtonDialog:new{ title = text, title_align = "center", buttons = rows }
+        UIManager:show(dlg)
+    end
+    show_front = function()
+        i = i + 1
+        local c = queue[i]
+        if not c then return finish(false) end
+        local text = string.format("%s · %d / %d", title, math.min(i, #cards), #cards) .. "\n\n" .. c.lemma
+        if c.context then text = text .. "\n\n" .. c.context end
+        local dlg
+        dlg = ButtonDialog:new{
+            title = text,
+            title_align = "center",
+            buttons = {
+                { { text = _("Show the answer"), callback = guarded("flashcard", function() UIManager:close(dlg); answer(c) end) } },
+                { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
+            },
+        }
+        UIManager:show(dlg)
+    end
+    show_front()
+end
+
+-- The words of the story on screen: its learning words, then its new ones (with the sentence they are in)
+function RusReader:storyCards(at_end)
+    local story = self.story
+    if not story then return end
+    local list = Core.story_cards(S.st, story)
+    local cards = {}
+    for _i, l in ipairs(list) do cards[#cards + 1] = { lemma = l, story = story, context = Core.story_context(S.st, story, l) } end
+    self:runCards(cards, at_end and _("This story's words") or _("Warm-up"))
+end
+
+-- Every card due today (the Flashcards page's queue)
+function RusReader:reviewDue()
+    ensure()
+    local cards = {}
+    for _i, d in ipairs(Core.due_cards(S.st, Core.today())) do cards[#cards + 1] = { lemma = d.lemma } end
+    if #cards == 0 then return say(_("No flashcards are due today. Well done!")) end
+    self:runCards(cards, _("Flashcards"))
 end
 
 -- ---- PIN, sync, making stories ----------------------------------------------------------------------------
@@ -1127,6 +1284,13 @@ function RusReader:menuItems()
     return {
         rusreader_continue = { text = _("Continue reading"), callback = guarded("continue", function() self:continueReading() end) },
         rusreader_stories = { text = _("Stories"), callback = guarded("stories", function() self:storyList() end) },
+        rusreader_review = {
+            text_func = function()
+                if not S.loaded then return _("Flashcards") end
+                return string.format(_("Flashcards (%d due)"), #Core.due_cards(S.st, Core.today()))
+            end,
+            callback = guarded("flashcards", function() self:reviewDue() end),
+        },
         rusreader_sync = { text = _("Sync now"), callback = guarded("sync", function() self:syncNow(false) end) },
         rusreader_make = {
             text_func = function() return S.job and _("Story is being made: show progress") or _("Make a story now") end,

@@ -526,18 +526,44 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     cfg.rulesTs.promptTopic = '2026-12-12T05:00:00.000Z';
     cfg.promptTopic = 'here';
     cfg.rulesSeen.promptTopic = 'here';
+    const later = s => new Date(Date.now() + 60e3 + s * 1000).toISOString();   // after the settings stamped just now
+    const kr1At = later(0);
     const r = applyKindleBox([
-      { id: 'kr1', k: 'r', at: '2026-12-12T06:00:00.000Z', key: 'storyLengthWords', v: 700 },
+      { id: 'kr1', k: 'r', at: kr1At, key: 'storyLengthWords', v: 700 },
       { id: 'kr2', k: 'r', at: '2026-12-12T04:00:00.000Z', key: 'promptTopic', v: 'kindle' },
-      { id: 'kr3', k: 'r', at: '2026-12-12T06:00:01.000Z', key: 'readerAutoKnown', v: false },
-      { id: 'kr4', k: 'r', at: '2026-12-12T06:00:02.000Z', key: 'language', v: 'de' }
+      { id: 'kr3', k: 'r', at: later(1), key: 'readerAutoKnown', v: false },
+      { id: 'kr4', k: 'r', at: later(2), key: 'language', v: 'de' }
     ]);
     const payload = buildDataPayload();
     return { r, len: cfg.storyLengthWords, topic: cfg.promptTopic, auto: payload.rules.readerAutoKnown,
-      ts: payload.rulesTs.storyLengthWords, lang: cfg.language, applied: !!payload.kindleApplied.kr4 };
+      ts: payload.rulesTs.storyLengthWords === kr1At, lang: cfg.language, applied: !!payload.kindleApplied.kr4 };
   });
-  ok(kr.r.rules === 2 && kr.len === 700 && kr.topic === 'here' && kr.auto === false && kr.ts === '2026-12-12T06:00:00.000Z' && kr.lang !== 'de' && kr.applied,
+  ok(kr.r.rules === 2 && kr.len === 700 && kr.topic === 'here' && kr.auto === false && kr.ts === true && kr.lang !== 'de' && kr.applied,
     'Kindle settings: newer changes taken with their time, older ones lose, unknown keys ignored', JSON.stringify(kr));
+
+  // Kindle flashcards ('v' events): graded with the Flashcards page's own rules, once; a later review here wins
+  const kv = await p.evaluate(() => {
+    const live = words.filter(w => !w.deleted && w.word);
+    const lw = live.find(w => w.status === 'learning') || live[0];
+    lw.status = 'learning'; lw.reps = 0; lw.lastReviewed = '2026-12-10'; lw.nextReview = '2026-12-11';
+    const kw = live.find(w => w.status === 'known' && w !== lw) || live[1];
+    kw.status = 'known'; kw.interval = 3; kw.easeFactor = 2.5; kw.lastReviewed = '2026-12-13'; kw.nextReview = '2026-12-16';
+    const nw = live.find(w => w.status === 'new' && w !== lw && w !== kw);
+    invalidateLexIndex();
+    const ev = [
+      { id: 'kv1', k: 'v', at: '2026-12-12T09:00:00.000Z', day: '2026-12-12', l: normForm(lw.word), g: 'good' },
+      { id: 'kv2', k: 'v', at: '2026-12-12T09:00:01.000Z', day: '2026-12-12', l: normForm(kw.word), g: 'again' },
+      { id: 'kv3', k: 'v', at: '2026-12-12T09:00:02.000Z', day: '2026-12-12', l: normForm(nw.word), g: 'good' },
+      { id: 'kv4', k: 'v', at: '2026-12-12T09:00:03.000Z', day: '2026-12-12', l: normForm(lw.word), g: 'bogus' }
+    ];
+    const r1 = applyKindleBox(ev);
+    const r2 = applyKindleBox(ev);
+    return { r1, r2, lReps: lw.reps, lNext: lw.nextReview, lLast: lw.lastReviewed, kStatus: kw.status, kIv: kw.interval, nStatus: nw.status,
+      applied: ['kv1', 'kv2', 'kv3', 'kv4'].every(id => !!kindleApplied()[id]) };
+  });
+  ok(kv.r1.count === 4 && kv.r1.reviews === 1 && kv.r2.count === 0 && kv.lReps === 1 && kv.lNext === '2026-12-13' && kv.lLast === '2026-12-12' &&
+     kv.kStatus === 'known' && kv.kIv === 3 && kv.nStatus === 'new' && kv.applied,
+    'Kindle flashcards: a review is graded once with the same rules; a later review here wins; new words and bad grades are skipped', JSON.stringify(kv));
 
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   // ---- A model that refuses the cache parameters (run last: it generates another story)

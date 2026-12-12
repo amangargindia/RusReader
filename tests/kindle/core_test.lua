@@ -308,6 +308,59 @@ ok(stage({ found = true, status = "in_progress", step = "x", progress = { stage 
 ok(stage({ found = true, status = "in_progress", step = "Install Playwright", progress = { stage = "old", ended = true } }).text == "Installing the tools", "job progress: a finished report is not shown as current")
 ok(Core.clock_text(155) == "2:35" and Core.clock_text(-3) == "0:00", "elapsed time text")
 
+-- ---- flashcards (review.js applyCardRating, ported) ----
+do
+    local today = "2026-12-12"
+    ok(Core.add_days(today, 1) == "2026-12-13" and Core.add_days("2026-12-31", 1) == "2027-01-01" and Core.add_days(today, 0) == today, "add_days")
+    local w = { s = "learning", r = 1, lr = "2026-12-11" }
+    ok(Core.apply_rating(w, "good", today, 3) == "learning_step" and w.r == 2 and w.n == "2026-12-13" and w.iv == 1, "learning + good: one more day, back tomorrow")
+    ok(Core.apply_rating(w, "good", today, 3) == "learning_step" and w.r == 2, "the same day counts once")
+    w.lr = "2026-12-11"
+    ok(Core.apply_rating(w, "good", today, 3) == "graduated" and w.s == "known" and w.iv == 3 and w.n == "2026-12-15", "learning: the last day graduates (3 days)")
+    local k = { s = "known", iv = 3, ef = 2.5, r = 3, lr = "2026-12-01" }
+    ok(Core.apply_rating(k, "good", today, 3) == "known_advanced" and k.iv == 8 and k.ef == 2.55 and k.n == "2026-12-20", "known + good: interval × ease", k.iv .. " " .. k.ef)
+    ok(Core.apply_rating(k, "again", today, 3) == "again" and k.s == "learning" and k.lp == 1 and k.n == today and k.ef == 2.35, "again: back to learning, ease down")
+    local g = { s = "learning" }
+    ok(Core.apply_rating(g, "graduate", today, 3) == "graduated" and g.s == "known" and g.iv == 7, "I know it now: known for a week")
+
+    local fst = Core.new_state()
+    fst.words = {
+        ["кот"] = { s = "learning", m = "cat", n = "2026-12-10" },
+        ["дом"] = { s = "known", m = "house", n = "2026-12-12", iv = 3, ef = 2.5, lr = "2026-12-09" },
+        ["лес"] = { s = "known", m = "forest", n = "2027-01-01" },
+        ["мир"] = { s = "dont_know", m = "world" },
+        ["сад"] = { s = "new", m = "garden" },
+    }
+    Core.rebuild_overlay(fst)
+    local due = Core.due_cards(fst, today)
+    ok(#due == 2 and due[1].lemma == "кот" and due[2].lemma == "дом", "due cards: learning first, not-yet-due and queued words left out", #due)
+    local fn = 0
+    local fc = { now = function() return "2026-12-12T09:00:00.000Z" end, id = function() fn = fn + 1; return "v" .. fn end }
+    local out, ev = Core.review(fst, fc, "дом", "good", today)
+    ok(out == "known_advanced" and ev.k == "v" and ev.g == "good" and ev.day == today and ev.p == nil, "a review is an outbox event")
+    ok(#Core.due_cards(fst, today) == 1, "an answered card leaves today's list")
+    local _o, ev2 = Core.review(fst, fc, "лес", "good", today)
+    ok(ev2.p == 1, "a card that was not due yet is marked as practice")
+    ok(Core.review(fst, fc, "мир", "good", today) == nil and not Core.reviewable(fst, "мир") and not Core.reviewable(fst, "сад"), "queued and new words are not reviewed (Learn it / I know it instead)")
+    Core.rebuild_overlay(fst)
+    ok(#Core.due_cards(fst, today) == 1 and Core.srs_of(fst, "дом").n == "2026-12-20", "replaying the outbox gives the same cards")
+    fst.applied[ev.id] = true
+    Core.rebuild_overlay(fst)
+    ok(#Core.due_cards(fst, today) == 2, "once the website applied a review, its own word list counts")
+    Core.set_status(fst, fc, "сад", "known", "garden")
+    ok(Core.srs_of(fst, "сад").n == "2026-12-19" and #Core.due_cards(fst, today) == 2, "a word made known is due in a week, like on the website")
+    Core.set_status(fst, fc, "кот", "new", "cat")
+    ok(#Core.due_cards(fst, today) == 1, "a word set back to new is no card")
+end
+
+-- the story's cards and its links
+local cards, nl, nn = Core.story_cards(st, story)
+ok(#cards == nl + nn and nl >= 1 and nn >= 1, "story cards: its learning words then its new words", #cards)
+ok(Core.story_context(st, story, "книга") == "Иван взял «книгу».", "the card shows the sentence, the word marked", Core.story_context(st, story, "книга"))
+local h2 = Core.story_html(st, story, { today = "2026-12-12", due = 3 })
+ok(h2:find('href="rr:cards:start"', 1, true) and h2:find('href="rr:cards:end"', 1, true) and h2:find("Review all due flashcards (3)", 1, true), "the book has flashcards at the start and the end")
+ok(h2:find("rr:cards:start", 1, true) < h2:find('href="rr:1"', 1, true) and h2:find("rr:cards:end", 1, true) > h2:find("Words in this story", 1, true), "warm-up before the story, the rest after it")
+
 -- ---- error messages ----
 local Errors = dofile("kindle/rusreader.koplugin/rr_errors.lua")
 ok(Errors.network("timeout").code == "RR-NET-02" and Errors.network("closed").code == "RR-NET-01", "errors: network")

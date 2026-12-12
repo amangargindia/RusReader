@@ -310,6 +310,38 @@ ok(table.concat(auto, ",") == "видеть>known", "turning the page: the untap
 rd:onPageUpdate(1)
 ok(#outbox() == #events, "going back a page changes nothing")
 
+-- ---- flashcards in the book: warm-up at the start, the story's words and the due cards at the end ----
+ok(read(opened[1]):find('href="rr:cards:start"', 1, true) and read(opened[1]):find('href="rr:cards:end"', 1, true), "the story page has flashcard links at the start and the end")
+local before_cards = #outbox()
+link_at[40] = "rr:cards:start"
+tapz.handler({ pos = { x = 40, y = 1 } })
+local front = last()
+ok(front.title and front.title:find("Warm-up", 1, true) and front.title:find("книга", 1, true) and front.title:find("«книгу»", 1, true), "the first warm-up card: a learning word with its sentence", front.title)
+find_button(front, "Show the answer").callback()
+local back = last()
+ok(back.title:find("book", 1, true) and find_button(back, "Again") and find_button(back, "I know it now"), "the answer: meaning and Again / Good / I know it now")
+find_button(back, "Good").callback()
+local card2 = last()
+ok(card2.title:find("2 /", 1, true), "Good moves on to the next card", card2.title)
+find_button(card2, "Show the answer").callback()
+ok(find_button(last(), "Learn it") and find_button(last(), "I know it"), "a new word's card offers Learn it / I know it")
+find_button(last(), "Learn it").callback()
+find_button(last(), "Stop").callback()
+local cev = {}
+for i = before_cards + 1, #outbox() do local e = outbox()[i]; cev[#cev + 1] = e.k .. ":" .. e.l .. ":" .. tostring(e.g or e.to) end
+ok(table.concat(cev, ","):find("v:книга:good", 1, true) and #cev == 2, "the answers are in the outbox (a review and a status)", table.concat(cev, ","))
+ok(last().text and last().text:find("2 flashcards done", 1, true), "a short summary at the end", last().text)
+local quiet_send
+for _, sc in ipairs(scheduled) do if sc.sec == 60 then quiet_send = sc.fn end end
+ok(quiet_send ~= nil, "changes are sent by themselves a minute later")
+local kb_before = docs.kobox and #docs.kobox.ev or 0
+quiet_send()
+ok(docs.kobox and #docs.kobox.ev > kb_before, "the quiet send put the changes in the cloud outbox", docs.kobox and #docs.kobox.ev)
+local due_text = items.rusreader_review.text_func()
+ok(due_text:find("Flashcards (", 1, true) and due_text:find("due)", 1, true), "the tab shows how many cards are due", due_text)
+items.rusreader_review.callback()
+ok(last().title and (last().title:find("Flashcards", 1, true) or last().text), "Flashcards in the tab starts the due cards")
+
 -- finish → next story; the outbox reaches the cloud without downloading the word list again
 local downloads = data_downloads
 link_at[30] = "rr:next"

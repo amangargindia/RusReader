@@ -178,6 +178,8 @@ function Core.word_index(content)
         for i, k in ipairs(packed.k) do if type(k) == "string" then col[k] = i end end
     end
     local cw, cs, cm, cd, cr, cid = col.word, col.status, col.meaning, col.deleted, col.rank, col.id
+    -- flashcard fields (review.js), kept only for words you review: learning and known
+    local SRS = { n = col.nextReview, r = col.reps, lr = col.lastReviewed, iv = col.interval, lp = col.lapses, ef = col.easeFactor, x = col.exampleSentence }
     if not cw then return idx, 0 end
     for _i, row in ipairs(packed.rows) do
         if type(row) == "table" then
@@ -190,7 +192,17 @@ function Core.word_index(content)
                 local p = (status == "new" and 1 or 0) * 1e7 + (rank or 1e6)
                 if not idx[key] or p < prio[key] then
                     if not idx[key] then count = count + 1 end
-                    idx[key] = { s = status, m = cm and str(row[cm]) or "", id = cid and str(row[cid]) or nil }
+                    local e = { s = status, m = cm and str(row[cm]) or "", id = cid and str(row[cid]) or nil }
+                    if status == "learning" or status == "known" then
+                        for f, c in pairs(SRS) do
+                            local v = row[c]
+                            if f == "x" then v = str(v); if v then v = v:sub(1, 240) end
+                            elseif f == "n" or f == "lr" then v = str(v)
+                            else v = tonumber(v) end
+                            if v ~= nil and v ~= "" then e[f] = v end
+                        end
+                    end
+                    idx[key] = e
                     prio[key] = p
                 end
             end
@@ -210,12 +222,20 @@ end
 
 -- What your own not-yet-applied changes look like on top of the cloud copy
 function Core.rebuild_overlay(st)
-    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning, st.ov_rules = {}, {}, {}, {}, {}
+    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning, st.ov_rules, st.ov_srs = {}, {}, {}, {}, {}, {}
     table.sort(st.events, function(a, b) return (a.at or "") < (b.at or "") end)
     for _i, ev in ipairs(st.events) do
         if ev.k == "s" and not st.applied[ev.id] then
+            st.ov_srs[ev.l] = Core.srs_after_status(Core.srs_of(st, ev.l), ev.to, Core.event_day(ev), Core.setting(st, "gradReps"))
             st.ov_status[ev.l] = ev.to
             if ev.m and ev.m ~= "" then st.ov_meaning[ev.l] = ev.m end
+        elseif ev.k == "v" and not st.applied[ev.id] then
+            local w = Core.srs_of(st, ev.l)
+            if w.s == "learning" or w.s == "known" then
+                Core.apply_rating(w, ev.g, Core.event_day(ev), Core.setting(st, "gradReps"))
+                st.ov_srs[ev.l] = w
+                st.ov_status[ev.l] = w.s
+            end
         elseif ev.k == "f" then
             st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
         elseif ev.k == "d" then
@@ -308,6 +328,7 @@ end
 local function push(st, ev)
     st.events[#st.events + 1] = ev
     if ev.k == "s" then
+        st.ov_srs[ev.l] = Core.srs_after_status(Core.srs_of(st, ev.l), ev.to, Core.event_day(ev), Core.setting(st, "gradReps"))
         st.ov_status[ev.l] = ev.to
         if ev.m and ev.m ~= "" then st.ov_meaning[ev.l] = ev.m end
     elseif ev.k == "f" then st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
@@ -409,6 +430,8 @@ p.info { font-size: 0.8em; margin-bottom: 1.2em; }
 li { margin-bottom: 0.3em; }
 p.next { margin-top: 1.5em; font-weight: bold; }
 p.next span { border-bottom: 2px solid black; }
+p.cards { margin-top: 1.2em; font-weight: bold; }
+p.cards span { border-bottom: 1px solid black; }
 ]]
 
 -- The story as one HTML page. opts.ready = how many other stories are ready.
@@ -426,6 +449,10 @@ function Core.story_html(st, story, opts)
     if pct then info[#info + 1] = "made for you at " .. string.format("%g", pct) .. "% known" end
     if opts.ready then info[#info + 1] = opts.ready .. (opts.ready == 1 and " more story ready" or " more stories ready") end
     html[#html + 1] = "<h1>" .. esc(story.title or "Story") .. "</h1><p class=\"info\">" .. esc(table.concat(info, " · ")) .. "</p>"
+    if #learning + #fresh > 0 then
+        html[#html + 1] = '<p class="cards"><a href="rr:cards:start"><span>Warm-up flashcards: ' .. #learning ..
+            " learning, " .. #fresh .. (#fresh == 1 and " new word" or " new words") .. " &#187;</span></a></p>"
+    end
 
     -- token numbers follow Core.story_tokens: sentences in order, words in order
     local first = {}
@@ -479,6 +506,14 @@ function Core.story_html(st, story, opts)
         for i = 1, math.min(6, #story.sum) do html[#html + 1] = "<li>" .. esc(story.sum[i]) .. "</li>" end
         html[#html + 1] = "</ul>"
     end
+    if #learning + #fresh > 0 then
+        html[#html + 1] = '<p class="cards"><a href="rr:cards:end"><span>Flashcards: the words of this story (' ..
+            (#learning + #fresh) .. ') &#187;</span></a></p>'
+    end
+    local due = opts.due or #Core.due_cards(st, opts.today or Core.today())
+    if due > 0 then
+        html[#html + 1] = '<p class="cards"><a href="rr:cards:due"><span>Review all due flashcards (' .. due .. ') &#187;</span></a></p>'
+    end
     html[#html + 1] = '<p class="next"><a href="rr:next"><span>Finished: open the next story &#187;</span></a></p>'
     html[#html + 1] = "</body></html>\n"
     return table.concat(html)
@@ -529,6 +564,165 @@ function Core.token_for_form(story, form)
     local f = Core.norm(form)
     for i, t in ipairs(Core.story_tokens(story)) do if Core.norm(t.form) == f then return i end end
     return nil
+end
+
+-- ---- flashcards (the website's review.js, applyCardRating) --------------------------------------------------------
+-- A review on the Kindle is an outbox event { k = "v", l = dictionary word, g = "again" | "good" | "graduate",
+-- day = the Kindle's date, p = 1 when the card was not due yet }. The website grades it with its own
+-- applyCardRating (sync.js applyKindleBox); the Kindle works out the same result for itself meanwhile, so a card
+-- you answered leaves the due list at once.
+function Core.today(t) return os.date("%Y-%m-%d", t or os.time()) end
+
+function Core.add_days(day, n)
+    local e = Core.iso_epoch(tostring(day) .. "T12:00:00Z")
+    if not e then return day end
+    return os.date("!%Y-%m-%d", e + math.floor(n or 0) * 86400)
+end
+
+function Core.event_day(ev)
+    local d = type(ev.day) == "string" and ev.day:match("^%d%d%d%d%-%d%d%-%d%d$") and ev.day or nil
+    return d or tostring(ev.at or ""):sub(1, 10)
+end
+
+local function round2(x) return math.floor(x * 100 + 0.5) / 100 end
+
+-- A word's flashcard state (a copy you may change): s = status as stored (learning, known, dont_know, new...),
+-- n = next review day, r = days recalled, lr = last review day, iv = interval, lp = lapses, ef = ease, x = example
+function Core.srs_of(st, lemma)
+    local src = (st.ov_srs and st.ov_srs[lemma]) or st.words[lemma] or { s = "new" }
+    local w = {}
+    for k, v in pairs(src) do w[k] = v end
+    w.s = w.s or "new"
+    return w
+end
+
+-- What a status change does to the card (setLemmaStatus in lemma.js)
+function Core.srs_after_status(w, to, today, grad)
+    if to == "known" then
+        w.s = "known"
+        w.r = math.max(tonumber(w.r) or 0, grad or 3)
+        w.iv = math.max(tonumber(w.iv) or 0, 7)
+        w.n = Core.add_days(today, w.iv)
+        w.lr = today
+    elseif to == "learning" then
+        if w.s ~= "learning" then w.s = "dont_know" end   -- the website queues it; it becomes a card when promoted
+    else
+        w.s = to == "ignored" and "ignored" or "new"
+        w.r, w.iv, w.n, w.lr = 0, 0, "", ""
+    end
+    return w
+end
+
+function Core.next_interval(w)
+    local cur = tonumber(w.iv) or 0
+    local ef = math.max(1.3, tonumber(w.ef) or 2.5)
+    if cur < 1 then return 1 end
+    if cur == 1 then return (tonumber(w.lp) or 0) >= 3 and 2 or 3 end
+    return math.max(cur + 1, math.min(365, math.floor(cur * ef + 0.5)))
+end
+
+-- applyCardRating in review.js (the learning cap is left to the website). Returns the outcome.
+function Core.apply_rating(w, rating, today, grad)
+    grad = grad or 3
+    local lp = tonumber(w.lp) or 0
+    if rating == "again" then
+        w.lp = lp + 1
+        w.ef = math.max(1.3, round2((tonumber(w.ef) or 2.5) - 0.2))
+        w.iv, w.lr, w.n, w.r, w.s = 0, "", today, 0, "learning"
+        return "again"
+    end
+    if rating == "graduate" then
+        w.s = "known"
+        w.r = math.max(tonumber(w.r) or 0, grad)
+        w.iv = math.max(tonumber(w.iv) or 0, lp >= 3 and 4 or 7)
+        w.n, w.lr = Core.add_days(today, w.iv), today
+        return "graduated"
+    end
+    if w.s == "learning" then
+        if w.lr ~= today then w.r = (tonumber(w.r) or 0) + 1; w.lr = today end
+        if w.r >= grad then
+            w.s = "known"
+            w.iv = lp >= 3 and 2 or 3
+            w.n = Core.add_days(today, w.iv)
+            return "graduated"
+        end
+        w.iv, w.n = 1, Core.add_days(today, 1)
+        return "learning_step"
+    end
+    if w.lr ~= today then
+        w.r = (tonumber(w.r) or 0) + 1
+        w.ef = math.min(3.0, round2((tonumber(w.ef) or 2.5) + 0.05))
+        w.iv = Core.next_interval(w)
+        w.n, w.lr = Core.add_days(today, w.iv), today
+        return "known_advanced"
+    end
+    return "known_same_day"
+end
+
+function Core.is_due(w, today)
+    if w.s ~= "learning" and w.s ~= "known" then return false end
+    return w.n == nil or w.n == "" or w.n <= today
+end
+
+-- Can this word be reviewed (Again / Good / Easy)? Otherwise its card offers Learn it / I know it.
+function Core.reviewable(st, lemma)
+    local s = Core.srs_of(st, lemma).s
+    return s == "learning" or s == "known"
+end
+
+-- Every card due today: learning words first, then the oldest due date
+function Core.due_cards(st, today)
+    local out, seen = {}, {}
+    local function consider(l)
+        if seen[l] then return end
+        seen[l] = true
+        local w = Core.srs_of(st, l)
+        if Core.is_due(w, today) then out[#out + 1] = { lemma = l, learning = w.s == "learning", n = w.n or "" } end
+    end
+    for l in pairs(st.words) do consider(l) end
+    for l in pairs(st.ov_srs or {}) do consider(l) end
+    table.sort(out, function(a, b)
+        if a.learning ~= b.learning then return a.learning end
+        if a.n ~= b.n then return a.n < b.n end
+        return a.lemma < b.lemma
+    end)
+    return out
+end
+
+-- The first sentence of the story with this dictionary word, the word between « »
+function Core.story_context(st, story, lemma)
+    if not story then return nil end
+    for _i, t in ipairs(Core.story_tokens(story)) do
+        if Core.lemma_of(st, story, t.form) == lemma then
+            local text = tostring((story.s[t.s] or {}).ru or "")
+            local a, b = text:find(t.form, 1, true)
+            if a then return text:sub(1, a - 1) .. "«" .. t.form .. "»" .. text:sub(b + 1) end
+            return text
+        end
+    end
+    return nil
+end
+
+-- The cards of a story: its learning words, then its new words (dictionary words, in story order)
+function Core.story_cards(st, story)
+    local learning, fresh = Core.story_word_lists(st, story)
+    local out = {}
+    for _i, l in ipairs(learning) do out[#out + 1] = l end
+    for _i, l in ipairs(fresh) do out[#out + 1] = l end
+    return out, #learning, #fresh
+end
+
+-- You answered a card. grade: again | good | graduate. Returns outcome, event.
+function Core.review(st, clock, lemma, grade, today)
+    local w = Core.srs_of(st, lemma)
+    if w.s ~= "learning" and w.s ~= "known" then return nil end
+    local due = Core.is_due(w, today)
+    local outcome = Core.apply_rating(w, grade, today, Core.setting(st, "gradReps"))
+    local ev = { id = clock.id(), k = "v", at = clock.now(), l = lemma, g = grade, day = today, p = (not due) and 1 or nil }
+    st.events[#st.events + 1] = ev
+    st.ov_srs[lemma] = w
+    st.ov_status[lemma] = w.s
+    return outcome, ev
 end
 
 -- ---- key vault ----------------------------------------------------------------------------------------------

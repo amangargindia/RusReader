@@ -18,7 +18,8 @@
 //          (it saves its stage every 8 s with POST { doc: "jobprogress", content } while it works)
 //   POST { doc: "tick" } + x-cron-secret -> called every 20 minutes by pg_cron (migration 20261212000000):
 //        starts the story job if fewer stories are ready than "Stories kept ready" or the daily Kindle story is
-//        due, and no job is running. GitHub's own schedule runs only every 6-14 hours, so this is the real clock.
+//        due, or the Kindle's outbox has changes your word list has not taken yet (the job applies them first),
+//        and no job is running. GitHub's own schedule runs only every 6-14 hours, so this is the real clock.
 //   POST { doc, content, baseUpdatedAt } -> { updatedAt }  or 409 { conflict: true } if another device wrote first
 //   POST { doc: "story", content }       -> { id }   saves one story + its word links (leximeter_stories, leximeter_story_words)
 //   GET  ?doc=stories                    -> { content: [stories, newest first] }
@@ -187,7 +188,7 @@ function zonedNow(timeZone: string) {
 async function tick() {
   const token = Deno.env.get("GITHUB_DISPATCH_TOKEN") || "";
   if (!token) return { ok: false, action: "none", reason: "GITHUB_DISPATCH_TOKEN is not set" };
-  const data = await db.from("leximeter_docs").select("rules:content->rules, daily:content->daily").eq("id", "data").maybeSingle();
+  const data = await db.from("leximeter_docs").select("rules:content->rules, daily:content->daily, applied:content->kindleApplied").eq("id", "data").maybeSingle();
   if (data.error) throw data.error;
   const reader = await db.from("leximeter_docs").select("stories:content->stories, done:content->done").eq("id", "reader").maybeSingle();
   if (reader.error) throw reader.error;
@@ -195,7 +196,15 @@ async function tick() {
   const daily = (data.data?.daily || {}) as Record<string, unknown>;
   const stories = Array.isArray(reader.data?.stories) ? reader.data!.stories as { id?: string }[] : [];
   const done = (reader.data?.done && typeof reader.data.done === "object" ? reader.data.done : {}) as Record<string, unknown>;
-  const unread = stories.filter((s) => s && s.id && !done[s.id]).length;
+  // The Kindle's outbox: changes not yet in your word list (only the story job or the website applies them), and
+  // stories finished on the Kindle (not in "done" until applied)
+  const box = await db.from("leximeter_docs").select("ev:content->ev").eq("id", "kobox").maybeSingle();
+  if (box.error) throw box.error;
+  const applied = (data.data?.applied && typeof data.data.applied === "object" ? data.data.applied : {}) as Record<string, unknown>;
+  const boxEv = (Array.isArray(box.data?.ev) ? box.data!.ev : []) as { id?: string; k?: string; sid?: string }[];
+  const kindlePending = boxEv.filter((e) => e && e.id && !applied[e.id]).length;
+  const kindleDone = new Set(boxEv.filter((e) => e && e.k === "d" && e.sid).map((e) => e.sid as string));
+  const unread = stories.filter((s) => s && s.id && !done[s.id] && !kindleDone.has(s.id)).length;
   const buffer = Math.max(1, Math.min(10, parseInt(String(rules.readerBuffer ?? 4), 10) || 4));
   let dailyDue = false;
   if (rules.dailyEnabled) {
@@ -203,8 +212,8 @@ async function tick() {
     const [h, m] = String(rules.dailyTime || "07:30").split(":").map((x) => parseInt(x, 10) || 0);
     dailyDue = !!now && String(daily.lastDate || "") !== now.date && now.min >= h * 60 + m;
   }
-  const info = { unread, buffer, dailyDue };
-  if (unread >= buffer && !dailyDue) return { ok: true, action: "none", ...info };
+  const info = { unread, buffer, dailyDue, kindlePending };
+  if (unread >= buffer && !dailyDue && !kindlePending) return { ok: true, action: "none", ...info };
   const runs = await recentRuns(token);
   if (runs === null) return { ok: false, action: "none", reason: "GitHub refused to list the story job's runs", ...info };
   if (runs.some((r) => ACTIVE.includes(r.status))) return { ok: true, action: "running", ...info };

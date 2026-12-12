@@ -359,7 +359,7 @@ function applyKindleRule(key, value, at) {
 
 // Applies Kindle events that no device has applied yet. Returns { words: n, reader: n, rules: n }.
 function applyKindleBox(events) {
-  const res = { words: 0, reader: 0, rules: 0 };
+  const res = { words: 0, reader: 0, rules: 0, reviews: 0 };
   const applied = kindleApplied();
   const list = (events || []).filter(e => e && typeof e === 'object' && e.id && e.at && !applied[e.id])
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -384,6 +384,25 @@ function applyKindleBox(events) {
       }
     } else if (e.k === 'r' && KINDLE_RULE_KEYS.indexOf(e.key) >= 0 && e.v !== undefined && e.v !== null) {
       if (applyKindleRule(e.key, e.v, at)) res.rules++;
+    } else if (e.k === 'v' && e.l && ['again', 'good', 'graduate'].indexOf(e.g) >= 0) {
+      // A flashcard answered on the Kindle: graded here with the same rules as the Flashcards page
+      const w = wordForLemma(e.l);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(String(e.day || '')) ? String(e.day) : at.slice(0, 10);
+      // a review here on a later day wins (the Kindle's answer is older news)
+      if (w && (w.status === 'learning' || w.status === 'known') && !(w.lastReviewed && w.lastReviewed > day)) {
+        withEventVia('kindle', () => {
+          const before = { status: w.status, interval: w.interval || 0 };
+          const outcome = applyCardRating(w, e.g, day, !!e.p);
+          logWordEvent(w, 'review', {
+            grade: e.g, outcome, from: before.status, to: w.status, intervalBefore: before.interval, interval: w.interval || 0,
+            ease: Number(w.easeFactor) || 2.5, lapses: w.lapses || 0, reps: w.reps || 0, practice: e.p ? 1 : 0
+          });
+          bumpActivity('reviews');
+          if (e.g === 'again') bumpActivity('again');
+          if (outcome === 'graduated') refillLearningQueueFromDontKnow();
+        });
+        res.reviews++;
+      }
     } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
       if (!readerDoc.done[e.sid]) {
         readerDoc.done[e.sid] = at;
@@ -398,7 +417,7 @@ function applyKindleBox(events) {
       pruneReaderDoc(readerDoc);
       touchReaderDoc();
     }
-    console.log(`[kobox] applied ${list.length} Kindle events (${res.words} word statuses, ${res.reader} story changes, ${res.rules} settings)`);
+    console.log(`[kobox] applied ${list.length} Kindle events (${res.words} word statuses, ${res.reviews} flashcard reviews, ${res.reader} story changes, ${res.rules} settings)`);
   }
   res.count = list.length;
   return res;
