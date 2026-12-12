@@ -94,7 +94,7 @@ local function enc(v, out)
             for _, k in ipairs(keys) do
                 if not first then out[#out + 1] = "," end
                 first = false
-                enc(k, out); out[#out + 1] = ":"; enc(v[k] ~= nil and v[k] or v[tonumber(k)], out)
+                enc(k, out); out[#out + 1] = ":"; local x = v[k]; if x == nil then x = v[tonumber(k)] end; enc(x, out)
             end
             out[#out + 1] = "}"
         end

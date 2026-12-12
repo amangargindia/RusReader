@@ -7,16 +7,17 @@ A Russian reading app built on comprehensible input, LingQ-style: **open it and 
 
 ## Kindle plugin (KOReader)
 
-A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.2 is the reader: tap or long press a word for its meaning and status, untapped words become known when you turn the page, PIN unlock, sync through its own outbox (`kobox`), cloud update button.
+A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.3: tap or long press a word for its meaning and status, untapped words become known when you turn the page, its own tab in KOReader's menu bar with the website's settings (synced both ways), Make a story now, error codes and detailed logs, PIN unlock, sync through its own outbox (`kobox`), cloud update button.
 
 ## Setup: GitHub secrets and Actions (do this once)
 
 1. **Add the repository secret `VAULT_PIN`** (repo → Settings → Secrets and variables → Actions → New repository secret). Its value is the PIN you type to unlock the app. It lets the GitHub job unlock the encrypted key vault (sync key, OpenAI key, Kindle webhook). Without it, the job skips everything: no daily Kindle story and no reader stories.
-2. **Optional: `OPENAI_API_KEY`.** If set, story generation uses this key instead of the vault's.
-3. **Actions must be enabled** (repo → Actions). `.github/workflows/daily_kindle.yml` runs every 15 minutes. It sends the daily Kindle story when due, then tops up the reader's buffer of ready stories. `.github/workflows/lemma_index.yml` rebuilds `data/lemma_index.json` when the vocab sheet changes.
-4. To fill the buffer right away: Actions → Daily Kindle Story → Run workflow (tick "Refill"), or tap **Make a story now** on the reader when none is ready (or Settings → Stories → **Ask GitHub to Make Stories**). Stories appear on the reader a few minutes later.
+2. **For "Make a story now" (reader and Kindle): the Supabase secret `GITHUB_DISPATCH_TOKEN`.** Create a fine-grained GitHub token for this repository only with **Actions: Read and write**, and add it in Supabase → Edge Functions → Secrets. The `leximeter-sync` function's `refill` endpoint uses it to start the story job (the vault's token may not start workflows: GitHub answers 403).
+3. **Optional: `OPENAI_API_KEY`.** If set, story generation uses this key instead of the vault's.
+4. **Actions must be enabled** (repo → Actions). `.github/workflows/daily_kindle.yml` runs every 15 minutes. It sends the daily Kindle story when due, then tops up the reader's buffer of ready stories. `.github/workflows/lemma_index.yml` rebuilds `data/lemma_index.json` when the vocab sheet changes.
+5. To fill the buffer right away: Actions → Daily Kindle Story → Run workflow (tick "Refill"), or tap **Make a story now** on the reader when none is ready (or Settings → Stories → **Ask GitHub to Make Stories**). Stories appear on the reader a few minutes later.
 
-GitHub runs scheduled workflows late on quiet repositories (sometimes only every few hours). The buffer (default 4 stories) covers that. When you finish a story, the reader also asks GitHub to refill. This works only if the vault's GitHub token may start workflows (classic token with `workflow` scope, or a fine-grained token with Actions: write). Otherwise the next scheduled run refills.
+GitHub runs scheduled workflows late on quiet repositories (sometimes only every few hours). The buffer (default 4 stories) covers that. When you finish a story, the reader also asks GitHub to refill. This goes through the `refill` endpoint of the cloud function, which needs the `GITHUB_DISPATCH_TOKEN` secret (step 2); without it the next scheduled run refills.
 
 ## The reader (front page)
 

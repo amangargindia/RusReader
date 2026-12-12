@@ -20,7 +20,6 @@ local PLUGIN_DIR = tmp .. "/koreader/plugins/rusreader.koplugin"
 local DATA = tmp .. "/koreader/rusreader"
 local BASE = "https://amangargindia.github.io/RusReader/kindle/"
 local CLOUD = "https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/leximeter-sync"
-local GITHUB = "https://api.github.com/repos/amangargindia/RusReader/actions/workflows/daily_kindle.yml/dispatches"
 local VERSION = read("kindle/rusreader.koplugin/_meta.lua"):match('version%s*=%s*"([^"]+)"')
 
 -- a test vault: {"g":"ghp_testtoken_0123456789abcdef"} with PIN 1234 (the real one needs the owner's PIN)
@@ -44,6 +43,7 @@ local docs = {
 local stamps = { data = "d1", reader = "r1" }
 local requests = {}
 local github_code = 204
+local data_downloads = 0
 package.preload["ssl.https"] = function()
     return {
         request = function(r)
@@ -64,15 +64,21 @@ package.preload["ssl.https"] = function()
                 if (r.headers or {})["x-lexi-token"] ~= "ghp_testtoken_0123456789abcdef" then return reply(401, '{"error":"bad token"}') end
                 if r.method == "GET" then
                     local doc = r.url:match("doc=(%w+)")
+                    local since = r.url:match("since=([^&]+)")
+                    if since and since == stamps[doc] then return reply(200, json.encode({ unchanged = true, updatedAt = stamps[doc] })) end
+                    if doc == "data" then data_downloads = data_downloads + 1 end
                     return reply(200, json.encode({ content = docs[doc], updatedAt = stamps[doc] }))
                 end
                 local b = json.decode(body)
+                if b.doc == "refill" then
+                    return reply(200, json.encode({ ok = github_code == 204, status = github_code, using = "server",
+                        message = github_code ~= 204 and "Resource not accessible by integration" or nil }))
+                end
                 if b.baseUpdatedAt ~= stamps[b.doc] then return reply(409, '{"conflict":true}') end
                 docs[b.doc] = b.content
                 stamps[b.doc] = "s" .. #requests
                 return reply(200, json.encode({ updatedAt = stamps[b.doc] }))
             end
-            if r.url == GITHUB then return reply(github_code, "") end
             return nil, "no route"
         end,
     }
@@ -80,7 +86,9 @@ end
 
 -- ---- KOReader stand-ins ----
 local shown, closed, restart_asked = {}, 0, nil
+local scheduled = {}
 local UIManager = {
+    scheduleIn = function(self, sec, fn) scheduled[#scheduled + 1] = { sec = sec, fn = fn } end,
     show = function(self, w) shown[#shown + 1] = w end,
     close = function(self, w) closed = closed + 1 end,
     forceRePaint = function() end,
@@ -93,6 +101,17 @@ package.preload["dispatcher"] = function() return { registerAction = function(se
 package.preload["ui/uimanager"] = function() return UIManager end
 for _, m in ipairs({ "ui/widget/infomessage", "ui/widget/confirmbox", "ui/widget/buttondialog", "ui/widget/textviewer" }) do
     package.preload[m] = widget
+end
+package.preload["ui/widget/spinwidget"] = function()
+    return { new = function(cls, o) o._class = "spin"; return o end }
+end
+local menu_orders = {}
+for _, m in ipairs({ "ui/elements/reader_menu_order", "ui/elements/filemanager_menu_order" }) do
+    package.preload[m] = function()
+        local o = { ["KOMenu:menu_buttons"] = { "filemanager_settings", "setting", "tools", "search", "plus_menu", "main" } }
+        menu_orders[m] = o
+        return o
+    end
 end
 package.preload["ui/widget/inputdialog"] = function()
     return { new = function(cls, o) o._class = "input"; o.getInputText = function() return pin_typed end; o.onShowKeyboard = function() end; return o end }
@@ -164,22 +183,31 @@ ok(type(RusReader) == "table" and RusReader.name == "rusreader" and RusReader.se
 
 local function fm_ui() return { menu = { registerToMainMenu = function(self, p) menus[#menus + 1] = p end } } end
 local fm = RusReader:new{ ui = fm_ui() }
+
 ok(fm.version == VERSION, "the plugin reads its own version", fm.version)
 ok(registered_actions.rusreader_continue and registered_actions.rusreader_sync and #menus == 1, "gesture actions and the menu are registered")
+ok(read(DATA .. "/local.json") == nil, "lazy: opening KOReader loads and writes nothing for RusReader")
 local items = {}
 fm:addToMainMenu(items)
-local sub = items.rusreader.sub_item_table
-ok(items.rusreader.sorting_hint == "tools" and sub[1].text == "Continue reading" and #sub == 6, "menu: in the tools tab, Continue reading first")
+local fmo = menu_orders["ui/elements/filemanager_menu_order"]["KOMenu:menu_buttons"]
+ok(fmo[#fmo] == "main" and fmo[#fmo - 1] == "rusreader", "menu: RusReader has its own tab, just before the main menu", table.concat(fmo, ","))
+local rmo = menu_orders["ui/elements/reader_menu_order"]["KOMenu:menu_buttons"]
+ok(rmo[#rmo - 1] == "rusreader", "menu: the tab is in the reader's top bar too")
+ok(items.rusreader.icon == "book.opened" and items.rusreader_continue.text == "Continue reading", "menu: the tab has an icon (built-in until KOReader restarts)", items.rusreader.icon)
+ok(read(tmp .. "/koreader/icons/rusreader.tab.svg") == read("kindle/rusreader.koplugin/rr_icon.svg"), "the RusReader icon is installed for the next start")
+local order = menu_orders["ui/elements/filemanager_menu_order"].rusreader
+for _, id in ipairs(order) do if id:sub(1, 1) ~= "-" and not items[id] then ok(false, "menu item " .. id .. " exists") end end
+ok(read(DATA .. "/local.json") == nil, "lazy: building the menu loads nothing")
 
 -- ---- first use: PIN, sync, open the first story ----
-sub[1].callback()
+items.rusreader_continue.callback()
 local pin = last()
 ok(pin._class == "input" and pin.text_type == "password", "Continue reading asks for the PIN first")
 pin_typed = "9999"
 find_button(pin, "Unlock").callback()
-ok(last().text == "Wrong PIN.", "a wrong PIN is refused")
-pin_typed = "1234"
-sub[1].callback()
+ok(last().text:find("Wrong PIN.", 1, true) and last().text:find("RR-PIN-01", 1, true), "a wrong PIN is refused with an error code")
+pin_typed = " 1234 "
+items.rusreader_continue.callback()
 find_button(last(), "Unlock").callback()
 local localj = json.decode(read(DATA .. "/local.json"))
 ok(localj.token == "ghp_testtoken_0123456789abcdef", "the PIN unlocks the vault; only the sync key is kept")
@@ -189,6 +217,12 @@ local page = read(opened[1])
 ok(page and page:find('<a href="rr:1"><span class="n">Кот</span></a>', 1, true) and page:find('<span class="l">книгу</span>', 1, true), "the story page has word links with status styles")
 for _, r in ipairs(requests) do
     if r.url:find(CLOUD, 1, true) then ok(r.headers["x-lexi-token"] ~= nil, "cloud requests carry the sync key") break end
+end
+
+local function outbox()
+    local list = {}
+    for line in (read(DATA .. "/events.jsonl") or ""):gmatch("[^\n]+") do list[#list + 1] = json.decode(line) end
+    return list
 end
 
 -- ---- reading: a KOReader reader instance on the story ----
@@ -209,6 +243,8 @@ local function reader_ui(file)
     ui.dictionary = { onLookupWord = function(self, w) ui.looked_up = w end }
     return ui
 end
+local book = RusReader:new{ ui = reader_ui(tmp .. "/some-book.epub") }
+ok(book.story == nil and next(book.ui.zones) == nil, "an ordinary book gets no RusReader taps")
 local rd = RusReader:new{ ui = reader_ui(opened[1]) }
 local ui = rd.ui
 ok(rd.story and rd.story.id == "st-1", "the plugin knows the open book is a RusReader story")
@@ -224,19 +260,20 @@ local r = tapz.handler({ pos = { x = 10, y = 1 } })
 local pop = last()
 ok(r == true and pop.title and pop.title:find("кот", 1, true) and pop.title:find("cat", 1, true), "tapping a word shows the popup with its meaning", pop.title)
 ok(find_button(pop, "✓ Learning") ~= nil, "a new word becomes learning on the first tap; the popup shows it")
-ok(#json.decode(read(DATA .. "/local.json")).events == 1, "the change is saved on the Kindle at once")
--- the sentence translation and the dictionary
+ok(#outbox() == 1 and outbox()[1].to == "learning", "the change is appended to the Kindle's outbox file at once")
 find_button(pop, "Translate the sentence").callback()
 ok(last().text and last().text:find("The cat sees a book.", 1, true), "Translate the sentence shows the English")
--- choose Known: popup closes, the page is redrawn
 find_button(pop, "Known").callback()
 ok(ui.reloads == 1, "a status change redraws the story")
 ok(read(opened[1]):find('<a href="rr:1">Кот</a>', 1, true) ~= nil, "the redrawn page shows кот as known (no line)")
--- tapping the same word again cycles known → new
 tapz.handler({ pos = { x = 10, y = 1 } })
 ok(find_button(last(), "✓ New") ~= nil, "tapping the same word again cycles its status")
 last().tap_close_callback()
 ok(ui.reloads == 2, "closing the popup by tapping outside also redraws")
+link_at[11] = "rr:3"
+tapz.handler({ pos = { x = 11, y = 1 } })
+find_button(last(), "Close").callback()
+ok(ui.reloads == 2, "closing a popup without a change does not redraw")
 
 -- not this word (домой / дом)
 link_at[20] = "rr:6"
@@ -249,9 +286,7 @@ ok(last().title:find("дом", 1, true) == 1, "after 'not this word' the popup s
 find_button(last(), "Dictionary").callback()
 ok(ui.looked_up == "домой", "Dictionary opens KOReader's dictionary for the word")
 
--- taps that are not on a word go to KOReader
 ok(tapz.handler({ pos = { x = 999, y = 1 } }) == false, "a tap that is not on a word turns the page as usual")
--- long press
 ok(holdz.handler({ pos = { x = 999, word = "hello" } }) == false, "long press on non-Russian text keeps KOReader's menu")
 ok(holdz.handler({ pos = { x = 999, word = "книгу" } }) == true and last().title:find("книга", 1, true), "long press on a Russian word shows the popup")
 
@@ -259,32 +294,52 @@ ok(holdz.handler({ pos = { x = 999, word = "книгу" } }) == true and last().
 page_links = { 1, 2, 3 }
 rd:onPageUpdate(1)
 page_links = { 4, 5, 6 }
-local n_events = #json.decode(read(DATA .. "/local.json")).events
+local n_events = #outbox()
 rd:onPageUpdate(2)
-local events = json.decode(read(DATA .. "/local.json")).events
+local events = outbox()
 local auto = {}
 for i = n_events + 1, #events do auto[#auto + 1] = events[i].l .. ">" .. events[i].to end
 ok(table.concat(auto, ",") == "видеть>known", "turning the page: the untapped new word видеть became known", table.concat(auto, ","))
 rd:onPageUpdate(1)
-ok(#json.decode(read(DATA .. "/local.json")).events == #events, "going back a page changes nothing")
+ok(#outbox() == #events, "going back a page changes nothing")
 
--- finish → next story; the outbox reaches the cloud
+-- finish → next story; the outbox reaches the cloud without downloading the word list again
+local downloads = data_downloads
 link_at[30] = "rr:next"
 tapz.handler({ pos = { x = 30, y = 1 } })
 ok(opened[#opened] == DATA .. "/stories/st-2.html", "Finished opens the next story", opened[#opened])
 ok(docs.kobox and #docs.kobox.ev >= 6, "the Kindle's changes are in the cloud outbox", docs.kobox and #docs.kobox.ev)
+ok(data_downloads == downloads, "the quick sync after a story does not download the word list")
 local has_done = false
 for _, e in ipairs(docs.kobox.ev) do if e.k == "d" and e.sid == "st-1" then has_done = true end end
 ok(has_done, "finishing the story is in the outbox too")
--- the last story → offer to make more
+-- the last story → offer to make more (a refill was already asked quietly: fewer stories than the buffer)
 local rd2 = RusReader:new{ ui = reader_ui(opened[#opened]) }
+local before_refills = 0
+for _, q in ipairs(requests) do if q.body and q.body:find('"refill"', 1, true) then before_refills = before_refills + 1 end end
+ok(before_refills == 1, "finishing a story with few left asks for more stories quietly", before_refills)
 link_at[30] = "rr:next"
 rd2.ui.zones.rusreader_word_tap.handler({ pos = { x = 30, y = 1 } })
-ok(last().ok_text == "Make stories", "after the last story it offers to ask GitHub for more")
+ok(last().ok_text == "Make a story", "after the last story it offers to make a story")
+local nsched = #scheduled
 last().ok_callback()
-local gh = requests[#requests]
-ok(gh.url == GITHUB and gh.headers.Authorization == "Bearer ghp_testtoken_0123456789abcdef" and json.decode(gh.body).inputs.refill == "true", "Make stories asks GitHub to run the story job")
-ok(last().text:find("GitHub is writing", 1, true), "and says so")
+local q = requests[#requests]
+ok(q.url == CLOUD and json.decode(q.body).doc == "refill" and q.headers["x-lexi-token"], "Make a story asks the cloud function, which starts the story job")
+ok(last().text:find("being written", 1, true), "and says so")
+ok(#scheduled == nsched + 3, "it looks for the new story three times", #scheduled - nsched)
+-- the story arrives
+table.insert(docs.reader.stories, { id = "st-3", createdAt = "2026-12-12T03:00:00Z", title = "Новый", s = { { ru = "Кот.", en = "Cat." } }, f = {} })
+stamps.reader = "r-new"
+scheduled[#scheduled - 2].fn()
+ok(last().text == "A new RusReader story is ready.", "when the new story arrives, it says so")
+local before_sched = #requests
+scheduled[#scheduled - 1].fn()
+ok(#requests == before_sched, "found: the remaining checks do nothing")
+-- GitHub refuses: an error code with the fix
+github_code = 403
+items.rusreader_make.callback()
+ok(last().text:find("RR-GH-403", 1, true) and last().text:find("GITHUB_DISPATCH_TOKEN", 1, true), "GitHub refusing gives RR-GH-403 and what to do")
+github_code = 204
 
 -- offline: changes wait on the Kindle
 is_online = false
@@ -294,26 +349,90 @@ rd3.ui.zones.rusreader_word_tap.handler({ pos = { x = 10, y = 1 } })
 ok(#requests == before_req, "offline: nothing is sent, the change waits in the outbox")
 is_online = true
 
--- the story list, settings, log
-local items2 = {}
-fm:addToMainMenu(items2)
-local s2 = items2.rusreader.sub_item_table
-s2[2].callback()
+-- ---- settings: the website's, synced both ways ----
+items.rusreader_stories.callback()
 ok(last().title == "RusReader stories" and find_button(last(), "Read again: Кот и книга"), "the story list offers finished stories to read again")
-local settings = s2[5].sub_item_table
-ok(settings[1].checked_func() == true, "setting: untapped words become known (from the website's setting)")
-settings[1].callback()
-ok(settings[1].checked_func() == false, "it can be turned off on the Kindle")
-settings[1].callback()
-local helpm = s2[6].sub_item_table
-helpm[3].callback()
-ok(last().text:find("synced", 1, true) or last().text:find("story opened", 1, true), "Show log shows what happened")
-helpm[4].callback()
-ok(docs.klog and docs.klog.version == VERSION and #docs.klog.log > 3, "Send log puts the log in the cloud (klog)")
-s2[3].callback()
+local reader_set = items.rusreader_set_reader.sub_item_table_func()
+local auto_item
+for _, it in ipairs(reader_set) do if it.checked_func then auto_item = it end end
+ok(auto_item and auto_item.checked_func() == true, "setting: untapped words become known (the website's value)")
+auto_item.callback({ updateItems = function() end })
+ok(auto_item.checked_func() == false, "it can be turned off on the Kindle")
+local function sent_setting(key, v)
+    for _, e in ipairs(docs.kobox.ev) do if e.k == "r" and e.key == key and e.v == v then return true end end
+    return false
+end
+ok(sent_setting("readerAutoKnown", false), "the change goes to the website at once (online)")
+auto_item.callback()
+local story_set = items.rusreader_set_story.sub_item_table_func()
+ok(story_set[2].text_func() == "Story length (words): 250", "settings show their values", story_set[2].text_func())
+story_set[2].callback()
+local spin = last()
+ok(spin._class == "spin" and spin.value == 250 and spin.value_min == 50 and spin.value_max == 1500 and spin.value_step == 50, "a number opens a spinner with the website's limits")
+spin.callback({ value = 400 })
+ok(story_set[2].text_func() == "Story length (words): 400" and sent_setting("storyLengthWords", 400), "the new value shows and is sent")
+local effort = story_set[4].sub_item_table
+effort[4].callback()
+ok(effort[4].checked_func() and story_set[4].text_func() == "AI effort: High", "a choice is a list of options")
+story_set[3].callback()
+pin_typed = "space travel"
+find_button(last(), "Save").callback()
+ok(story_set[3].text_func() == "Topic: space travel", "the topic is typed in")
+pin_typed = "1234"
+local more = items.rusreader_set_more.sub_item_table
+ok(#more[1].sub_item_table_func() == 4 and #more[2].sub_item_table_func() == 3, "fine-tuning and learning settings are there too")
+-- the website changes a setting: the Kindle shows it after a sync
+docs.data.rules.storyLengthWords = 700
+docs.data.kindleApplied = {}
+for _, e in ipairs(docs.kobox.ev) do docs.data.kindleApplied[e.id] = "2026-12-12T05:00:00Z" end
+stamps.data = "d2"
+items.rusreader_sync.callback()
 ok(last().text:find("Synced.", 1, true), "Sync now reports the result", last().text)
+ok(story_set[2].text_func() == "Story length (words): 700", "a setting changed on the website shows on the Kindle", story_set[2].text_func())
+local downloads2 = data_downloads
+items.rusreader_sync.callback()
+ok(data_downloads == downloads2, "syncing again does not download the unchanged word list")
+
+-- log
+local helpm = items.rusreader_help.sub_item_table
+helpm[3].callback()
+ok(last().text:find("story opened", 1, true) and last().text:find("ms", 1, true) and last().text:find("HTTP 200", 1, true), "Show log shows what happened, with timings")
+helpm[4].callback()
+ok(docs.klog and docs.klog.version == VERSION and #docs.klog.log > 3 and docs.klog.env.plugin == VERSION, "Send log puts the log and the setup in the cloud (klog)")
+ok((read(DATA .. "/rusreader.log") or ""):find("RR-PIN-01", 1, true), "errors are written to the log file")
+
+-- a bad sync key: RR-SYNC-401, and the plugin asks for the PIN again next time
+docs.kobox = nil
+local saved_token
+do
+    local l = json.decode(read(DATA .. "/local.json"))
+    saved_token = l.token
+end
+local real_preload = package.loaded["ssl.https"].request
+package.loaded["ssl.https"].request = function(rq)
+    rq.headers["x-lexi-token"] = "wrong"
+    return real_preload(rq)
+end
+items.rusreader_sync.callback()
+ok(last().text:find("RR-SYNC-401", 1, true), "a refused sync key shows RR-SYNC-401")
+ok(json.decode(read(DATA .. "/local.json")).token == nil, "and the key is forgotten, so the PIN is asked again")
+package.loaded["ssl.https"].request = real_preload
+
+-- without KOReader's menu order tables: one entry in the tools tab
+do
+    package.loaded["ui/elements/reader_menu_order"] = nil
+    package.loaded["ui/elements/filemanager_menu_order"] = nil
+    local p1, p2 = package.preload["ui/elements/reader_menu_order"], package.preload["ui/elements/filemanager_menu_order"]
+    package.preload["ui/elements/reader_menu_order"] = function() error("not here") end
+    package.preload["ui/elements/filemanager_menu_order"] = function() error("not here") end
+    local fallback = {}
+    fm:addToMainMenu(fallback)
+    ok(fallback.rusreader.sorting_hint == "tools" and fallback.rusreader.sub_item_table[1].text == "Continue reading", "fallback: an entry in the tools tab")
+    package.preload["ui/elements/reader_menu_order"], package.preload["ui/elements/filemanager_menu_order"] = p1, p2
+end
 
 -- ---- updates ----
+pin_typed = "1234"
 helpm[1].callback()
 ok(last().text and last().text:find("up to date"), "check for updates: up to date")
 local old = RusReader:new{ ui = fm_ui() }

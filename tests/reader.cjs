@@ -58,6 +58,7 @@ function cloudRoute(cloud) {
     const body = JSON.parse(req.postData());
     if (body.doc === 'events') { cloud.events.push(...body.content); return reply(200, { saved: body.content.length }); }
     if (body.doc === 'story') return reply(200, { id: 1 });
+    if (body.doc === 'refill') { cloud.dispatches = (cloud.dispatches || 0) + 1; cloud.dispatchBody = '{"inputs":{"refill":"true"}}'; return reply(200, { ok: true, status: 204, using: 'server' }); }
     const d = cloud[body.doc];
     cloud.posts[body.doc]++;
     if (cloud.conflictOnce === body.doc) {   // another device writes first: a story arrives in between

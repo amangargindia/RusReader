@@ -16,6 +16,63 @@ Core.KEEP_APPLIED_DAYS = 3     -- applied events stay in the outbox this long (o
 Core.KEEP_MAX_DAYS = 90        -- nothing older than this is kept
 Core.MAX_EVENTS = 6000
 
+-- ---- the website's settings (buildRulesPayload / applyRemoteRules in src/js/sync.js) ----------------------------
+-- type: int (min, max, step), choice (choices = { {value, label} }), bool, text. default = the website's default.
+local EFFORTS = { { "none", "None" }, { "low", "Low" }, { "medium", "Medium" }, { "high", "High" }, { "xhigh", "Extra high" }, { "max", "Max" } }
+Core.SETTINGS = {
+    { group = "story", key = "promptNewCount", label = "New words per story", type = "int", min = 0, max = 20, step = 1, default = 5 },
+    { group = "story", key = "storyLengthWords", label = "Story length (words)", type = "int", min = 50, max = 1500, step = 50, default = 250 },
+    { group = "story", key = "promptTopic", label = "Topic", type = "text", default = "", help = "Empty = any topic." },
+    { group = "story", key = "llmEffort", label = "AI effort", type = "choice", choices = EFFORTS, default = "medium", help = "Higher costs more." },
+    { group = "story", key = "proofread", label = "Proofread each story", type = "bool", default = true },
+    { group = "story", key = "proofreadEffort", label = "Proofread effort", type = "choice", choices = EFFORTS, default = "medium" },
+    { group = "reader", key = "readerBuffer", label = "Stories kept ready", type = "int", min = 1, max = 10, step = 1, default = 4 },
+    { group = "reader", key = "readerTarget", label = "Known words a story needs (%)", type = "int", min = 50, max = 100, step = 1, default = 95 },
+    { group = "reader", key = "readerAutoKnown", label = "Turning the page makes untapped new words known", type = "bool", default = true },
+    { group = "tuning", key = "promptKnownCount", label = "Known words sent with each story", type = "int", min = 1, max = 200, step = 5, default = 35 },
+    { group = "tuning", key = "promptTargetPct", label = "New words in the text (%)", type = "int", min = 1, max = 30, step = 1, default = 7 },
+    { group = "tuning", key = "promptKnownMode", label = "Which known words", type = "choice", default = "rotate",
+      choices = { { "rotate", "Rotate through all" }, { "lowest", "Least used first" }, { "random", "Random" } } },
+    { group = "tuning", key = "promptCaching", label = "Prompt caching (cheaper)", type = "bool", default = true },
+    { group = "learning", key = "learningCap", label = "Words learning at once", type = "int", min = 1, max = 500, step = 1, default = 10 },
+    { group = "learning", key = "gradReps", label = "Reviews before a word is known", type = "int", min = 1, max = 50, step = 1, default = 3 },
+    { group = "learning", key = "vocabLimit", label = "Word list size (0 = all)", type = "int", min = 0, max = 100000, step = 100, default = 1000 },
+}
+Core.SETTING = {}
+for _i, d in ipairs(Core.SETTINGS) do Core.SETTING[d.key] = d end
+
+-- A value as the website would store it (clamped and checked), or nil if it is not usable
+function Core.clean_setting(key, v)
+    local d = Core.SETTING[key]
+    if not d then return nil end
+    if d.type == "int" then
+        local n = tonumber(v)
+        if not n then return nil end
+        n = math.floor(n + 0.5)
+        return math.max(d.min, math.min(d.max, n))
+    elseif d.type == "bool" then
+        if type(v) == "boolean" then return v end
+        return nil
+    elseif d.type == "choice" then
+        for _j, c in ipairs(d.choices) do if c[1] == v then return v end end
+        if key == "llmEffort" and v == "minimal" then return "none" end
+        return nil
+    elseif d.type == "text" then
+        if type(v) ~= "string" then return nil end
+        return (v:gsub("^%s+", ""):gsub("%s+$", "")):sub(1, 300)
+    end
+    return nil
+end
+
+function Core.setting_label(key, v)
+    local d = Core.SETTING[key]
+    if not d then return tostring(v) end
+    if d.type == "bool" then return v and "on" or "off" end
+    if d.type == "choice" then for _j, c in ipairs(d.choices) do if c[1] == v then return c[2] end end end
+    if d.type == "text" then return (v == nil or v == "") and "any" or tostring(v) end
+    return tostring(v)
+end
+
 -- ---- text -----------------------------------------------------------------------------------------------
 -- Length in bytes of the Russian letter at i (А-Я, а-я, Ё, ё: the same letters as RU_WORD_SRC in lemma.js), else nil
 local function ru_letter(s, i)
@@ -153,7 +210,7 @@ end
 
 -- What your own not-yet-applied changes look like on top of the cloud copy
 function Core.rebuild_overlay(st)
-    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning = {}, {}, {}, {}
+    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning, st.ov_rules = {}, {}, {}, {}, {}
     table.sort(st.events, function(a, b) return (a.at or "") < (b.at or "") end)
     for _i, ev in ipairs(st.events) do
         if ev.k == "s" and not st.applied[ev.id] then
@@ -163,8 +220,29 @@ function Core.rebuild_overlay(st)
             st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
         elseif ev.k == "d" then
             st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at
+        elseif ev.k == "r" and not st.applied[ev.id] then
+            st.ov_rules[ev.key] = ev.v
         end
     end
+end
+
+-- A setting's current value: your change on the Kindle not yet applied, else the cloud's, else the default
+function Core.setting(st, key)
+    local v = st.ov_rules[key]
+    if v == nil and type(st.rules) == "table" then v = Core.clean_setting(key, st.rules[key]) end
+    if v == nil then v = Core.SETTING[key] and Core.SETTING[key].default end
+    return v
+end
+
+-- Changes a setting (sent to the website through the outbox). Returns true if it changed.
+function Core.set_setting(st, clock, key, value)
+    local v = Core.clean_setting(key, value)
+    if v == nil then return false end
+    if Core.setting(st, key) == v then return false end
+    local ev = { id = clock.id(), k = "r", at = clock.now(), key = key, v = v }
+    st.events[#st.events + 1] = ev
+    st.ov_rules[key] = v
+    return true, ev
 end
 
 function Core.fix_for(st, form)
@@ -240,18 +318,16 @@ end
 -- clock = { now = function() return ISO time end, id = function() return unique id end }
 function Core.set_status(st, clock, lemma, target, meaning, story, form)
     if Core.status_of(st, lemma, story, form) == target then return false end
-    push(st, { id = clock.id(), k = "s", at = clock.now(), l = lemma, to = target, m = meaning or "" })
-    return true
+    return true, push(st, { id = clock.id(), k = "s", at = clock.now(), l = lemma, to = target, m = meaning or "" })
 end
 
 function Core.set_fix(st, clock, form, lemma)
-    push(st, { id = clock.id(), k = "f", at = clock.now(), f = Core.norm(form), l = Core.norm(lemma) })
+    return true, push(st, { id = clock.id(), k = "f", at = clock.now(), f = Core.norm(form), l = Core.norm(lemma) })
 end
 
 function Core.mark_done(st, clock, story_id)
     if Core.is_done(st, story_id) then return false end
-    push(st, { id = clock.id(), k = "d", at = clock.now(), sid = story_id })
-    return true
+    return true, push(st, { id = clock.id(), k = "d", at = clock.now(), sid = story_id })
 end
 
 function Core.is_done(st, id)
@@ -409,24 +485,24 @@ function Core.story_html(st, story, opts)
 end
 
 -- A tap on word n. last = the dictionary word tapped just before (tapping it again cycles its status).
--- Returns lemma, form, sentence index, changed
+-- Returns lemma, form, sentence index, changed, event
 function Core.tap(st, clock, story, n, last)
     local t = Core.story_tokens(story)[n]
     if not t then return nil end
     local lemma = Core.lemma_of(st, story, t.form)
     local s = Core.status_of(st, lemma, story, t.form)
     local meaning = Core.meaning_of(st, story, lemma)
-    local changed = false
+    local changed, ev = false, nil
     if last == lemma then
-        changed = Core.set_status(st, clock, lemma, Core.CYCLE[s] or "learning", meaning, story, t.form)
+        changed, ev = Core.set_status(st, clock, lemma, Core.CYCLE[s] or "learning", meaning, story, t.form)
     elseif s == "new" then
-        changed = Core.set_status(st, clock, lemma, "learning", meaning, story, t.form)
+        changed, ev = Core.set_status(st, clock, lemma, "learning", meaning, story, t.form)
     end
-    return lemma, t.form, t.s, changed
+    return lemma, t.form, t.s, changed, ev
 end
 
 -- The page you are leaving: every NEW word you did not tap becomes KNOWN. token_numbers = link numbers on it.
-function Core.auto_known(st, clock, story, token_numbers, touched)
+function Core.auto_known(st, clock, story, token_numbers, touched, out_events)
     local toks = Core.story_tokens(story)
     local seen, n = {}, 0
     for _i, k in ipairs(token_numbers) do
@@ -436,7 +512,11 @@ function Core.auto_known(st, clock, story, token_numbers, touched)
             if not seen[lemma] and not touched[lemma] then
                 seen[lemma] = true
                 if Core.status_of(st, lemma, story, t.form) == "new" then
-                    if Core.set_status(st, clock, lemma, "known", Core.meaning_of(st, story, lemma), story, t.form) then n = n + 1 end
+                    local changed, ev = Core.set_status(st, clock, lemma, "known", Core.meaning_of(st, story, lemma), story, t.form)
+                    if changed then
+                        n = n + 1
+                        if out_events then out_events[#out_events + 1] = ev end
+                    end
                 end
             end
         end
@@ -532,52 +612,68 @@ local function same_ids(a, b)
     return true
 end
 
--- Reads your words and stories, sends the outbox. Returns summary table or nil, error.
--- opts.skip_words: keep the word index already on the device (quick sync after finishing a story)
+-- Reads your words, settings and stories, sends the outbox. Downloads a doc only if it changed since the last
+-- sync (st.stamps). cloud.get(doc, since) → content, updatedAt, err, unchanged ; cloud.put(doc, content, base) →
+-- updatedAt | nil, err (err = { code, detail }, code "RR-SYNC-409" for a conflict).
+-- Returns a summary { words, sent, pending, unread, changed = { data, reader } } or nil, err (err.step says where).
 function Core.sync(st, cloud, now_epoch, opts)
     opts = opts or {}
-    local res = { sent = 0 }
+    st.stamps = st.stamps or {}
+    local res = { sent = 0, changed = {} }
+    local function fail(err, step)
+        if type(err) ~= "table" then err = { code = "RR-SYNC-BAD", detail = tostring(err) } end
+        err.step = err.step or step
+        return nil, err
+    end
     if not opts.skip_words then
-        local data, _u, err = cloud.get("data")
-        if err then return nil, "words: " .. tostring(err) end
-        if type(data) == "table" then
+        local data, stamp, err, unchanged = cloud.get("data", st.stamps.data)
+        if err then return fail(err, "words") end
+        if not unchanged and type(data) == "table" then
             local idx, count = Core.word_index(data)
             if count > 0 then st.words = idx; res.words = count end
             st.applied = {}
             if type(data.kindleApplied) == "table" then
                 for id, v in pairs(data.kindleApplied) do if v then st.applied[id] = true end end
             end
-            if type(data.rules) == "table" then st.rules = { readerAutoKnown = data.rules.readerAutoKnown ~= false } end
+            st.rules = {}
+            if type(data.rules) == "table" then
+                for _i, d in ipairs(Core.SETTINGS) do st.rules[d.key] = Core.clean_setting(d.key, data.rules[d.key]) end
+            end
+            st.stamps.data = stamp
+            res.changed.data = true
         end
     end
-    local reader, _u2, err2 = cloud.get("reader")
-    if err2 then return nil, "stories: " .. tostring(err2) end
-    if type(reader) == "table" then
+    local reader, rstamp, err2, runchanged = cloud.get("reader", st.stamps.reader)
+    if err2 then return fail(err2, "stories") end
+    if not runchanged and type(reader) == "table" then
         st.reader = {
             stories = type(reader.stories) == "table" and reader.stories or {},
             done = type(reader.done) == "table" and reader.done or {},
             fix = type(reader.fix) == "table" and reader.fix or {},
         }
+        st.stamps.reader = rstamp
+        res.changed.reader = true
     end
     for attempt = 1, 4 do
         local box, stamp, err3 = cloud.get("kobox")
-        if err3 then return nil, "outbox: " .. tostring(err3) end
+        if err3 then return fail(err3, "outbox") end
         local remote = type(box) == "table" and type(box.ev) == "table" and box.ev or {}
         local merged = Core.prune_events(Core.merge_events(st.events, remote), st.applied, now_epoch)
-        if same_ids(merged, remote) and box ~= nil then
+        if box ~= nil and same_ids(merged, remote) then
             st.events = merged
             break
         end
-        local _ok, perr, code = cloud.put("kobox", { v = 1, ev = merged, at = Core.iso_now(now_epoch) }, stamp)
-        if _ok then
+        local okp, perr = cloud.put("kobox", { v = 1, ev = merged, at = Core.iso_now(now_epoch) }, stamp)
+        if okp then
             st.events = merged
             local had = {}
             for _i, ev in ipairs(remote) do had[ev.id] = true end
             for _i, ev in ipairs(merged) do if not had[ev.id] then res.sent = res.sent + 1 end end
             break
         end
-        if code ~= 409 or attempt == 4 then return nil, "outbox: " .. tostring(perr) end
+        if not (type(perr) == "table" and perr.code == "RR-SYNC-409") or attempt == 4 then return fail(perr, "outbox") end
     end
+    res.events_changed = true
     Core.rebuild_overlay(st)
     local pending = 0
     for _i, ev in ipairs(st.events) do if not st.applied[ev.id] then pending = pending + 1 end end

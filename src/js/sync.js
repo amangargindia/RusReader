@@ -290,7 +290,8 @@ function buildDataPayload() {
 
 // ---- Kindle outbox ("kobox" doc) ------------------------------------------------------------------------------
 // The KOReader plugin (kindle/rusreader.koplugin) never rewrites your word list. It appends events to its own doc:
-//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished), l: lemma, to, m, f, sid }] }
+//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished) | 'r' (a setting),
+//                  l: lemma, to, m, f, sid, key, v }] }
 // Every sync here applies the ones not applied yet and records their ids in the data doc (kindleApplied), so each
 // event is applied once, by whichever device syncs first (the GitHub story job included).
 const STORAGE_KOBOX_APPLIED = 'leximeter_kobox_applied_v1';
@@ -337,9 +338,28 @@ async function fetchKindleBox() {
   }
 }
 
-// Applies Kindle events that no device has applied yet. Returns { words: n, reader: n }.
+// Settings the Kindle may change (the same names as buildRulesPayload)
+const KINDLE_RULE_KEYS = ['storyLengthWords', 'llmEffort', 'promptCaching', 'proofread', 'proofreadEffort', 'promptNewCount',
+  'promptKnownCount', 'promptTargetPct', 'promptKnownMode', 'promptTopic', 'vocabLimit', 'readerBuffer', 'readerTarget',
+  'readerAutoKnown', 'learningCap', 'gradReps'];
+
+// A setting changed on the Kindle at time `at`: taken if it is newer than this device's copy of that setting
+function applyKindleRule(key, value, at) {
+  stampRuleFields();
+  const cur = (cfg.rulesTs || {})[key] || '';
+  if (at <= cur) return false;
+  const before = JSON.stringify(buildRulesPayload()[key]);
+  applyRemoteRules({ [key]: value });
+  const now = buildRulesPayload();
+  cfg.rulesSeen[key] = now[key];
+  cfg.rulesTs[key] = at;
+  if (!cfg.rulesUpdatedAt || at > cfg.rulesUpdatedAt) cfg.rulesUpdatedAt = at;
+  return JSON.stringify(now[key]) !== before;
+}
+
+// Applies Kindle events that no device has applied yet. Returns { words: n, reader: n, rules: n }.
 function applyKindleBox(events) {
-  const res = { words: 0, reader: 0 };
+  const res = { words: 0, reader: 0, rules: 0 };
   const applied = kindleApplied();
   const list = (events || []).filter(e => e && typeof e === 'object' && e.id && e.at && !applied[e.id])
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -362,6 +382,8 @@ function applyKindleBox(events) {
         readerDoc.fix[f] = { l: normForm(e.l), t: at };
         res.reader++;
       }
+    } else if (e.k === 'r' && KINDLE_RULE_KEYS.indexOf(e.key) >= 0 && e.v !== undefined && e.v !== null) {
+      if (applyKindleRule(e.key, e.v, at)) res.rules++;
     } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
       if (!readerDoc.done[e.sid]) {
         readerDoc.done[e.sid] = at;
@@ -376,7 +398,7 @@ function applyKindleBox(events) {
       pruneReaderDoc(readerDoc);
       touchReaderDoc();
     }
-    console.log(`[kobox] applied ${list.length} Kindle events (${res.words} word statuses, ${res.reader} story changes)`);
+    console.log(`[kobox] applied ${list.length} Kindle events (${res.words} word statuses, ${res.reader} story changes, ${res.rules} settings)`);
   }
   res.count = list.length;
   return res;

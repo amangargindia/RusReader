@@ -1,13 +1,14 @@
 -- RusReader for KOReader: the reader (main.lua is a safe starter that loads this file).
--- Opens your ready stories as KOReader books, one HTML page per story, with every Russian word a link:
---   • tap a word: popup with its dictionary form, meaning and New / Learning / Known / Ignore (a NEW word
---     becomes LEARNING; tap the same word again to cycle); "Not this word", the sentence's translation, KOReader's
---     dictionary
+-- Your stories open as KOReader books, one HTML page per story, every Russian word a link:
+--   • tap a word: popup with its dictionary form, meaning and New / Learning / Known / Ignore (a NEW word becomes
+--     LEARNING; tap the same word again to cycle); Not this word, the sentence's translation, KOReader's dictionary
 --   • long press a word: the same popup (instead of KOReader's highlight menu, only in RusReader stories)
---   • turning the page makes the NEW words you did not tap KNOWN
---   • "Finished: open the next story" at the end
--- Changes are saved on the Kindle at once (works offline) and sent to the cloud outbox when Wi-Fi is on.
--- Everything risky is wrapped in pcall and written to koreader/rusreader/rusreader.log.
+--   • turning the page makes the NEW words you did not tap KNOWN; "Finished: open the next story" at the end
+-- It has its own tab in KOReader's top menu bar, with the website's settings (synced both ways).
+-- Changes are saved on the Kindle at once (works offline) and go to the cloud outbox when Wi-Fi is on.
+-- Every failure shows an error code (rr_errors.lua) and is written, with timings, to koreader/rusreader/rusreader.log.
+-- Speed: nothing is loaded until RusReader is used; a sync downloads only the docs that changed; each change is
+-- appended to a small file instead of rewriting everything.
 
 local PLUGIN_DIR = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]*$") or "."
 local function sibling(name) return dofile(PLUGIN_DIR .. "/" .. name .. ".lua") end
@@ -15,6 +16,7 @@ local function sibling(name) return dofile(PLUGIN_DIR .. "/" .. name .. ".lua") 
 local Updater = sibling("rr_updater")
 local Deps = sibling("rr_deps")
 local Core = sibling("rr_core")
+local Errors = sibling("rr_errors")
 local VAULT = sibling("rr_vault")
 
 local Dispatcher = require("dispatcher")
@@ -32,33 +34,61 @@ local _ = require("gettext")
 
 local MANIFEST_URL = "https://amangargindia.github.io/RusReader/kindle/manifest.json"
 local CLOUD_URL = "https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/leximeter-sync"
-local DISPATCH_URL = "https://api.github.com/repos/amangargindia/RusReader/actions/workflows/daily_kindle.yml/dispatches"
 local DATA_DIR = DataStorage:getDataDir() .. "/rusreader"
 local STORY_DIR = DATA_DIR .. "/stories"
 local LOG_PATH = DATA_DIR .. "/rusreader.log"
+local EVENTS_PATH = DATA_DIR .. "/events.jsonl"
+local ICONS_DIR = DataStorage:getDataDir() .. "/icons"
 local AUTO_SYNC_SECONDS = 10 * 60
+local STORY_CHECKS = { 180, 360, 600 }   -- after "Make a story now": look for it after 3, 6 and 10 minutes
 
--- ---- log -------------------------------------------------------------------------------------------------
+-- ---- log --------------------------------------------------------------------------------------------------
+local function now_ms()
+    local ok, socket = pcall(require, "socket")
+    if ok and socket.gettime then return socket.gettime() * 1000 end
+    return os.time() * 1000
+end
+
 local mem_log = {}
-local function log(...)
+local function log(level, ...)
     local parts = {}
     for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
-    local line = os.date("%m-%d %H:%M:%S") .. " " .. table.concat(parts, " ")
+    local line = os.date("%m-%d %H:%M:%S") .. " " .. level .. " " .. table.concat(parts, " ")
     mem_log[#mem_log + 1] = line
-    if #mem_log > 400 then table.remove(mem_log, 1) end
+    if #mem_log > 600 then table.remove(mem_log, 1) end
     pcall(function()
         local f = io.open(LOG_PATH, "a")
         if f then f:write(line .. "\n"); f:close() end
     end)
 end
+local function info(...) log("I", ...) end
+local function warn(...) log("W", ...) end
+local function since(t0) return string.format("%d ms", now_ms() - t0) end
 
 pcall(function()
     lfs.mkdir(DATA_DIR)
     lfs.mkdir(STORY_DIR)
     local size = lfs.attributes(LOG_PATH, "size")
-    if size and size > 300000 then os.rename(LOG_PATH, LOG_PATH .. ".old") end
+    if size and size > 400000 then os.remove(LOG_PATH .. ".old"); os.rename(LOG_PATH, LOG_PATH .. ".old") end
 end)
 
+local function show_error(err)
+    if not Errors.is(err) then err = Errors.new("RR-BUG-01", err) end
+    log("E", Errors.line(err))
+    UIManager:show(InfoMessage:new{ text = Errors.text(err) })
+end
+
+local function say(text, timeout) UIManager:show(InfoMessage:new{ text = text, timeout = timeout }) end
+
+-- Runs fn; an unexpected Lua error becomes RR-BUG-01 with the Lua message (and never reaches KOReader)
+local function guarded(what, fn)
+    return function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then show_error(Errors.new("RR-BUG-01", what .. ": " .. tostring(err))) end
+    end
+end
+
+-- ---- files ------------------------------------------------------------------------------------------------
 local function read_file(path)
     local f = io.open(path, "rb")
     if not f then return nil end
@@ -70,23 +100,31 @@ end
 local function load_json(path)
     local s = read_file(path)
     if not s or s == "" then return nil end
-    return Deps.json_decode(s)
+    local v = Deps.json_decode(s)
+    if v == nil then
+        warn("could not read", path, "(" .. #s .. " bytes): set aside as .bad")
+        os.rename(path, path .. ".bad")
+        log("E", Errors.line(Errors.new("RR-LOAD-01", path)))
+    end
+    return v
 end
 
 local function save_json(path, value)
     local s = Deps.json_encode(value)
-    if not s then log("could not encode", path); return false end
+    if not s then log("E", Errors.line(Errors.new("RR-SAVE-01", "could not encode " .. path))); return false end
     local tmp = path .. ".tmp"
-    if not Deps.write_file(tmp, s) then log("could not write", tmp); return false end
-    return os.rename(tmp, path)
+    if not Deps.write_file(tmp, s) or not os.rename(tmp, path) then
+        log("E", Errors.line(Errors.new("RR-SAVE-01", "could not write " .. path)))
+        return false
+    end
+    return true
 end
 
--- ---- what this Kindle remembers (shared by every RusReader instance: file manager and each opened story) ----
+-- ---- state (shared by every RusReader instance: the file manager and each opened story) ---------------------
 local S = {
     loaded = false,
     st = nil,          -- Core state
-    token = nil,       -- the sync key (the vault's GitHub token), never the OpenAI key
-    settings = {},     -- autoKnown (nil = follow the website's setting)
+    token = nil,       -- the sync key (the vault's GitHub token); the OpenAI key never comes to the Kindle
     current = nil,     -- id of the story being read
     last_sync = 0,
     touched = {},      -- story id -> { dictionary word = true } tapped while reading: never auto-marked
@@ -94,6 +132,7 @@ local S = {
     page = nil,        -- { story, page, links } the page on screen
     dirty = false,     -- statuses changed since the story page was last drawn
     device = nil,
+    checks = 0,        -- pending "is the new story there yet?" checks
 }
 
 local clock = {
@@ -105,34 +144,79 @@ local clock = {
 }
 
 local function save_local()
-    save_json(DATA_DIR .. "/local.json", {
-        v = 1, token = S.token, settings = S.settings, current = S.current, last_sync = S.last_sync,
-        device = S.device, events = S.st.events,
+    return save_json(DATA_DIR .. "/local.json", {
+        v = 2, token = S.token, current = S.current, last_sync = S.last_sync, device = S.device,
     })
 end
 
-local function save_cloud_copy()
+-- One line per change: appending is instant however many changes are waiting
+local function append_events(list)
+    if not list or #list == 0 then return true end
+    local lines = {}
+    for _i, ev in ipairs(list) do
+        local s = Deps.json_encode(ev)
+        if s then lines[#lines + 1] = s end
+    end
+    local f = io.open(EVENTS_PATH, "a")
+    if not f then show_error(Errors.new("RR-SAVE-01", "cannot open " .. EVENTS_PATH)); return false end
+    f:write(table.concat(lines, "\n") .. "\n")
+    f:close()
+    return true
+end
+
+local function rewrite_events()
+    local lines = {}
+    for _i, ev in ipairs(S.st.events) do
+        local s = Deps.json_encode(ev)
+        if s then lines[#lines + 1] = s end
+    end
+    local tmp = EVENTS_PATH .. ".tmp"
+    if Deps.write_file(tmp, #lines > 0 and (table.concat(lines, "\n") .. "\n") or "") and os.rename(tmp, EVENTS_PATH) then return true end
+    log("E", Errors.line(Errors.new("RR-SAVE-01", "could not rewrite " .. EVENTS_PATH)))
+    return false
+end
+
+local function save_words()
+    local t0 = now_ms()
     local words = {}
     for k, w in pairs(S.st.words) do words[k] = { w.s, w.m or "" } end
     local applied = {}
     for id in pairs(S.st.applied) do applied[#applied + 1] = id end
-    save_json(DATA_DIR .. "/words.json", { v = 1, words = words, applied = applied, rules = S.st.rules })
-    save_json(DATA_DIR .. "/reader.json", S.st.reader)
+    save_json(DATA_DIR .. "/words.json", { v = 2, stamp = S.st.stamps.data, words = words, applied = applied, rules = S.st.rules })
+    info("saved the word list copy in", since(t0))
 end
 
-local function load_all()
+local function save_reader()
+    save_json(DATA_DIR .. "/reader.json", { v = 2, stamp = S.st.stamps.reader, doc = S.st.reader })
+end
+
+-- Loads everything the first time RusReader is actually used (not when an ordinary book opens)
+local function ensure()
     if S.loaded then return end
     S.loaded = true
+    local t0 = now_ms()
     math.randomseed(os.time() + math.floor((os.clock() or 0) * 1e6))
     S.st = Core.new_state()
+    S.st.stamps = {}
     local ok, err = pcall(function()
         local l = load_json(DATA_DIR .. "/local.json") or {}
         S.token = type(l.token) == "string" and l.token or nil
-        S.settings = type(l.settings) == "table" and l.settings or {}
         S.current = type(l.current) == "string" and l.current or nil
         S.last_sync = tonumber(l.last_sync) or 0
         S.device = type(l.device) == "string" and l.device or string.format("%x", math.random(0x10000, 0xfffff))
-        S.st.events = type(l.events) == "table" and l.events or {}
+        -- outbox: events.jsonl (0.2.0 kept them in local.json)
+        local events = type(l.events) == "table" and l.events or {}
+        local raw = read_file(EVENTS_PATH)
+        local bad = 0
+        if raw then
+            for line in raw:gmatch("[^\n]+") do
+                local ev = Deps.json_decode(line)
+                if type(ev) == "table" and ev.id then events[#events + 1] = ev else bad = bad + 1 end
+            end
+        end
+        if bad > 0 then warn(bad, "unreadable lines in the outbox file were skipped") end
+        S.st.events = Core.merge_events(events, {})
+        if l.events then rewrite_events(); save_local() end
         local w = load_json(DATA_DIR .. "/words.json") or {}
         if type(w.words) == "table" then
             for k, v in pairs(w.words) do
@@ -141,26 +225,31 @@ local function load_all()
         end
         for _i, id in ipairs(type(w.applied) == "table" and w.applied or {}) do S.st.applied[id] = true end
         S.st.rules = type(w.rules) == "table" and w.rules or {}
+        S.st.stamps.data = w.v == 2 and w.stamp or nil
         local r = load_json(DATA_DIR .. "/reader.json")
         if type(r) == "table" then
-            S.st.reader = { stories = r.stories or {}, done = r.done or {}, fix = r.fix or {} }
+            local doc = r.v == 2 and r.doc or r
+            if type(doc) == "table" then
+                S.st.reader = { stories = doc.stories or {}, done = doc.done or {}, fix = doc.fix or {} }
+                S.st.stamps.reader = r.v == 2 and r.stamp or nil
+            end
         end
     end)
-    if not ok then log("loading the saved state FAILED:", err) end
+    if not ok then show_error(Errors.new("RR-LOAD-01", err)) end
     Core.rebuild_overlay(S.st)
-    log("state loaded:", tostring(#S.st.events), "outbox events,", tostring(#(S.st.reader.stories or {})), "stories")
+    local n = 0
+    for _k in pairs(S.st.words) do n = n + 1 end
+    info(string.format("loaded in %s: %d words, %d stories, %d outbox events", since(t0), n, #(S.st.reader.stories or {}), #S.st.events))
 end
 
-local function auto_known_on()
-    if S.settings.autoKnown ~= nil then return S.settings.autoKnown end
-    return S.st.rules.readerAutoKnown ~= false
-end
+local function setting(key) return Core.setting(S.st, key) end
 
 local function safe_id(id) return (tostring(id):gsub("[^%w%-_]", "_")) end
 local function story_path(story) return STORY_DIR .. "/" .. safe_id(story.id) .. ".html" end
+local function is_story_file(file) return type(file) == "string" and file:sub(1, #STORY_DIR + 1) == STORY_DIR .. "/" end
 
 local function story_for_file(file)
-    if type(file) ~= "string" or file:sub(1, #STORY_DIR + 1) ~= STORY_DIR .. "/" then return nil end
+    if not is_story_file(file) then return nil end
     local base = file:sub(#STORY_DIR + 2):gsub("%.html$", "")
     for _i, s in ipairs(S.st.reader.stories or {}) do
         if safe_id(s.id) == base then return s end
@@ -169,49 +258,71 @@ local function story_for_file(file)
 end
 
 local function write_story(story)
+    local t0 = now_ms()
     local others = 0
     for _i, s in ipairs(Core.unread(S.st)) do if s.id ~= story.id then others = others + 1 end end
     local html = Core.story_html(S.st, story, { ready = others })
-    return Deps.write_file(story_path(story), html)
+    local ok = Deps.write_file(story_path(story), html)
+    info(string.format("story page %s written: %d bytes in %s", story.id, #html, since(t0)))
+    return ok
 end
 
--- Story files of stories that are gone from the cloud (and their KOReader settings folders)
 local function tidy_story_files()
     local keep = {}
     for _i, s in ipairs(S.st.reader.stories or {}) do keep[safe_id(s.id)] = true end
+    local removed = 0
     pcall(function()
         for name in lfs.dir(STORY_DIR) do
             local base = name:match("^(.-)%.html$") or name:match("^(.-)%.sdr$")
-            if base and not keep[base] then Deps.rmtree(STORY_DIR .. "/" .. name) end
+            if base and not keep[base] then Deps.rmtree(STORY_DIR .. "/" .. name); removed = removed + 1 end
         end
     end)
+    if removed > 0 then info("removed", removed, "old story files") end
 end
 
 -- ---- cloud ------------------------------------------------------------------------------------------------
-local function cloud()
-    local function call(method, url, body)
-        local headers = { ["x-lexi-token"] = S.token }
-        if body then headers["Content-Type"] = "application/json" end
-        local code, res = Deps.http_request(method, url, headers, body)
-        if not code then return nil, res end
-        local parsed = res and res ~= "" and Deps.json_decode(res) or nil
-        if code == 409 then return nil, "another device saved first", 409 end
-        if code == 401 then return nil, "the sync key was refused (unlock with your PIN again)", 401 end
-        if code ~= 200 then return nil, "HTTP " .. tostring(code) .. (type(parsed) == "table" and parsed.error and (": " .. tostring(parsed.error)) or ""), code end
-        return parsed or {}
+local function call(method, label, url, body)
+    local t0 = now_ms()
+    local headers = { ["x-lexi-token"] = S.token }
+    if body then headers["Content-Type"] = "application/json" end
+    local code, res = Deps.http_request(method, url, headers, body)
+    if not code then
+        local err = Errors.network(res)
+        warn(string.format("%s %s failed after %s: %s", method, label, since(t0), tostring(res)))
+        return nil, err
     end
+    local t1 = now_ms()
+    local parsed = (res and res ~= "") and Deps.json_decode(res) or nil
+    info(string.format("%s %s -> HTTP %d, %d bytes up, %d bytes down, %d ms network, %d ms reading",
+        method, label, code, body and #body or 0, res and #res or 0, t1 - t0, now_ms() - t1))
+    if code ~= 200 then
+        return nil, Errors.http(code, type(parsed) == "table" and parsed.error or nil)
+    end
+    if type(parsed) ~= "table" then return nil, Errors.new("RR-SYNC-BAD", (res or ""):sub(1, 120)) end
+    return parsed
+end
+
+local function cloud()
     return {
-        get = function(doc)
-            local r, err, code = call("GET", CLOUD_URL .. "?doc=" .. doc)
-            if not r then return nil, nil, err, code end
+        get = function(doc, since_stamp)
+            local url = CLOUD_URL .. "?doc=" .. doc
+            if since_stamp then url = url .. "&since=" .. tostring(since_stamp):gsub("[^%w%-%.:_]", function(c) return string.format("%%%02X", c:byte()) end) end
+            local r, err = call("GET", doc, url)
+            if not r then return nil, nil, err end
+            if r.unchanged then return nil, r.updatedAt, nil, true end
             return r.content, r.updatedAt
         end,
         put = function(doc, content, base)
             local body = Deps.json_encode({ doc = doc, content = content, baseUpdatedAt = base })
-            if not body then return nil, "could not encode" end
-            local r, err, code = call("POST", CLOUD_URL, body)
-            if not r then return nil, err, code end
+            if not body then return nil, Errors.new("RR-SYNC-ENC", doc) end
+            local r, err = call("POST", doc, CLOUD_URL, body)
+            if not r then return nil, err end
             return r.updatedAt or true
+        end,
+        post = function(label, payload)
+            local body = Deps.json_encode(payload)
+            if not body then return nil, Errors.new("RR-SYNC-ENC", label) end
+            return call("POST", label, CLOUD_URL, body)
         end,
     }
 end
@@ -221,7 +332,70 @@ local function online()
     return ok and res
 end
 
--- ---- the plugin ------------------------------------------------------------------------------------------
+-- Runs a sync; returns the summary or nil, err. Saves whatever changed.
+local function do_sync(opts)
+    local t0 = now_ms()
+    local res, err = Core.sync(S.st, cloud(), os.time(), opts)
+    if not res then
+        if err and err.code == "RR-SYNC-401" then S.token = nil; save_local() end
+        return nil, err
+    end
+    if res.changed.data then save_words() end
+    if res.changed.reader then save_reader(); tidy_story_files() end
+    rewrite_events()
+    S.last_sync = os.time()
+    save_local()
+    info(string.format("sync done in %s: words %s, stories %s, %d ready, %d sent, %d waiting for the website",
+        since(t0), res.changed.data and "updated" or "unchanged", res.changed.reader and "updated" or "unchanged",
+        res.unread, res.sent, res.pending))
+    return res
+end
+
+-- ---- top menu tab with its own icon ---------------------------------------------------------------------------
+local ICON_FALLBACK = "book.opened"
+local TAB_ITEMS = {
+    "rusreader_continue", "rusreader_stories", "rusreader_sync", "rusreader_make",
+    "----------------------------",
+    "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
+    "----------------------------",
+    "rusreader_account", "rusreader_help",
+}
+
+-- KOReader shows icons from koreader/icons/ only if that folder existed when it started; our icon is copied
+-- there, and the built-in book icon is used until the next start.
+local function tab_icon()
+    if S.icon then return S.icon end
+    local had_dir = lfs.attributes(ICONS_DIR, "mode") == "directory"
+    local target = ICONS_DIR .. "/rusreader.tab.svg"
+    local src = read_file(PLUGIN_DIR .. "/rr_icon.svg")
+    if src and read_file(target) ~= src then
+        lfs.mkdir(ICONS_DIR)
+        if not Deps.write_file(target, src) then warn("could not copy the tab icon to", target) end
+    end
+    S.icon = (had_dir and read_file(target)) and "rusreader.tab" or ICON_FALLBACK
+    return S.icon
+end
+
+local function install_tab()
+    local done = false
+    for _i, name in ipairs({ "ui/elements/reader_menu_order", "ui/elements/filemanager_menu_order" }) do
+        local ok, order = pcall(require, name)
+        if ok and type(order) == "table" and type(order["KOMenu:menu_buttons"]) == "table" then
+            local buttons = order["KOMenu:menu_buttons"]
+            local present, pos = false, #buttons + 1
+            for i, b in ipairs(buttons) do
+                if b == "rusreader" then present = true end
+                if b == "main" then pos = i end
+            end
+            if not present then table.insert(buttons, pos, "rusreader") end
+            order.rusreader = TAB_ITEMS
+            done = true
+        end
+    end
+    return done
+end
+
+-- ---- the plugin -------------------------------------------------------------------------------------------
 local RusReader = WidgetContainer:extend{
     name = "rusreader",
     is_doc_only = false,
@@ -229,7 +403,6 @@ local RusReader = WidgetContainer:extend{
 
 function RusReader:init()
     self.version = Updater.read_version(PLUGIN_DIR .. "/_meta.lua") or "?"
-    load_all()
     Dispatcher:registerAction("rusreader_continue", {
         category = "none", event = "RusReaderContinue", title = _("RusReader: continue reading"), general = true,
     })
@@ -238,19 +411,27 @@ function RusReader:init()
     })
     self.ui.menu:registerToMainMenu(self)
     local doc = self.ui.document
-    self.story = doc and story_for_file(doc.file) or nil
-    if self.story then
-        log("story opened:", self.story.id, "(version " .. self.version .. ")")
-        local ok, err = pcall(function() self:setupStoryGestures() end)
-        if not ok then log("setting up taps FAILED:", err) end
+    if doc and is_story_file(doc.file) then   -- ordinary books: nothing is loaded, no cost
+        ensure()
+        self.story = story_for_file(doc.file)
+        if self.story then
+            info("story opened:", self.story.id, "(plugin " .. self.version .. ")")
+            local ok, err = pcall(function() self:setupStoryGestures() end)
+            if not ok then show_error(Errors.new("RR-BUG-01", "taps: " .. tostring(err))) end
+        else
+            warn("a RusReader story file is open but its story is no longer on this Kindle:", doc.file)
+        end
     end
 end
 
-function RusReader:onRusReaderContinue() self:continueReading(); return true end
-function RusReader:onRusReaderSync() self:syncNow(false); return true end
+function RusReader:onRusReaderContinue() guarded("continue", function() self:continueReading() end)(); return true end
+function RusReader:onRusReaderSync() guarded("sync", function() self:syncNow(false) end)(); return true end
 
-local function say(text, timeout)
-    UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
+function RusReader:onReaderReady()
+    if S.redraw_t0 then
+        info("page redrawn and ready in", since(S.redraw_t0))
+        S.redraw_t0 = nil
+    end
 end
 
 -- ---- taps and long presses in a story ---------------------------------------------------------------------
@@ -290,12 +471,11 @@ function RusReader:onStoryTap(ges)
     if not self.story then return false end
     local link = self:linkAt(ges)
     if not link then return false end
-    local ok, err = pcall(function()
-        if link == "rr:next" then self:finishStory() return end
+    guarded("tap", function()
+        if link == "rr:next" then return self:finishStory() end
         local n = tonumber(link:match("^rr:(%d+)$"))
         if n then self:onWord(n) end
-    end)
-    if not ok then log("tap FAILED:", err) end
+    end)()
     return true
 end
 
@@ -306,16 +486,15 @@ function RusReader:onStoryHold(ges)
     if not n then
         local ok, w = pcall(function() return self.ui.document:getWordFromPosition(ges.pos, true) end)
         local word = ok and type(w) == "table" and w.word or nil
-        if not (word and Core.tokenize(word)[1]) then return false end   -- not Russian: KOReader's own menu
-        n = Core.token_for_form(self.story, Core.tokenize(word)[1].form)
+        local tok = word and Core.tokenize(word)[1]
+        if not tok then return false end   -- not Russian: KOReader's own menu
+        n = Core.token_for_form(self.story, tok.form)
         if not n then
-            local form = Core.tokenize(word)[1].form
-            self:showPopup(Core.norm(form), form, nil)
+            guarded("long press", function() self:showPopup(Core.norm(tok.form), tok.form, nil) end)()
             return true
         end
     end
-    local ok, err = pcall(function() self:onWord(n, true) end)
-    if not ok then log("long press FAILED:", err) end
+    guarded("long press", function() self:onWord(n, true) end)()
     return true
 end
 
@@ -326,12 +505,18 @@ function RusReader:touched()
 end
 
 function RusReader:onWord(n, from_hold)
-    local lemma, form, si, changed = Core.tap(S.st, clock, self.story, n, (not from_hold) and S.last_tap or nil)
-    if not lemma then return end
+    local t0 = now_ms()
+    local lemma, form, si, changed, ev = Core.tap(S.st, clock, self.story, n, (not from_hold) and S.last_tap or nil)
+    if not lemma then return warn("tap on a word number this story does not have:", n) end
     self:touched()[lemma] = true
     S.last_tap = lemma
-    if changed then S.dirty = true; save_local() end
+    if changed then
+        S.dirty = true
+        append_events({ ev })
+        info("tap:", lemma, "->", ev.to)
+    end
     self:showPopup(lemma, form, si)
+    info(string.format("popup for %s (%s) shown in %s", lemma, tostring(form), since(t0)))
 end
 
 function RusReader:showPopup(lemma, form, si)
@@ -348,33 +533,35 @@ function RusReader:showPopup(lemma, form, si)
     local function status_button(s)
         return {
             text = (status == s and "✓ " or "") .. _(Core.LABEL[s]),
-            callback = function()
-                if Core.set_status(S.st, clock, lemma, s, meaning, story, form) then S.dirty = true; save_local() end
+            callback = guarded("status", function()
+                local changed, ev = Core.set_status(S.st, clock, lemma, s, meaning, story, form)
+                if changed then S.dirty = true; append_events({ ev }); info("popup:", lemma, "->", s) end
                 self:touched()[lemma] = true
                 done_with_popup()
-            end,
+            end),
         }
     end
     local rows = { { status_button("new"), status_button("learning"), status_button("known"), status_button("ignored") } }
     if story and form then
-        local alt = {}
+        local alt = 0
         for _i, r in ipairs(Core.readings_of(story, form)) do
-            if r ~= lemma and #alt < 3 then
-                alt[#alt + 1] = {
+            if r ~= lemma and alt < 3 then
+                alt = alt + 1
+                rows[#rows + 1] = { {
                     text = _("Not this word: ") .. r,
-                    callback = function()
-                        Core.set_fix(S.st, clock, form, r)
+                    callback = guarded("not this word", function()
+                        local _c, ev = Core.set_fix(S.st, clock, form, r)
+                        append_events({ ev })
+                        info("not this word:", form, "->", r)
                         self:touched()[r] = true
                         S.last_tap = r
                         S.dirty = true
-                        save_local()
                         UIManager:close(dlg)
                         self:showPopup(r, form, si)
-                    end,
-                }
+                    end),
+                } }
             end
         end
-        for _i, b in ipairs(alt) do rows[#rows + 1] = { b } end
     end
     local extra = {}
     local sent = story and si and story.s and story.s[si]
@@ -393,7 +580,8 @@ function RusReader:showPopup(lemma, form, si)
             text = _("Dictionary"),
             callback = function()
                 UIManager:close(dlg)
-                pcall(function() self.ui.dictionary:onLookupWord(form) end)
+                local ok, err = pcall(function() self.ui.dictionary:onLookupWord(form) end)
+                if not ok then warn("dictionary lookup failed:", err) end
             end,
         }
     end
@@ -416,11 +604,10 @@ function RusReader:afterPopup()
 end
 
 function RusReader:redraw()
-    local ok, err = pcall(function()
-        write_story(self.story)
-        self.ui:reloadDocument(nil, true)
-    end)
-    if not ok then log("redraw FAILED:", err) end
+    S.redraw_t0 = now_ms()
+    if not write_story(self.story) then return show_error(Errors.new("RR-STORY-02", story_path(self.story))) end
+    local ok, err = pcall(function() self.ui:reloadDocument(nil, true) end)
+    if not ok then S.redraw_t0 = nil; show_error(Errors.new("RR-STORY-04", err)) end
 end
 
 -- ---- page turns -------------------------------------------------------------------------------------------
@@ -433,6 +620,8 @@ function RusReader:pageLinks()
             local n = type(uri) == "string" and tonumber(uri:match("^rr:(%d+)$"))
             if n then out[#out + 1] = n end
         end
+    elseif not ok then
+        warn("could not read the links of the page:", links)
     end
     return out
 end
@@ -442,17 +631,19 @@ function RusReader:onPageUpdate(pageno)
     local prev = S.page
     S.last_tap = nil
     local ok, err = pcall(function()
-        if prev and prev.story == self.story.id and pageno > prev.page and auto_known_on() then
-            local n = Core.auto_known(S.st, clock, self.story, prev.links, self:touched())
+        local t0 = now_ms()
+        if prev and prev.story == self.story.id and pageno > prev.page and setting("readerAutoKnown") then
+            local evs = {}
+            local n = Core.auto_known(S.st, clock, self.story, prev.links, self:touched(), evs)
             if n > 0 then
                 S.dirty = true
-                save_local()
-                log("page", prev.page, "left:", n, "new words are now known")
+                append_events(evs)
             end
+            info(string.format("page %d -> %d: %d words on the page left, %d new words now known (%s)", prev.page, pageno, #prev.links, n, since(t0)))
         end
         S.page = { story = self.story.id, page = pageno, links = self:pageLinks() }
     end)
-    if not ok then log("page turn FAILED:", err) end
+    if not ok then log("E", Errors.line(Errors.new("RR-BUG-01", "page turn: " .. tostring(err)))) end
 end
 
 -- ---- stories ----------------------------------------------------------------------------------------------
@@ -461,19 +652,16 @@ function RusReader:openStory(story)
     S.page = nil
     S.dirty = false
     save_local()
+    if not write_story(story) then return show_error(Errors.new("RR-STORY-02", story_path(story))) end
+    local file = story_path(story)
     local ok, err = pcall(function()
-        assert(write_story(story))
-        local file = story_path(story)
         if self.ui.document and self.ui.switchDocument then
             self.ui:switchDocument(file)
         else
             require("apps/reader/readerui"):showReader(file)
         end
     end)
-    if not ok then
-        log("could not open the story:", err)
-        say(_("Could not open the story: ") .. tostring(err))
-    end
+    if not ok then show_error(Errors.new("RR-STORY-03", err)) end
 end
 
 function RusReader:nextStory(skip_id)
@@ -483,22 +671,30 @@ end
 
 function RusReader:finishStory()
     local story = self.story
-    if auto_known_on() then Core.auto_known(S.st, clock, story, self:pageLinks(), self:touched()) end
-    Core.mark_done(S.st, clock, story.id)
+    local evs = {}
+    if setting("readerAutoKnown") then Core.auto_known(S.st, clock, story, self:pageLinks(), self:touched(), evs) end
+    local _c, ev = Core.mark_done(S.st, clock, story.id)
+    evs[#evs + 1] = ev
+    append_events(evs)
     S.touched[story.id] = nil
-    save_local()
-    log("finished story", story.id)
-    if online() and S.token then self:quietSync() end
+    info("finished story", story.id)
+    if online() and S.token then
+        local res, err = do_sync({ skip_words = true })
+        if not res then warn("quick sync after finishing failed:", Errors.line(err)) end
+        local left = #Core.unread(S.st)
+        if left < (setting("readerBuffer") or 4) then self:makeStory(true) end
+    end
     local nxt = self:nextStory(story.id)
     if nxt then return self:openStory(nxt) end
     UIManager:show(ConfirmBox:new{
-        text = _("Well done! No more stories are ready on this Kindle.\n\nAsk GitHub to write new ones now? They arrive in a few minutes; then use RusReader → Sync now."),
-        ok_text = _("Make stories"),
-        ok_callback = function() self:makeStories() end,
+        text = _("Well done! No more stories are ready on this Kindle.\n\nMake a new one now? It takes a few minutes; RusReader tells you when it is here."),
+        ok_text = _("Make a story"),
+        ok_callback = guarded("make", function() self:makeStory() end),
     })
 end
 
 function RusReader:continueReading()
+    ensure()
     if not S.token then return self:askPin(function() self:continueReading() end) end
     local function open()
         local cur = S.current and Core.story_by_id(S.st, S.current)
@@ -506,9 +702,9 @@ function RusReader:continueReading()
         local nxt = self:nextStory()
         if nxt then return self:openStory(nxt) end
         UIManager:show(ConfirmBox:new{
-            text = _("No stories are ready yet.\n\nAsk GitHub to write some now? They arrive in a few minutes; then use RusReader → Sync now."),
-            ok_text = _("Make stories"),
-            ok_callback = function() self:makeStories() end,
+            text = Errors.text(Errors.new("RR-STORY-01")) .. "\n\n" .. _("Make one now?"),
+            ok_text = _("Make a story"),
+            ok_callback = guarded("make", function() self:makeStory() end),
         })
     end
     if online() and os.time() - (S.last_sync or 0) > AUTO_SYNC_SECONDS then
@@ -519,25 +715,23 @@ function RusReader:continueReading()
 end
 
 function RusReader:storyList()
-    local rows = {}
-    local dlg
+    ensure()
+    local rows, dlg = {}, nil
     for _i, s in ipairs(Core.unread(S.st)) do
         rows[#rows + 1] = { { text = s.title or s.id, callback = function() UIManager:close(dlg); self:openStory(s) end } }
     end
-    local finished = {}
     for _i, s in ipairs(S.st.reader.stories or {}) do
-        if Core.is_done(S.st, s.id) then finished[#finished + 1] = s end
+        if Core.is_done(S.st, s.id) then
+            rows[#rows + 1] = { { text = _("Read again: ") .. (s.title or s.id), callback = function() UIManager:close(dlg); self:openStory(s) end } }
+        end
     end
-    for _i, s in ipairs(finished) do
-        rows[#rows + 1] = { { text = _("Read again: ") .. (s.title or s.id), callback = function() UIManager:close(dlg); self:openStory(s) end } }
-    end
-    if #rows == 0 then return say(_("No stories on this Kindle yet. Use Sync now, or Make stories now.")) end
+    if #rows == 0 then return show_error(Errors.new("RR-STORY-01")) end
     rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
     dlg = ButtonDialog:new{ title = _("RusReader stories"), title_align = "center", buttons = rows }
     UIManager:show(dlg)
 end
 
--- ---- PIN, sync, GitHub ------------------------------------------------------------------------------------
+-- ---- PIN, sync, making stories ----------------------------------------------------------------------------
 function RusReader:askPin(after)
     local dlg
     dlg = InputDialog:new{
@@ -549,7 +743,7 @@ function RusReader:askPin(after)
             { text = _("Unlock"), is_enter_default = true, callback = function()
                 local pin = dlg:getInputText()
                 UIManager:close(dlg)
-                self:unlock(pin, after)
+                guarded("unlock", function() self:unlock(pin, after) end)()
             end },
         } },
     }
@@ -558,90 +752,185 @@ function RusReader:askPin(after)
 end
 
 function RusReader:unlock(pin, after)
+    ensure()
     pin = tostring(pin or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local t0 = now_ms()
     local plain = Core.vault_decrypt(VAULT, pin, Deps.hasher("sha256"))
     local keys = plain and Deps.json_decode(plain)
-    if type(keys) ~= "table" or type(keys.g) ~= "string" or #keys.g < 20 then
-        return say(_("Wrong PIN."))
-    end
+    if type(keys) ~= "table" then return show_error(Errors.new("RR-PIN-01")) end
+    if type(keys.g) ~= "string" or #keys.g < 20 then return show_error(Errors.new("RR-PIN-02")) end
     S.token = keys.g   -- only the sync key is kept on the Kindle
     save_local()
-    log("unlocked with the PIN")
+    info("unlocked with the PIN in", since(t0))
     self:syncNow(false, after)
 end
 
-function RusReader:quietSync()
-    local ok, res, err = pcall(Core.sync, S.st, cloud(), os.time(), { skip_words = true })
-    if ok and res then
-        save_local()
-        save_cloud_copy()
-        log("quick sync: sent", res.sent, "pending", res.pending)
-    else
-        log("quick sync failed:", tostring(ok and err or res))
-    end
-end
-
 function RusReader:syncNow(quiet, after)
+    ensure()
     if not S.token then return self:askPin(after) end
-    NetworkMgr:runWhenOnline(function()
-        local info = InfoMessage:new{ text = _("RusReader: syncing...") }
-        UIManager:show(info)
+    NetworkMgr:runWhenOnline(guarded("sync", function()
+        local msg = InfoMessage:new{ text = _("RusReader: syncing...") }
+        UIManager:show(msg)
         UIManager:forceRePaint()
-        local ok, res, err = pcall(Core.sync, S.st, cloud(), os.time())
-        UIManager:close(info)
-        if not ok or not res then
-            local msg = tostring(ok and err or res)
-            log("sync FAILED:", msg)
-            if msg:find("refused", 1, true) then S.token = nil; save_local() end
-            say(_("Sync failed: ") .. msg)
-            if after and Core.unread(S.st)[1] then after() end
+        local res, err = do_sync()
+        UIManager:close(msg)
+        if not res then
+            show_error(err)
+            if after and S.token and Core.unread(S.st)[1] then after() end
             return
         end
-        S.last_sync = os.time()
-        save_local()
-        save_cloud_copy()
-        tidy_story_files()
-        log("synced:", tostring(res.words), "words,", res.unread, "stories ready, sent", res.sent, ", waiting", res.pending)
         if not quiet then
             local text = string.format(_("Synced. %d %s ready."), res.unread, res.unread == 1 and _("story") or _("stories"))
             if res.sent > 0 then text = text .. "\n" .. string.format(_("%d changes sent."), res.sent) end
             if res.pending > 0 then
-                text = text .. "\n" .. string.format(_("%d changes reach your word list the next time the website or the story job syncs."), res.pending)
+                text = text .. "\n" .. string.format(_("%d changes reach your word list and settings the next time the website or the story job syncs."), res.pending)
             end
             say(text, after and 3 or nil)
         end
         if after then after() end
-    end)
+    end))
 end
 
-function RusReader:makeStories()
-    if not S.token then return self:askPin(function() self:makeStories() end) end
-    NetworkMgr:runWhenOnline(function()
-        local body = Deps.json_encode({ ref = "main", inputs = { refill = "true" } })
-        local code, res = Deps.http_request("POST", DISPATCH_URL, {
-            Authorization = "Bearer " .. S.token,
-            Accept = "application/vnd.github+json",
-            ["Content-Type"] = "application/json",
-        }, body)
-        log("asked GitHub for stories:", tostring(code))
-        if code == 204 then
-            say(_("GitHub is writing new stories. In a few minutes use RusReader → Sync now."))
-        else
-            say(string.format(_("GitHub did not accept it (%s). The 15-minute schedule makes stories anyway."), tostring(code or res)))
+-- Looks for a story made after "Make a story now", quietly, a few times
+function RusReader:scheduleStoryChecks(before)
+    S.checks = S.checks + 1
+    local my = S.checks
+    for _i, delay in ipairs(STORY_CHECKS) do
+        UIManager:scheduleIn(delay, function()
+            if my ~= S.checks or not online() or not S.token then return end
+            local res, err = do_sync({ skip_words = true })
+            if not res then return warn("looking for the new story failed:", Errors.line(err)) end
+            if res.unread > before then
+                S.checks = S.checks + 1   -- found: stop looking
+                info("the new story arrived")
+                say(_("A new RusReader story is ready."), 4)
+            end
+        end)
+    end
+end
+
+function RusReader:makeStory(quiet)
+    ensure()
+    if not S.token then return self:askPin(function() self:makeStory() end) end
+    local function go()
+        local before = #Core.unread(S.st)
+        local r, err = cloud().post("refill", { doc = "refill" })
+        if not r then
+            if quiet then return warn("asking for stories failed:", Errors.line(err)) end
+            return show_error(err)
         end
-    end)
+        info("asked GitHub for stories:", tostring(r.status), "using the", tostring(r.using), "token", r.message and ("(" .. tostring(r.message) .. ")") or "",
+            r.deviceScopes and ("scopes: " .. tostring(r.deviceScopes)) or "")
+        if r.ok then
+            self:scheduleStoryChecks(before)
+            if not quiet then say(_("A new story is being written. It takes a few minutes; RusReader tells you when it is here.")) end
+        else
+            local e = Errors.github(r.status, r.message)
+            if quiet then return warn(Errors.line(e)) end
+            show_error(e)
+        end
+    end
+    if quiet then return go() end
+    NetworkMgr:runWhenOnline(guarded("make", go))
 end
 
 function RusReader:sendLog()
+    ensure()
     if not S.token then return self:askPin(function() self:sendLog() end) end
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenOnline(guarded("send log", function()
         local c = cloud()
         local _content, stamp = c.get("klog")
         local lines = {}
-        for i = math.max(1, #mem_log - 300), #mem_log do lines[#lines + 1] = mem_log[i] end
-        local ok, err = c.put("klog", { at = Core.iso_now(), version = self.version, device = S.device, log = lines }, stamp)
-        say(ok and _("Log sent.") or (_("Could not send the log: ") .. tostring(err)))
-    end)
+        for i = math.max(1, #mem_log - 400), #mem_log do lines[#lines + 1] = mem_log[i] end
+        local env = { plugin = self.version, device = S.device, outbox = #S.st.events, stories = #(S.st.reader.stories or {}) }
+        pcall(function() env.koreader = require("version"):getCurrentRevision() end)
+        pcall(function() env.model = require("device").model end)
+        local ok, err = c.put("klog", { at = Core.iso_now(), version = self.version, env = env, log = lines }, stamp)
+        if ok then say(_("Log sent.")) else show_error(Errors.new("RR-LOG-01", Errors.line(err))) end
+    end))
+end
+
+-- ---- settings (the website's, synced) ---------------------------------------------------------------------
+function RusReader:changeSetting(key, value, touchmenu)
+    local ok, ev = Core.set_setting(S.st, clock, key, value)
+    if not ok then return end
+    append_events({ ev })
+    info("setting", key, "=", tostring(ev.v))
+    if touchmenu and touchmenu.updateItems then pcall(function() touchmenu:updateItems() end) end
+    if online() and S.token then
+        local res, err = do_sync({ skip_words = true })
+        if not res then warn("sending the setting failed (it waits in the outbox):", Errors.line(err)) end
+    end
+end
+
+function RusReader:settingItem(d)
+    local item = {
+        text_func = function()
+            ensure()
+            if d.type == "bool" then return _(d.label) end
+            return _(d.label) .. ": " .. Core.setting_label(d.key, setting(d.key))
+        end,
+        keep_menu_open = true,
+        help_text = d.help,
+    }
+    if d.type == "bool" then
+        item.checked_func = function() ensure(); return setting(d.key) == true end
+        item.callback = guarded("setting", function(touchmenu) self:changeSetting(d.key, not setting(d.key), touchmenu) end)
+    elseif d.type == "choice" then
+        item.sub_item_table = {}
+        for _i, c in ipairs(d.choices) do
+            item.sub_item_table[#item.sub_item_table + 1] = {
+                text = _(c[2]),
+                radio = true,
+                checked_func = function() ensure(); return setting(d.key) == c[1] end,
+                callback = guarded("setting", function(touchmenu) self:changeSetting(d.key, c[1], touchmenu) end),
+            }
+        end
+        item.keep_menu_open = nil
+    elseif d.type == "int" then
+        item.callback = guarded("setting", function(touchmenu)
+            local SpinWidget = require("ui/widget/spinwidget")
+            UIManager:show(SpinWidget:new{
+                title_text = _(d.label),
+                info_text = d.help,
+                value = setting(d.key),
+                value_min = d.min, value_max = d.max, value_step = d.step,
+                value_hold_step = math.max(d.step * 5, math.floor((d.max - d.min) / 20)),
+                precision = "%d",
+                default_value = d.default,
+                ok_text = _("Save"),
+                callback = function(spin) self:changeSetting(d.key, spin.value, touchmenu) end,
+            })
+        end)
+    elseif d.type == "text" then
+        item.callback = guarded("setting", function(touchmenu)
+            local dlg
+            dlg = InputDialog:new{
+                title = _(d.label),
+                input = setting(d.key) or "",
+                description = d.help,
+                buttons = { {
+                    { text = _("Cancel"), id = "close", callback = function() UIManager:close(dlg) end },
+                    { text = _("Save"), is_enter_default = true, callback = function()
+                        local v = dlg:getInputText()
+                        UIManager:close(dlg)
+                        self:changeSetting(d.key, v, touchmenu)
+                    end },
+                } },
+            }
+            UIManager:show(dlg)
+            pcall(function() dlg:onShowKeyboard() end)
+        end)
+    end
+    return item
+end
+
+function RusReader:settingGroup(group)
+    local out = {}
+    for _i, d in ipairs(Core.SETTINGS) do
+        if d.group == group then out[#out + 1] = self:settingItem(d) end
+    end
+    return out
 end
 
 -- ---- updates ----------------------------------------------------------------------------------------------
@@ -650,23 +939,24 @@ function RusReader:updateContext()
 end
 
 function RusReader:checkForUpdates()
-    NetworkMgr:runWhenOnline(function()
-        local info = InfoMessage:new{ text = _("Checking for updates...") }
-        UIManager:show(info)
+    NetworkMgr:runWhenOnline(guarded("update check", function()
+        local msg = InfoMessage:new{ text = _("Checking for updates...") }
+        UIManager:show(msg)
         UIManager:forceRePaint()
-        local m, msg = Updater.check(MANIFEST_URL, self.version, Deps.updater_deps())
-        UIManager:close(info)
-        log("update check:", tostring(msg), m and m.version or "")
+        local t0 = now_ms()
+        local m, why = Updater.check(MANIFEST_URL, self.version, Deps.updater_deps())
+        UIManager:close(msg)
+        info("update check in", since(t0) .. ":", tostring(why), m and m.version or "")
         if not m then
-            say(msg == "up to date" and (_("RusReader is up to date: version ") .. self.version) or (_("Update check failed: ") .. tostring(msg)))
-            return
+            if why == "up to date" then return say(_("RusReader is up to date: version ") .. self.version) end
+            return show_error(Errors.new("RR-UPD-01", why))
         end
         UIManager:show(ConfirmBox:new{
             text = string.format(_("RusReader %s is available (you have %s).\n\n%s\n\nUpdate now?"), m.version, self.version, tostring(m.notes or "")),
             ok_text = _("Update"),
-            ok_callback = function() self:applyUpdate(m) end,
+            ok_callback = guarded("update", function() self:applyUpdate(m) end),
         })
-    end)
+    end))
 end
 
 local function restart(text)
@@ -674,62 +964,83 @@ local function restart(text)
 end
 
 function RusReader:applyUpdate(m)
-    local info = InfoMessage:new{ text = _("Downloading the update...") }
-    UIManager:show(info)
+    local msg = InfoMessage:new{ text = _("Downloading the update...") }
+    UIManager:show(msg)
     UIManager:forceRePaint()
-    local ok, msg = Updater.apply(m, self:updateContext(), Deps.updater_deps())
-    UIManager:close(info)
-    log("update:", tostring(ok), tostring(msg))
+    local t0 = now_ms()
+    local ok, why = Updater.apply(m, self:updateContext(), Deps.updater_deps())
+    UIManager:close(msg)
+    info("update to", m.version, ok and "installed" or "FAILED", "in", since(t0), tostring(why))
     if ok then restart(_("RusReader was updated. Restart KOReader to use the new version."))
-    else say(_("The update did not work, nothing was changed: ") .. tostring(msg)) end
+    else show_error(Errors.new("RR-UPD-02", why)) end
 end
 
 function RusReader:rollback()
-    local ok, msg = Updater.rollback(self:updateContext(), Deps.updater_deps())
-    log("rollback:", tostring(ok), tostring(msg))
-    if ok then restart(_("Went back to the previous version. Restart KOReader.")) else say(tostring(msg)) end
+    local ok, why = Updater.rollback(self:updateContext(), Deps.updater_deps())
+    info("rollback:", tostring(ok), tostring(why))
+    if ok then restart(_("Went back to the previous version. Restart KOReader.")) else show_error(Errors.new("RR-UPD-03", why)) end
 end
 
 -- ---- menu -------------------------------------------------------------------------------------------------
-function RusReader:addToMainMenu(menu_items)
-    menu_items.rusreader = {
-        text = _("RusReader"),
-        sorting_hint = "tools",
-        sub_item_table = {
-            { text = _("Continue reading"), callback = function() self:continueReading() end },
-            { text = _("Stories"), callback = function() self:storyList() end },
-            { text = _("Sync now"), callback = function() self:syncNow(false) end },
-            { text = _("Make stories now"), callback = function() self:makeStories() end },
-            {
-                text = _("Settings"),
-                sub_item_table = {
-                    {
-                        text = _("Turning the page makes untapped new words known"),
-                        checked_func = function() return auto_known_on() end,
-                        callback = function() S.settings.autoKnown = not auto_known_on(); save_local() end,
-                    },
-                    {
-                        text_func = function() return S.token and _("Lock (forget the sync key)") or _("Unlock with your PIN") end,
-                        callback = function()
-                            if S.token then S.token = nil; save_local(); say(_("Locked.")) else self:askPin() end
-                        end,
-                    },
-                },
+function RusReader:menuItems()
+    return {
+        rusreader_continue = { text = _("Continue reading"), callback = guarded("continue", function() self:continueReading() end) },
+        rusreader_stories = { text = _("Stories"), callback = guarded("stories", function() self:storyList() end) },
+        rusreader_sync = { text = _("Sync now"), callback = guarded("sync", function() self:syncNow(false) end) },
+        rusreader_make = { text = _("Make a story now"), callback = guarded("make", function() self:makeStory() end) },
+        rusreader_set_story = { text = _("Story settings"), sub_item_table_func = function() return self:settingGroup("story") end },
+        rusreader_set_reader = { text = _("Reader settings"), sub_item_table_func = function() return self:settingGroup("reader") end },
+        rusreader_set_more = {
+            text = _("More settings"),
+            sub_item_table = {
+                { text = _("Story fine-tuning"), sub_item_table_func = function() return self:settingGroup("tuning") end },
+                { text = _("Learning rules"), sub_item_table_func = function() return self:settingGroup("learning") end },
             },
-            {
-                text = _("Updates and help"),
-                sub_item_table = {
-                    { text = _("Check for updates"), callback = function() self:checkForUpdates() end },
-                    { text = _("Go back to the previous version"), callback = function() self:rollback() end },
-                    { text = _("Show log"), keep_menu_open = true, callback = function()
-                        UIManager:show(TextViewer:new{ title = _("RusReader log"), text = #mem_log > 0 and table.concat(mem_log, "\n") or _("(empty)") })
-                    end },
-                    { text = _("Send log to the cloud"), callback = function() self:sendLog() end },
-                    { text = _("Version ") .. self.version, keep_menu_open = true, callback = function() end },
-                },
+        },
+        rusreader_account = {
+            text_func = function() ensure(); return S.token and _("Lock (forget the sync key)") or _("Unlock with your PIN") end,
+            keep_menu_open = true,
+            callback = guarded("account", function(touchmenu)
+                ensure()
+                if S.token then
+                    S.token = nil
+                    save_local()
+                    info("locked")
+                    say(_("Locked."))
+                else
+                    self:askPin()
+                end
+                if touchmenu and touchmenu.updateItems then pcall(function() touchmenu:updateItems() end) end
+            end),
+        },
+        rusreader_help = {
+            text = _("Updates and help"),
+            sub_item_table = {
+                { text = _("Check for updates"), callback = function() self:checkForUpdates() end },
+                { text = _("Go back to the previous version"), callback = guarded("rollback", function() self:rollback() end) },
+                { text = _("Show log"), keep_menu_open = true, callback = function()
+                    UIManager:show(TextViewer:new{ title = _("RusReader log (newest last)"), text = #mem_log > 0 and table.concat(mem_log, "\n") or _("(empty)") })
+                end },
+                { text = _("Send log to the cloud"), callback = function() self:sendLog() end },
+                { text = _("Version ") .. self.version, keep_menu_open = true, callback = function() end },
             },
         },
     }
+end
+
+function RusReader:addToMainMenu(menu_items)
+    local items = self:menuItems()
+    local tab_ok, res = pcall(install_tab)
+    if tab_ok and res then
+        menu_items.rusreader = { icon = tab_icon() }
+        for k, v in pairs(items) do menu_items[k] = v end
+    else
+        -- KOReader without the menu order tables: one entry in the tools tab instead
+        warn("could not add the RusReader tab:", tostring(res))
+        local sub = {}
+        for _i, id in ipairs(TAB_ITEMS) do if items[id] then sub[#sub + 1] = items[id] end end
+        menu_items.rusreader = { text = _("RusReader"), sorting_hint = "tools", sub_item_table = sub }
+    end
 end
 
 return RusReader

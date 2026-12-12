@@ -1,20 +1,36 @@
 # RusReader for KOReader (Kindle plugin)
 
-**Version 0.2 is the reader.** Your RusReader stories open as KOReader books:
+**Version 0.3: the reader, with its own tab, the website's settings and error codes.** Your RusReader stories open as KOReader books:
 - **Tap a word**: popup with its dictionary form and meaning, and **New / Learning / Known / Ignore**. A new word
   becomes learning on the first tap; tap the same word again to cycle (learning → known → new). The popup also has
   **Not this word** (the other dictionary word for that form), **Translate the sentence** and **Dictionary**
   (KOReader's own).
 - **Long press a word**: the same popup instead of KOReader's highlight menu (only in RusReader stories).
 - Lines under words: **dotted = new**, **solid = learning**, none = known.
-- **Turning the page** makes the new words you did not tap known (RusReader → Settings can turn it off).
+- **Turning the page** makes the new words you did not tap known (Reader settings can turn it off).
 - At the end: **Words in this story**, then **Finished: open the next story**.
 - Everything is saved on the Kindle at once and works offline; with Wi-Fi on, changes go to the cloud.
   Your word list changes the next time the website or the story job (every 15 minutes) syncs.
 - **Unlock once with your PIN** (the same as the website). Only the sync key is kept on the Kindle.
 
-Menu (tools tab → RusReader): Continue reading • Stories • Sync now • Make stories now • Settings •
-Updates and help (Check for updates, Go back to the previous version, Show log, Send log to the cloud).
+**Its own tab** in KOReader's top menu bar (the RusReader icon, just left of the ☰ menu; on the first start after
+installing it shows a book icon, the Я icon from the next start):
+Continue reading • Stories • Sync now • Make a story now • Story settings • Reader settings • More settings
+(story fine-tuning, learning rules) • Unlock / Lock • Updates and help (Check for updates, Go back to the previous
+version, Show log, Send log to the cloud, version).
+- **Settings are the website's** (story length, new words, topic, AI effort, proofreading, stories kept ready, known
+  words needed, auto-known, known words sent, new-word %, which known words, prompt caching, learning cap, reviews,
+  word list size). They come down with each sync; a change on the Kindle is sent at once (or when Wi-Fi is back) and
+  the website takes it if it is newer than the website's own change of that setting.
+- **Make a story now** asks the cloud function (`refill`), which starts the GitHub story job with the
+  `GITHUB_DISPATCH_TOKEN` secret; the plugin then looks for the new story after 3, 6 and 10 minutes and says when it
+  is there. Finishing a story with fewer than "Stories kept ready" left asks quietly too.
+- **Every failure shows an error code** (e.g. `RR-GH-403`), what happened and what to do; the list is in
+  `rr_errors.lua`. Everything (each request with status, bytes and milliseconds, sync steps, taps, page turns,
+  redraw times, errors) goes to `koreader/rusreader/rusreader.log` (kept under 400 KB); Show log / Send log.
+- **Fast**: nothing is loaded until RusReader is used (other books open as before); a sync downloads the 1.7 MB word
+  list only when it changed; each change is appended to `events.jsonl` instead of rewriting files; the page is
+  redrawn only when a popup closes after a change.
 Tip: KOReader → Settings → Taps and gestures → Gesture manager → pick a gesture → General →
 **RusReader: continue reading** opens your story with one swipe.
 
@@ -22,7 +38,7 @@ Tip: KOReader → Settings → Taps and gestures → Gesture manager → pick a 
 1. Download `https://amangargindia.github.io/RusReader/kindle/rusreader.koplugin.zip` on a computer and unzip it.
    You get a folder `rusreader.koplugin`.
 2. Plug in the Kindle. Copy the folder into **`koreader/plugins/`** on the Kindle drive.
-3. Eject the Kindle, open KOReader. The menu is at the top: look in the tools (wrench) tab → **RusReader**.
+3. Eject the Kindle, open KOReader. The menu is at the top: look for the RusReader tab (left of ☰).
    (If it is not there: restart KOReader, and check the folder is `koreader/plugins/rusreader.koplugin/main.lua`.)
 
 ## Update (every time after that, no cable)
@@ -33,7 +49,8 @@ the code compiles, keeps the old version, and only then switches. If anything fa
 
 ## For the project (developers)
 - Source: `kindle/rusreader.koplugin/`. `main.lua` is a tiny **safe starter**: it loads `rr_main.lua` (the real plugin) and, if that fails for any reason, shows a menu entry "RusReader (needs repair)" with the error and a working repair button, so a broken version can always be replaced over Wi-Fi. Keep `main.lua` minimal. `rr_core.lua` (reader logic: word statuses, story page HTML, sync, vault) and `rr_updater.lua` have no KOReader code (testable on a computer); `rr_deps.lua` holds the real network/file/checksum functions; `rr_vault.lua` is generated by the build from `src/js/vault.js` (never edit it).
-- Sync: the plugin reads the `data` and `reader` docs and writes only its own outbox doc `kobox` (events: status, not-this-word, story finished). `src/js/sync.js` `applyKindleBox` applies them on the next sync of any device (the GitHub story job too) and records their ids in the data doc (`kindleApplied`). The edge function also accepts `klog` (Send log).
+- Make a story: one-time setup — create a fine-grained GitHub token (only the RusReader repository, permission **Actions: Read and write**) and add it in Supabase → Edge Functions → Secrets as `GITHUB_DISPATCH_TOKEN`. Without it GitHub answers 403 (`RR-GH-403`) and only the schedule makes stories.
+- Sync: the plugin reads the `data` and `reader` docs and writes only its own outbox doc `kobox` (events: status, not-this-word, story finished, setting changed `k:'r'`). `src/js/sync.js` `applyKindleBox` applies them on the next sync of any device (the GitHub story job too) and records their ids in the data doc (`kindleApplied`). The edge function also accepts `klog` (Send log).
 - **Every change to the plugin needs a new `version = "x.y.z"` in `_meta.lua`**, then `npm run build`. That rewrites
   `kindle/manifest.json` (file list + checksums) and `kindle/rusreader.koplugin.zip` (first install). Commit
   them; pushing to `main` publishes the update (GitHub Pages).

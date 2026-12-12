@@ -209,16 +209,16 @@ end
 local function fake_cloud(docs)
     local stamps, calls = {}, {}
     for k in pairs(docs) do stamps[k] = "t0" end
-    local c = { docs = docs, calls = calls, conflicts = 0 }
-    c.get = function(doc)
-        calls[#calls + 1] = "get " .. doc
-        local v = docs[doc]
-        return copy(v), stamps[doc]
+    local c = { docs = docs, calls = calls, conflicts = 0, stamps = stamps }
+    c.get = function(doc, since)
+        calls[#calls + 1] = "get " .. doc .. (since and (" since " .. since) or "")
+        if since and since == stamps[doc] then return nil, stamps[doc], nil, true end
+        return copy(docs[doc]), stamps[doc]
     end
     c.put = function(doc, content, base)
         calls[#calls + 1] = "put " .. doc
-        if c.conflicts > 0 then c.conflicts = c.conflicts - 1; return nil, "conflict", 409 end
-        if base ~= stamps[doc] then return nil, "conflict", 409 end
+        if c.conflicts > 0 then c.conflicts = c.conflicts - 1; return nil, { code = "RR-SYNC-409" } end
+        if base ~= stamps[doc] then return nil, { code = "RR-SYNC-409" } end
         docs[doc] = json.decode(json.encode(content))   -- what the plugin sends must be valid JSON
         stamps[doc] = "t" .. #calls
         return stamps[doc]
@@ -227,6 +227,7 @@ local function fake_cloud(docs)
 end
 local st3 = Core.new_state()
 st3.events = { { id = "k1", k = "s", at = "2026-12-12T01:00:00.000Z", l = "кот", to = "known", m = "cat" } }
+data.rules = { readerAutoKnown = false, storyLengthWords = 333, llmEffort = "minimal", promptNewCount = "x" }
 local cl = fake_cloud({
     data = data,
     reader = { stories = { story }, done = {}, fix = { ["стал"] = { l = "стать", t = "x" } } },
@@ -234,24 +235,71 @@ local cl = fake_cloud({
 })
 cl.conflicts = 1
 local res, err = Core.sync(st3, cl, now)
-ok(res and res.words == 6 and res.unread == 1 and res.sent == 1, "sync: words and stories read, one change sent", err or (res and res.sent))
+ok(res and res.words == 6 and res.unread == 1 and res.sent == 1, "sync: words and stories read, one change sent", err and err.code or (res and res.sent))
+ok(res.changed.data and res.changed.reader, "sync: reports what changed")
 ok(#cl.docs.kobox.ev == 2 and cl.docs.kobox.ev[2].id == "k1", "sync: the outbox keeps other devices' events and adds ours")
-ok(st3.applied["e-old"] and st3.rules.readerAutoKnown == true and st3.reader.fix["стал"].l == "стать", "sync: applied ids, settings and corrections arrive")
+ok(st3.applied["e-old"] and st3.reader.fix["стал"].l == "стать", "sync: applied ids and corrections arrive")
+ok(Core.setting(st3, "readerAutoKnown") == false and Core.setting(st3, "storyLengthWords") == 333, "sync: the website's settings arrive as they are", Core.setting(st3, "storyLengthWords"))
+ok(Core.setting(st3, "llmEffort") == "none" and Core.setting(st3, "promptNewCount") == 5, "settings: old values mapped, bad values fall back to the default")
 ok(res.pending == 2, "sync: events not applied by the website yet are counted", res.pending)
 local calls_before = #cl.calls
-local res2 = Core.sync(st3, cl, now, { skip_words = true })
+local res2 = Core.sync(st3, cl, now)
 local wrote = false
 for i = calls_before + 1, #cl.calls do if cl.calls[i]:match("^put") then wrote = true end end
-ok(res2 and not wrote and cl.calls[calls_before + 1] == "get reader", "sync again: nothing new is not written; quick sync skips the word list")
+ok(res2 and not wrote and not res2.changed.data and not res2.changed.reader, "sync again: unchanged docs are not downloaded, nothing written")
+ok(cl.calls[calls_before + 1] == "get data since t0", "sync: asks for the word list only if it changed", cl.calls[calls_before + 1])
+calls_before = #cl.calls
+Core.sync(st3, cl, now, { skip_words = true })
+ok(cl.calls[calls_before + 1]:match("^get reader"), "quick sync skips the word list")
 -- the website applied k1: after the next sync it leaves the overlay; 4 days later it leaves the outbox
 cl.docs.data.kindleApplied = { k1 = "2026-12-12T01:00:00.000Z", other = "2026-12-12T01:00:00.000Z" }
 cl.docs.data.packed.rows[#cl.docs.data.packed.rows + 1] = { "w9", "кот", "cat", nil, 900, "known" }
+cl.stamps.data = "t-new"
 Core.sync(st3, cl, now + 4 * 86400)
 ok(Core.status_of(st3, "кот") == "known" and #cl.docs.kobox.ev == 0, "applied events leave the outbox after 3 days", #cl.docs.kobox.ev)
 local bad = fake_cloud({})
-bad.get = function() return nil, nil, "HTTP 500" end
+bad.get = function() return nil, nil, { code = "RR-SYNC-5XX", detail = "HTTP 500" } end
 local r4, e4 = Core.sync(Core.new_state(), bad, now)
-ok(r4 == nil and e4:match("HTTP 500"), "sync: a cloud error is reported, nothing changes")
+ok(r4 == nil and e4.code == "RR-SYNC-5XX" and e4.step == "words", "sync: a cloud error is reported with its step, nothing changes")
+local busy = fake_cloud({ data = data, reader = { stories = {} }, kobox = { v = 1, ev = {} } })
+busy.conflicts = 10
+local st5 = Core.new_state()
+st5.events = { { id = "q1", k = "d", at = "2026-12-12T01:00:00.000Z", sid = "s1" } }
+local r5, e5 = Core.sync(st5, busy, now)
+ok(r5 == nil and e5.code == "RR-SYNC-409" and e5.step == "outbox" and #st5.events == 1, "sync: endless conflicts give up after 4 tries, the change stays")
+
+-- ---- settings ----
+local st6 = Core.new_state()
+st6.rules = { storyLengthWords = 400 }
+ok(Core.setting(st6, "storyLengthWords") == 400 and Core.setting(st6, "readerBuffer") == 4, "setting: cloud value, else the default")
+local ch, ev6 = Core.set_setting(st6, clock, "storyLengthWords", 9999)
+ok(ch and ev6.k == "r" and ev6.key == "storyLengthWords" and ev6.v == 1500 and Core.setting(st6, "storyLengthWords") == 1500, "set_setting: clamped, an outbox event, shown at once")
+ok(not Core.set_setting(st6, clock, "storyLengthWords", 1500), "set_setting: the same value adds nothing")
+ok(not Core.set_setting(st6, clock, "nope", 1) and not Core.set_setting(st6, clock, "proofread", "yes"), "set_setting: unknown keys and wrong types are refused")
+ok(Core.set_setting(st6, clock, "promptTopic", "  космос  ") and Core.setting(st6, "promptTopic") == "космос", "set_setting: text is trimmed")
+ok(Core.set_setting(st6, clock, "llmEffort", "high") and Core.setting_label("llmEffort", "high") == "High", "set_setting: a choice, with its label")
+ok(Core.setting_label("proofread", false) == "off" and Core.setting_label("promptTopic", "") == "any", "setting labels")
+st6.applied[ev6.id] = true
+st6.rules.storyLengthWords = 600   -- the website applied it, then changed it again
+Core.rebuild_overlay(st6)
+ok(Core.setting(st6, "storyLengthWords") == 600, "once applied, the website's value is the truth again")
+for _i, d in ipairs(Core.SETTINGS) do
+    if Core.clean_setting(d.key, d.default) ~= d.default then ok(false, "default of " .. d.key .. " is valid") end
+end
+ok(#Core.SETTINGS == 16, "16 settings")
+
+-- ---- error messages ----
+local Errors = dofile("kindle/rusreader.koplugin/rr_errors.lua")
+ok(Errors.network("timeout").code == "RR-NET-02" and Errors.network("closed").code == "RR-NET-01", "errors: network")
+ok(Errors.http(401).code == "RR-SYNC-401" and Errors.http(409).code == "RR-SYNC-409" and Errors.http(503).code == "RR-SYNC-5XX" and Errors.http(418).code == "RR-SYNC-HTTP", "errors: HTTP statuses")
+ok(Errors.github(403, "Resource not accessible").code == "RR-GH-403" and Errors.github(500).code == "RR-GH-ERR", "errors: GitHub statuses")
+local t = Errors.text(Errors.new("RR-SYNC-5XX", "HTTP 502", "words"))
+ok(t:find("The cloud had a problem.", 1, true) and t:find("Error RR-SYNC-5XX (words)", 1, true) and t:find("HTTP 502", 1, true), "errors: the message has what happened, what to do, the code, the step and the detail")
+ok(Errors.text("boom"):find("RR-BUG-01", 1, true) and Errors.line(Errors.new("RR-PIN-01")):find("^RR%-PIN%-01 Wrong PIN"), "errors: plain strings become RR-BUG-01; log lines")
+local missing = {}
+local main_src = io.open("kindle/rusreader.koplugin/rr_main.lua"):read("*a") .. io.open("kindle/rusreader.koplugin/rr_core.lua"):read("*a") .. io.open("kindle/rusreader.koplugin/rr_errors.lua"):read("*a")
+for code in main_src:gmatch('"(RR%-[%w%-]+)"') do if not Errors.CATALOGUE[code] and not code:match("^RR%-SYNC%-$") then missing[#missing + 1] = code end end
+ok(#missing == 0, "every error code the plugin uses has a description", table.concat(missing, ", "))
 
 if failed > 0 then print(failed .. " core check(s) FAILED"); os.exit(1) end
 print("All core checks passed")

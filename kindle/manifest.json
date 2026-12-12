@@ -1,14 +1,14 @@
 {
   "name": "rusreader",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dir": "rusreader.koplugin",
-  "notes": "The real reader: your stories with tap and long press on every word (New / Learning / Known / Ignore, not this word, sentence translation, dictionary), new words become known when you turn the page, next story at the end, PIN unlock, sync with the website, works offline.",
+  "notes": "RusReader has its own tab in the top menu bar (icon left of the menu). All the website's settings are in it and sync both ways. Make a story now works through the cloud and tells you when the story is ready. Every problem shows an error code with what to do, and the log records every step with timings. Faster: nothing loads until you use RusReader, the word list downloads only when it changed, changes are appended instead of rewriting files.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "e4e2a902da1f6541dfe53261f98d6ee16891664e2c5568e8ad3327328ee16771",
-      "md5": "4abaa2b0c502f744aed6e21890c7ca4a"
+      "sha256": "71c017929ad70100f3769511f8480b9036864f7591f4793157888e43f64b9094",
+      "md5": "c326d90163a262b252eabf629f4f74c7"
     },
     {
       "path": "main.lua",
@@ -18,9 +18,9 @@
     },
     {
       "path": "rr_core.lua",
-      "size": 25247,
-      "sha256": "f9400787361572a17ec991fc1b80305b7eb9a67a754fce8f5591451c0a418adb",
-      "md5": "e953fa2fb2b09fe17640f405701ec988"
+      "size": 31245,
+      "sha256": "258a8ef532e43ba1a5d53d34f49041f835370598e7ff4fc37f820aec26dcb3d5",
+      "md5": "3e2a608dbbc3c48e4abc0d09f0b4b102"
     },
     {
       "path": "rr_deps.lua",
@@ -29,10 +29,22 @@
       "md5": "aa0b8f3fd0f012125572b2c403134cd5"
     },
     {
+      "path": "rr_errors.lua",
+      "size": 5917,
+      "sha256": "8ffb1b977fa93d46fa7fde1e555446e31fab577d795931bb362a135c692505af",
+      "md5": "2e444786575b2b09d31fed22311afaff"
+    },
+    {
+      "path": "rr_icon.svg",
+      "size": 632,
+      "sha256": "c1aa870bddf62b80ce22a022a8df74632e8998a39e785c56b3aa9a2276b54a7d",
+      "md5": "848f3f875786fe1f92a13723dea3751f"
+    },
+    {
       "path": "rr_main.lua",
-      "size": 31018,
-      "sha256": "22a7c92c6984624bf88e96a680a9d146918cb37398461c362202c405d6128c87",
-      "md5": "b98a85cde81e13aeab3be108c0d38614"
+      "size": 45528,
+      "sha256": "b9482010ab3dc1a56df895d458b58d315f261ab7e9f0f849d4d234a606e763ce",
+      "md5": "ec06f4c91728189fe7a41a423455c300"
     },
     {
       "path": "rr_updater.lua",

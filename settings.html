@@ -3903,7 +3903,8 @@ function buildDataPayload() {
 
 // ---- Kindle outbox ("kobox" doc) ------------------------------------------------------------------------------
 // The KOReader plugin (kindle/rusreader.koplugin) never rewrites your word list. It appends events to its own doc:
-//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished), l: lemma, to, m, f, sid }] }
+//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished) | 'r' (a setting),
+//                  l: lemma, to, m, f, sid, key, v }] }
 // Every sync here applies the ones not applied yet and records their ids in the data doc (kindleApplied), so each
 // event is applied once, by whichever device syncs first (the GitHub story job included).
 var STORAGE_KOBOX_APPLIED = 'leximeter_kobox_applied_v1';
@@ -3971,11 +3972,29 @@ function _fetchKindleBox() {
     }, _callee1, null, [[0, 2]]);
   }));
   return _fetchKindleBox.apply(this, arguments);
-} // Applies Kindle events that no device has applied yet. Returns { words: n, reader: n }.
+} // Settings the Kindle may change (the same names as buildRulesPayload)
+var KINDLE_RULE_KEYS = ['storyLengthWords', 'llmEffort', 'promptCaching', 'proofread', 'proofreadEffort', 'promptNewCount', 'promptKnownCount', 'promptTargetPct', 'promptKnownMode', 'promptTopic', 'vocabLimit', 'readerBuffer', 'readerTarget', 'readerAutoKnown', 'learningCap', 'gradReps'];
+
+// A setting changed on the Kindle at time `at`: taken if it is newer than this device's copy of that setting
+function applyKindleRule(key, value, at) {
+  stampRuleFields();
+  var cur = (cfg.rulesTs || {})[key] || '';
+  if (at <= cur) return false;
+  var before = JSON.stringify(buildRulesPayload()[key]);
+  applyRemoteRules(_defineProperty({}, key, value));
+  var now = buildRulesPayload();
+  cfg.rulesSeen[key] = now[key];
+  cfg.rulesTs[key] = at;
+  if (!cfg.rulesUpdatedAt || at > cfg.rulesUpdatedAt) cfg.rulesUpdatedAt = at;
+  return JSON.stringify(now[key]) !== before;
+}
+
+// Applies Kindle events that no device has applied yet. Returns { words: n, reader: n, rules: n }.
 function applyKindleBox(events) {
   var res = {
     words: 0,
-    reader: 0
+    reader: 0,
+    rules: 0
   };
   var applied = kindleApplied();
   var list = (events || []).filter(function (e) {
@@ -4005,6 +4024,8 @@ function applyKindleBox(events) {
         };
         res.reader++;
       }
+    } else if (e.k === 'r' && KINDLE_RULE_KEYS.indexOf(e.key) >= 0 && e.v !== undefined && e.v !== null) {
+      if (applyKindleRule(e.key, e.v, at)) res.rules++;
     } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
       if (!readerDoc.done[e.sid]) {
         readerDoc.done[e.sid] = at;
@@ -4019,7 +4040,7 @@ function applyKindleBox(events) {
       pruneReaderDoc(readerDoc);
       touchReaderDoc();
     }
-    console.log("[kobox] applied ".concat(list.length, " Kindle events (").concat(res.words, " word statuses, ").concat(res.reader, " story changes)"));
+    console.log("[kobox] applied ".concat(list.length, " Kindle events (").concat(res.words, " word statuses, ").concat(res.reader, " story changes, ").concat(res.rules, " settings)"));
   }
   res.count = list.length;
   return res;
@@ -9060,12 +9081,21 @@ function _syncReaderDoc() {
 // the vault's GitHub token may start workflows; otherwise the next scheduled run refills the buffer.
 var READER_WORKFLOW_DISPATCH_URL = 'https://api.github.com/repos/amangargindia/RusReader/actions/workflows/daily_kindle.yml/dispatches';
 var STORAGE_REFILL_ASKED = 'leximeter_refill_asked_v1';
+
+// Why GitHub refused, in words (the edge function passes on GitHub's status and message)
+function refillErrorText(r) {
+  var st = r && r.status;
+  if (st === 403 || st === 401) return "GitHub refused (HTTP ".concat(st, "): the token may not start Actions. Add a GITHUB_DISPATCH_TOKEN secret to the Supabase function (see README); the schedule refills meanwhile");
+  if (st === 404) return 'GitHub could not find the story workflow (HTTP 404)';
+  if (st === 422) return "GitHub did not accept the request (HTTP 422: ".concat(r && r.message || 'workflow input', ")");
+  return "GitHub refused (HTTP ".concat(st || '?', ")").concat(r && r.message ? ': ' + r.message : '', "; the schedule will refill instead");
+}
 function requestStoryRefill(_x30) {
   return _requestStoryRefill.apply(this, arguments);
 }
 function _requestStoryRefill() {
   _requestStoryRefill = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee28(force) {
-    var last, res, _t26;
+    var last, r, res, _t26, _t27;
     return _regenerator().w(function (_context30) {
       while (1) switch (_context30.p = _context30.n) {
         case 0:
@@ -9090,8 +9120,40 @@ function _requestStoryRefill() {
           });
         case 2:
           safeSet(STORAGE_REFILL_ASKED, String(Date.now()));
+          // First through the sync function: it can use a server-side token that is allowed to start Actions
           _context30.p = 3;
           _context30.n = 4;
+          return cloudRequest('POST', 'refill', {
+            doc: 'refill'
+          });
+        case 4:
+          r = _context30.v;
+          if (!(r && r.ok)) {
+            _context30.n = 5;
+            break;
+          }
+          return _context30.a(2, {
+            ok: true,
+            message: 'GitHub is making new stories (a few minutes)'
+          });
+        case 5:
+          if (!(r && r.status)) {
+            _context30.n = 6;
+            break;
+          }
+          return _context30.a(2, {
+            ok: false,
+            message: refillErrorText(r)
+          });
+        case 6:
+          _context30.n = 8;
+          break;
+        case 7:
+          _context30.p = 7;
+          _t26 = _context30.v;
+        case 8:
+          _context30.p = 8;
+          _context30.n = 9;
           return fetch(READER_WORKFLOW_DISPATCH_URL, {
             method: 'POST',
             headers: {
@@ -9106,30 +9168,32 @@ function _requestStoryRefill() {
               }
             })
           });
-        case 4:
+        case 9:
           res = _context30.v;
           if (!(res.status === 204)) {
-            _context30.n = 5;
+            _context30.n = 10;
             break;
           }
           return _context30.a(2, {
             ok: true,
             message: 'GitHub is making new stories (a few minutes)'
           });
-        case 5:
+        case 10:
           return _context30.a(2, {
             ok: false,
-            message: "GitHub refused (HTTP ".concat(res.status, "); the 15-minute schedule will refill instead")
+            message: refillErrorText({
+              status: res.status
+            })
           });
-        case 6:
-          _context30.p = 6;
-          _t26 = _context30.v;
+        case 11:
+          _context30.p = 11;
+          _t27 = _context30.v;
           return _context30.a(2, {
             ok: false,
             message: 'Could not reach GitHub; the 15-minute schedule will refill instead'
           });
       }
-    }, _callee28, null, [[3, 6]]);
+    }, _callee28, null, [[8, 11], [3, 7]]);
   }));
   return _requestStoryRefill.apply(this, arguments);
 } // ---- js/readergen.js ----
@@ -9284,7 +9348,7 @@ function glossMissingLemmas(_x32, _x33) {
 }
 function _glossMissingLemmas() {
   _glossMissingLemmas = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee31(story, signal) {
-    var need, seen, list, ask, parsed, results, n, _t27, _t28;
+    var need, seen, list, ask, parsed, results, n, _t28, _t29;
     return _regenerator().w(function (_context33) {
       while (1) switch (_context33.p = _context33.n) {
         case 0:
@@ -9320,11 +9384,11 @@ function _glossMissingLemmas() {
             return "".concat(i + 1, ". ").concat(x.lemma, " (form \"").concat(x.form, "\") \u2014 \xAB").concat(String(x.sentence).slice(0, 140), "\xBB");
           }).join('\n'));
           _context33.p = 2;
-          _t27 = extractJsonObject;
+          _t28 = extractJsonObject;
           _context33.n = 3;
           return callLlmJudge(ask, signal);
         case 3:
-          parsed = _t27(_context33.v);
+          parsed = _t28(_context33.v);
           results = parsed && Array.isArray(parsed.results) ? parsed.results : [];
           n = 0;
           results.forEach(function (r) {
@@ -9339,14 +9403,14 @@ function _glossMissingLemmas() {
           return _context33.a(2, n);
         case 4:
           _context33.p = 4;
-          _t28 = _context33.v;
-          if (!(_t28 && _t28.name === 'AbortError')) {
+          _t29 = _context33.v;
+          if (!(_t29 && _t29.name === 'AbortError')) {
             _context33.n = 5;
             break;
           }
-          throw _t28;
+          throw _t29;
         case 5:
-          console.log('[reader] gloss call failed:', _t28 && _t28.message);
+          console.log('[reader] gloss call failed:', _t29 && _t29.message);
           return _context33.a(2, 0);
       }
     }, _callee31, null, [[2, 4]]);
@@ -9573,7 +9637,7 @@ function reannotateReaderStories() {
 }
 function _reannotateReaderStories() {
   _reannotateReaderStories = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee35() {
-    var n, _iterator13, _step13, s, ann, _t29;
+    var n, _iterator13, _step13, s, ann, _t30;
     return _regenerator().w(function (_context38) {
       while (1) switch (_context38.p = _context38.n) {
         case 0:
@@ -9625,8 +9689,8 @@ function _reannotateReaderStories() {
           break;
         case 10:
           _context38.p = 10;
-          _t29 = _context38.v;
-          _iterator13.e(_t29);
+          _t30 = _context38.v;
+          _iterator13.e(_t30);
         case 11:
           _context38.p = 11;
           _iterator13.f();
@@ -9816,7 +9880,7 @@ function checkLemmaIndexNow() {
 }
 function _checkLemmaIndexNow() {
   _checkLemmaIndexNow = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee38() {
-    var _t30;
+    var _t31;
     return _regenerator().w(function (_context41) {
       while (1) switch (_context41.p = _context41.n) {
         case 0:
@@ -9830,8 +9894,8 @@ function _checkLemmaIndexNow() {
           break;
         case 2:
           _context41.p = 2;
-          _t30 = _context41.v;
-          showToast("Lemma index missing: ".concat(_t30.message));
+          _t31 = _context41.v;
+          showToast("Lemma index missing: ".concat(_t31.message));
         case 3:
           return _context41.a(2);
       }
@@ -10504,7 +10568,7 @@ function sendEpubBlobToKindle(_x37, _x38, _x39) {
 }
 function _sendEpubBlobToKindle() {
   _sendEpubBlobToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee41(epubBlob, filename, title) {
-    var base64Data, _res, errMsg, j, bodyObj, reqHeaders, res, _t31;
+    var base64Data, _res, errMsg, j, bodyObj, reqHeaders, res, _t32;
     return _regenerator().w(function (_context44) {
       while (1) switch (_context44.p = _context44.n) {
         case 0:
@@ -10575,7 +10639,7 @@ function _sendEpubBlobToKindle() {
           break;
         case 8:
           _context44.p = 8;
-          _t31 = _context44.v;
+          _t32 = _context44.v;
         case 9:
           throw new Error(errMsg);
         case 10:
@@ -10619,7 +10683,7 @@ function emailCurrentStoryToKindle() {
 }
 function _emailCurrentStoryToKindle() {
   _emailCurrentStoryToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee42() {
-    var btn, statusEl, includeGlossary, epubBlob, safeName, dest, _t32;
+    var btn, statusEl, includeGlossary, epubBlob, safeName, dest, _t33;
     return _regenerator().w(function (_context45) {
       while (1) switch (_context45.p = _context45.n) {
         case 0:
@@ -10649,9 +10713,9 @@ function _emailCurrentStoryToKindle() {
           return _context45.a(2, true);
         case 4:
           _context45.p = 4;
-          _t32 = _context45.v;
-          if (statusEl) statusEl.textContent = _t32.message || 'Could not email Kindle';
-          showToast(_t32.message || 'Kindle email failed');
+          _t33 = _context45.v;
+          if (statusEl) statusEl.textContent = _t33.message || 'Could not email Kindle';
+          showToast(_t33.message || 'Kindle email failed');
           return _context45.a(2, false);
         case 5:
           _context45.p = 5;
@@ -10672,7 +10736,7 @@ function sendTestKindleEmail() {
 }
 function _sendTestKindleEmail() {
   _sendTestKindleEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee43() {
-    var testWords, testKnown, testStory, blob, dest, _t33;
+    var testWords, testKnown, testStory, blob, dest, _t34;
     return _regenerator().w(function (_context46) {
       while (1) switch (_context46.p = _context46.n) {
         case 0:
@@ -10724,8 +10788,8 @@ function _sendTestKindleEmail() {
           break;
         case 4:
           _context46.p = 4;
-          _t33 = _context46.v;
-          showToast(_t33.message || 'Test email failed');
+          _t34 = _context46.v;
+          showToast(_t34.message || 'Test email failed');
         case 5:
           return _context46.a(2);
       }
@@ -10746,7 +10810,7 @@ function _shareOrDownloadKindle() {
       url,
       a,
       _args47 = arguments,
-      _t34;
+      _t35;
     return _regenerator().w(function (_context47) {
       while (1) switch (_context47.p = _context47.n) {
         case 0:
@@ -10788,8 +10852,8 @@ function _shareOrDownloadKindle() {
           break;
         case 5:
           _context47.p = 5;
-          _t34 = _context47.v;
-          if (!(_t34 && _t34.name === 'AbortError')) {
+          _t35 = _context47.v;
+          if (!(_t35 && _t35.name === 'AbortError')) {
             _context47.n = 6;
             break;
           }
@@ -12271,10 +12335,10 @@ function _runDailyDelivery() {
       stamp,
       msg,
       _args55 = arguments,
-      _t35,
       _t36,
       _t37,
-      _t38;
+      _t38,
+      _t39;
     return _regenerator().w(function (_context55) {
       while (1) switch (_context55.p = _context55.n) {
         case 0:
@@ -12305,17 +12369,17 @@ function _runDailyDelivery() {
           throw new Error('Headless run needs the sync key: set the VAULT_PIN secret');
         case 3:
           log('Syncing with the cloud...');
-          _t35 = hasGist;
-          if (!_t35) {
+          _t36 = hasGist;
+          if (!_t36) {
             _context55.n = 5;
             break;
           }
           _context55.n = 4;
           return syncForDaily();
         case 4:
-          _t35 = !_context55.v;
+          _t36 = !_context55.v;
         case 5:
-          if (!_t35) {
+          if (!_t36) {
             _context55.n = 6;
             break;
           }
@@ -12388,17 +12452,17 @@ function _runDailyDelivery() {
           cfg.dailyUpdatedAt = nowIso();
           saveLocal(true);
           log('Pushing tallies to the cloud...');
-          _t36 = hasGist;
-          if (!_t36) {
+          _t37 = hasGist;
+          if (!_t37) {
             _context55.n = 16;
             break;
           }
           _context55.n = 15;
           return syncForDaily();
         case 15:
-          _t36 = !_context55.v;
+          _t37 = !_context55.v;
         case 16:
-          if (!_t36) {
+          if (!_t37) {
             _context55.n = 17;
             break;
           }
@@ -12411,8 +12475,8 @@ function _runDailyDelivery() {
           });
         case 18:
           _context55.p = 18;
-          _t37 = _context55.v;
-          msg = _t37 && _t37.message || String(_t37);
+          _t38 = _context55.v;
+          msg = _t38 && _t38.message || String(_t38);
           if (claimed && cfg.dailyLastResult.endsWith('generating...')) {
             cfg.dailyLastDate = prevDate === today ? '' : prevDate; // release the claim so it can retry
           }
@@ -12431,7 +12495,7 @@ function _runDailyDelivery() {
           break;
         case 21:
           _context55.p = 21;
-          _t38 = _context55.v;
+          _t39 = _context55.v;
         case 22:
           showToast("Daily delivery failed: ".concat(msg));
           return _context55.a(2, {

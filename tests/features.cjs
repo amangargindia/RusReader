@@ -520,6 +520,25 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
      kb.done === '2026-12-12T01:00:03.000Z' && kb.fix === 'стать' && kb.applied === 5 && kb.merged && kb.more,
      'Kindle outbox: events applied once (status, new word, story done, correction), a later change elsewhere wins, ids synced', JSON.stringify(kb));
 
+  // Kindle setting changes ('r' events): a newer change is taken, an older one loses to a later change here
+  const kr = await p.evaluate(() => {
+    stampRuleFields();
+    cfg.rulesTs.promptTopic = '2026-12-12T05:00:00.000Z';
+    cfg.promptTopic = 'here';
+    cfg.rulesSeen.promptTopic = 'here';
+    const r = applyKindleBox([
+      { id: 'kr1', k: 'r', at: '2026-12-12T06:00:00.000Z', key: 'storyLengthWords', v: 700 },
+      { id: 'kr2', k: 'r', at: '2026-12-12T04:00:00.000Z', key: 'promptTopic', v: 'kindle' },
+      { id: 'kr3', k: 'r', at: '2026-12-12T06:00:01.000Z', key: 'readerAutoKnown', v: false },
+      { id: 'kr4', k: 'r', at: '2026-12-12T06:00:02.000Z', key: 'language', v: 'de' }
+    ]);
+    const payload = buildDataPayload();
+    return { r, len: cfg.storyLengthWords, topic: cfg.promptTopic, auto: payload.rules.readerAutoKnown,
+      ts: payload.rulesTs.storyLengthWords, lang: cfg.language, applied: !!payload.kindleApplied.kr4 };
+  });
+  ok(kr.r.rules === 2 && kr.len === 700 && kr.topic === 'here' && kr.auto === false && kr.ts === '2026-12-12T06:00:00.000Z' && kr.lang !== 'de' && kr.applied,
+    'Kindle settings: newer changes taken with their time, older ones lose, unknown keys ignored', JSON.stringify(kr));
+
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   // ---- A model that refuses the cache parameters (run last: it generates another story)
   rejectCache = true;

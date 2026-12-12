@@ -224,11 +224,26 @@ async function syncReaderDoc() {
 const READER_WORKFLOW_DISPATCH_URL = 'https://api.github.com/repos/amangargindia/RusReader/actions/workflows/daily_kindle.yml/dispatches';
 const STORAGE_REFILL_ASKED = 'leximeter_refill_asked_v1';
 
+// Why GitHub refused, in words (the edge function passes on GitHub's status and message)
+function refillErrorText(r) {
+  const st = r && r.status;
+  if (st === 403 || st === 401) return `GitHub refused (HTTP ${st}): the token may not start Actions. Add a GITHUB_DISPATCH_TOKEN secret to the Supabase function (see README); the schedule refills meanwhile`;
+  if (st === 404) return 'GitHub could not find the story workflow (HTTP 404)';
+  if (st === 422) return `GitHub did not accept the request (HTTP 422: ${(r && r.message) || 'workflow input'})`;
+  return `GitHub refused (HTTP ${st || '?'})${r && r.message ? ': ' + r.message : ''}; the schedule will refill instead`;
+}
+
 async function requestStoryRefill(force) {
   if (!cfg.gistToken) return { ok: false, message: 'No GitHub token on this device' };
   const last = parseInt(safeGet(STORAGE_REFILL_ASKED) || '0', 10) || 0;
   if (!force && Date.now() - last < 10 * 60000) return { ok: true, skipped: true, message: 'Asked GitHub less than 10 minutes ago' };
   safeSet(STORAGE_REFILL_ASKED, String(Date.now()));
+  // First through the sync function: it can use a server-side token that is allowed to start Actions
+  try {
+    const r = await cloudRequest('POST', 'refill', { doc: 'refill' });
+    if (r && r.ok) return { ok: true, message: 'GitHub is making new stories (a few minutes)' };
+    if (r && r.status) return { ok: false, message: refillErrorText(r) };
+  } catch (_) { /* older sync function or offline: ask GitHub directly */ }
   try {
     const res = await fetch(READER_WORKFLOW_DISPATCH_URL, {
       method: 'POST',
@@ -236,7 +251,7 @@ async function requestStoryRefill(force) {
       body: JSON.stringify({ ref: 'main', inputs: { refill: 'true' } })
     });
     if (res.status === 204) return { ok: true, message: 'GitHub is making new stories (a few minutes)' };
-    return { ok: false, message: `GitHub refused (HTTP ${res.status}); the 15-minute schedule will refill instead` };
+    return { ok: false, message: refillErrorText({ status: res.status }) };
   } catch (err) {
     return { ok: false, message: 'Could not reach GitHub; the 15-minute schedule will refill instead' };
   }
