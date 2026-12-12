@@ -565,6 +565,20 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
      kv.kStatus === 'known' && kv.kIv === 3 && kv.nStatus === 'new' && kv.applied,
     'Kindle flashcards: a review is graded once with the same rules; a later review here wins; new words and bad grades are skipped', JSON.stringify(kv));
 
+  // Kindle story tags ('t' events): kept in the reader doc, the newest change wins, merged across devices
+  const kt = await p.evaluate(() => {
+    const r1 = applyKindleBox([
+      { id: 'kt-a', k: 't', at: '2026-12-12T10:00:00.000Z', sid: 'story-t', tags: ['кафе', 'travel'] },
+      { id: 'kt-b', k: 't', at: '2026-12-12T09:00:00.000Z', sid: 'story-t', tags: ['older'] }
+    ]);
+    const tags = readerDoc.tags['story-t'] && readerDoc.tags['story-t'].t.join(',');
+    const merged = mergeReaderDocs(cleanReaderDoc(JSON.parse(JSON.stringify(readerDoc))),
+      cleanReaderDoc({ stories: [], done: {}, fix: {}, tags: { 'story-t': { t: ['newest'], at: '2026-12-12T11:00:00.000Z' }, other: { t: ['x'], at: '2026-12-01T00:00:00.000Z' } } }));
+    return { r1, tags, merged: merged.tags['story-t'].t.join(','), other: !!merged.tags.other, key: readerDocKey(merged).indexOf('newest') > 0 };
+  });
+  ok(kt.r1.reader === 2 && kt.tags === 'кафе,travel' && kt.merged === 'newest' && kt.other && kt.key,
+    'Kindle story tags: kept in the reader doc, newest wins, merged across devices', JSON.stringify(kt));
+
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   // ---- A model that refuses the cache parameters (run last: it generates another story)
   rejectCache = true;

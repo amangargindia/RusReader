@@ -403,6 +403,8 @@ function applyKindleBox(events) {
         });
         res.reviews++;
       }
+    } else if (e.k === 't' && e.sid && Array.isArray(e.tags) && typeof readerDoc !== 'undefined') {
+      if (setReaderTags(readerDoc, String(e.sid), e.tags, at)) res.reader++;
     } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
       if (!readerDoc.done[e.sid]) {
         readerDoc.done[e.sid] = at;

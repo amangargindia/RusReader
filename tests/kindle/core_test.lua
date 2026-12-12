@@ -353,6 +353,45 @@ do
     ok(#Core.due_cards(fst, today) == 1, "a word set back to new is no card")
 end
 
+-- ---- flashcard modes, tags and the library ----
+do
+    local today = "2026-12-12"
+    local m = Core.new_state()
+    m.words = {
+        ["кот"] = { s = "learning", n = "2026-12-13", lr = "2026-12-11" },
+        ["пес"] = { s = "learning", n = "2026-12-12", lr = "2026-12-12" },
+        ["дом"] = { s = "known", n = "2026-12-12" },
+        ["лес"] = { s = "known", n = "2027-01-01" },
+    }
+    Core.rebuild_overlay(m)
+    local L, K = Core.cards_for(m, "learning", today), Core.cards_for(m, "known", today)
+    ok(#L == 1 and L[1].lemma == "кот" and #K == 1 and K[1].lemma == "дом", "modes: test every learning word not answered today; review known words due")
+
+    local fn = 0
+    local fc = { now = function() fn = fn + 1; return string.format("2026-12-12T10:00:%02d.000Z", fn) end, id = function() return "t" .. fn end }
+    m.reader = { stories = {
+        { id = "a", title = "A", createdAt = "2026-12-01T00:00:00Z" },
+        { id = "b", title = "B", createdAt = "2026-12-05T00:00:00Z" },
+    }, done = { a = "2026-12-02T00:00:00Z" }, fix = {}, tags = { b = { t = { "old" }, at = "2026-12-01T00:00:00Z" } } }
+    Core.rebuild_overlay(m)
+    local items = { z = { t = "Z", c = "2026-11-01T00:00:00Z", d = "2026-11-02T00:00:00Z" }, a = { t = "A", c = "2026-12-01T00:00:00Z" } }
+    local all = Core.library(m, items, { show = "all" })
+    ok(#all == 3 and all[1].id == "b" and all[3].id == "z" and all[3].done and all[2].done and not all[1].done, "library: every story the Kindle had, newest first, read ones marked")
+    ok(#Core.library(m, items, { show = "unread" }) == 1 and #Core.library(m, items, { show = "read", order = "old" }) == 2 and Core.library(m, items, { show = "read", order = "old" })[1].id == "z", "library: unread / read, oldest first")
+    ok(Core.tags_of(m, "b")[1] == "old", "tags from the cloud")
+    local ch, ev = Core.set_tags(m, fc, "b", { "Кафе", "travel", "кафе", " " })
+    ok(ch and ev.k == "t" and ev.sid == "b" and #ev.tags == 2 and ev.tags[1] == "travel" and ev.tags[2] == "кафе", "set tags: cleaned, lower case, no doubles, sorted", table.concat(ev.tags, ","))
+    ok(Core.set_tags(m, fc, "b", { "кафе", "travel" }) == false, "the same tags again change nothing")
+    Core.set_tags(m, fc, "z", { "travel" })
+    Core.rebuild_overlay(m)
+    ok(#Core.library(m, items, { show = "all", tag = "travel" }) == 2, "library by tag")
+    local at = Core.all_tags(m, items)
+    ok(#at == 2 and at[1][1] == "travel" and at[1][2] == 2, "all tags with counts")
+    m.reader.tags.b = { t = { "newer" }, at = "2026-12-13T00:00:00Z" }
+    ok(Core.tags_of(m, "b")[1] == "newer", "a newer change from elsewhere wins")
+    ok(Core.short_date("2026-12-05T00:00:00Z") == "5 Dec", "short date")
+end
+
 -- the story's cards and its links
 local cards, nl, nn = Core.story_cards(st, story)
 ok(#cards == nl + nn and nl >= 1 and nn >= 1, "story cards: its learning words then its new words", #cards)

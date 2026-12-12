@@ -215,14 +215,14 @@ end
 -- st = { words = word index, applied = { [event id] = true }, reader = reader doc, events = [outbox events],
 --        rules = { readerAutoKnown = bool } }
 function Core.new_state()
-    local st = { words = {}, applied = {}, reader = { stories = {}, done = {}, fix = {} }, events = {}, rules = {} }
+    local st = { words = {}, applied = {}, reader = { stories = {}, done = {}, fix = {}, tags = {} }, events = {}, rules = {} }
     Core.rebuild_overlay(st)
     return st
 end
 
 -- What your own not-yet-applied changes look like on top of the cloud copy
 function Core.rebuild_overlay(st)
-    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning, st.ov_rules, st.ov_srs = {}, {}, {}, {}, {}, {}
+    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning, st.ov_rules, st.ov_srs, st.ov_tags = {}, {}, {}, {}, {}, {}, {}
     table.sort(st.events, function(a, b) return (a.at or "") < (b.at or "") end)
     for _i, ev in ipairs(st.events) do
         if ev.k == "s" and not st.applied[ev.id] then
@@ -240,6 +240,8 @@ function Core.rebuild_overlay(st)
             st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
         elseif ev.k == "d" then
             st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at
+        elseif ev.k == "t" and ev.sid then
+            st.ov_tags[ev.sid] = { t = ev.tags or {}, at = ev.at }
         elseif ev.k == "r" and not st.applied[ev.id] then
             st.ov_rules[ev.key] = ev.v
         end
@@ -332,7 +334,8 @@ local function push(st, ev)
         st.ov_status[ev.l] = ev.to
         if ev.m and ev.m ~= "" then st.ov_meaning[ev.l] = ev.m end
     elseif ev.k == "f" then st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
-    elseif ev.k == "d" then st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at end
+    elseif ev.k == "d" then st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at
+    elseif ev.k == "t" then st.ov_tags[ev.sid] = { t = ev.tags or {}, at = ev.at } end
     return ev
 end
 
@@ -367,6 +370,92 @@ end
 function Core.story_by_id(st, id)
     for _i, s in ipairs(st.reader.stories or {}) do if s.id == id then return s end end
     return nil
+end
+
+-- ---- tags and the story library ------------------------------------------------------------------------------
+-- Tags are synced: an outbox event { k = "t", sid, tags = { ... } } (the whole list, the newest wins), kept by the
+-- website in the reader doc's tags = { [story id] = { t = { ... }, at } }.
+function Core.clean_tag(t)
+    t = tostring(t or ""):gsub("[%c#,]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    t = Core.norm(t)
+    if #t > 40 then t = t:sub(1, 40) end
+    return t ~= "" and t or nil
+end
+
+function Core.tags_of(st, id)
+    local a = st.reader.tags and st.reader.tags[id]
+    local b = st.ov_tags and st.ov_tags[id]
+    local pick = b
+    if type(a) == "table" and (not b or (a.at or "") > (b.at or "")) then pick = a end
+    local out = {}
+    for _i, t in ipairs(type(pick) == "table" and type(pick.t) == "table" and pick.t or {}) do
+        if type(t) == "string" then out[#out + 1] = t end
+    end
+    return out
+end
+
+-- Replaces a story's tags. Returns true, event when they changed.
+function Core.set_tags(st, clock, id, list)
+    local seen, out = {}, {}
+    for _i, t in ipairs(list or {}) do
+        local c = Core.clean_tag(t)
+        if c and not seen[c] and #out < 12 then seen[c] = true; out[#out + 1] = c end
+    end
+    table.sort(out)
+    if table.concat(out, "\1") == table.concat(Core.tags_of(st, id), "\1") then return false end
+    return true, push(st, { id = clock.id(), k = "t", at = clock.now(), sid = id, tags = out })
+end
+
+-- items = the Kindle's library { [id] = { t = title, c = createdAt, d = done at } } (every story it has had; the
+-- cloud keeps only the last few finished ones). Returns rows { id, title, created, done, tags } for
+-- opts.show = "unread" | "read" | "all", opts.tag (only stories with it), opts.order = "new" | "old" (by date made).
+function Core.library(st, items, opts)
+    opts = opts or {}
+    local rows, seen = {}, {}
+    local function add(id, title, created, done_at)
+        if seen[id] then return end
+        seen[id] = true
+        local done = Core.is_done(st, id) or done_at
+        local r = { id = id, title = title or id, created = created or "", done = done and true or false, tags = Core.tags_of(st, id) }
+        if opts.show == "unread" and r.done then return end
+        if opts.show == "read" and not r.done then return end
+        if opts.tag then
+            local has = false
+            for _i, t in ipairs(r.tags) do if t == opts.tag then has = true end end
+            if not has then return end
+        end
+        rows[#rows + 1] = r
+    end
+    for _i, s in ipairs(st.reader.stories or {}) do
+        if type(s) == "table" and s.id then add(s.id, s.title, s.createdAt, items and items[s.id] and items[s.id].d) end
+    end
+    for id, it in pairs(items or {}) do add(id, it.t, it.c, it.d) end
+    local old = opts.order == "old"
+    table.sort(rows, function(a, b)
+        if a.created ~= b.created then if old then return a.created < b.created end return a.created > b.created end
+        return a.id < b.id
+    end)
+    return rows
+end
+
+-- Every tag in use, with how many stories have it: { { tag, n }, ... } by name
+function Core.all_tags(st, items)
+    local count = {}
+    for _i, r in ipairs(Core.library(st, items, { show = "all" })) do
+        for _j, t in ipairs(r.tags) do count[t] = (count[t] or 0) + 1 end
+    end
+    local out = {}
+    for t, n in pairs(count) do out[#out + 1] = { t, n } end
+    table.sort(out, function(a, b) return a[1] < b[1] end)
+    return out
+end
+
+-- "2026-12-12T05:00:00Z" → "12 Dec"
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+function Core.short_date(iso)
+    local y, m, d = tostring(iso or ""):match("^(%d%d%d%d)-(%d%d)-(%d%d)")
+    if not y then return "" end
+    return tonumber(d) .. " " .. MONTHS[tonumber(m)]
 end
 
 -- ---- a story ----------------------------------------------------------------------------------------------
@@ -689,6 +778,26 @@ function Core.due_cards(st, today)
     return out
 end
 
+-- Learning words to test: every learning word not answered today (due or not: a learning word needs a day of
+-- recall each day until it graduates). Known words to review: the known words due today.
+function Core.cards_for(st, mode, today)
+    if mode ~= "learning" and mode ~= "known" then return Core.due_cards(st, today) end
+    local out, seen = {}, {}
+    local function consider(l)
+        if seen[l] then return end
+        seen[l] = true
+        local w = Core.srs_of(st, l)
+        if w.s ~= mode then return end
+        if mode == "learning" and w.lr == today then return end
+        if mode == "known" and not Core.is_due(w, today) then return end
+        out[#out + 1] = { lemma = l, learning = mode == "learning", n = w.n or "" }
+    end
+    for l in pairs(st.words) do consider(l) end
+    for l in pairs(st.ov_srs or {}) do consider(l) end
+    table.sort(out, function(a, b) if a.n ~= b.n then return a.n < b.n end return a.lemma < b.lemma end)
+    return out
+end
+
 -- The first sentence of the story with this dictionary word, the word between « »
 function Core.story_context(st, story, lemma)
     if not story then return nil end
@@ -895,6 +1004,7 @@ function Core.sync(st, cloud, now_epoch, opts)
             stories = type(reader.stories) == "table" and reader.stories or {},
             done = type(reader.done) == "table" and reader.done or {},
             fix = type(reader.fix) == "table" and reader.fix or {},
+            tags = type(reader.tags) == "table" and reader.tags or {},
         }
         st.stamps.reader = rstamp
         res.changed.reader = true

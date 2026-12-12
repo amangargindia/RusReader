@@ -37,8 +37,34 @@ local _ = require("gettext")
 
 local MANIFEST_URL = "https://amangargindia.github.io/RusReader/kindle/manifest.json"
 local CLOUD_URL = "https://hwttvokywncjuohcwrcb.supabase.co/functions/v1/leximeter-sync"
-local DATA_DIR = DataStorage:getDataDir() .. "/rusreader"
-local STORY_DIR = DATA_DIR .. "/stories"
+-- A path as one fixed spelling: KOReader's data folder is "." on a Kindle (relative to where KOReader runs), but the
+-- file browser and history give full paths, and /mnt/us can also be reached as /mnt/base-us. Without this a story
+-- opened from the bookshelf was not recognised as a RusReader story (its words showed "external link rr:12").
+local path_cache = {}
+local function abs_path(p)
+    p = tostring(p or "")
+    if path_cache[p] then return path_cache[p] end
+    local out = p
+    if out:sub(1, 1) ~= "/" then
+        local okc, cwd = pcall(function() return lfs.currentdir() end)
+        if okc and type(cwd) == "string" and cwd ~= "" then out = cwd .. "/" .. out:gsub("^%./", "") end
+    end
+    out = out:gsub("/%./", "/"):gsub("/+", "/")
+    local oku, util = pcall(require, "ffi/util")
+    if oku and type(util) == "table" and util.realpath then
+        local okr, real = pcall(util.realpath, out)
+        if okr and type(real) == "string" and real ~= "" then out = real end
+    end
+    out = out:gsub("/+$", "")
+    path_cache[p] = out
+    return out
+end
+
+pcall(function() lfs.mkdir(DataStorage:getDataDir() .. "/rusreader") end)
+local DATA_DIR = abs_path(DataStorage:getDataDir() .. "/rusreader")
+local DEFAULT_STORY_DIR = DATA_DIR .. "/stories"
+local ARCHIVE_DIR = DATA_DIR .. "/archive"   -- every story this Kindle has had (the cloud keeps only a few read ones)
+local LIBRARY_PATH = DATA_DIR .. "/library.json"
 local LOG_PATH = DATA_DIR .. "/rusreader.log"
 local EVENTS_PATH = DATA_DIR .. "/events.jsonl"
 local ICONS_DIR = DataStorage:getDataDir() .. "/icons"
@@ -73,7 +99,8 @@ local function since(t0) return string.format("%d ms", now_ms() - t0) end
 
 pcall(function()
     lfs.mkdir(DATA_DIR)
-    lfs.mkdir(STORY_DIR)
+    lfs.mkdir(DEFAULT_STORY_DIR)
+    lfs.mkdir(ARCHIVE_DIR)
     local size = lfs.attributes(LOG_PATH, "size")
     if size and size > 400000 then os.remove(LOG_PATH .. ".old"); os.rename(LOG_PATH, LOG_PATH .. ".old") end
 end)
@@ -138,6 +165,9 @@ local S = {
     page = nil,        -- { story, page, links } the page on screen
     dirty = false,     -- statuses changed since the story page was last drawn
     device = nil,
+    story_dir = nil,   -- the folder you chose for the story files (nil = koreader/rusreader/stories)
+    lib = nil,         -- { items = { [id] = { t = title, c = createdAt, d = read at } } }
+    list = { show = "unread", order = "new" },   -- how the story list is shown
     job = nil,         -- the story job being watched (Make a story now): { started, after, before, widget, ... }
 }
 
@@ -151,7 +181,8 @@ local clock = {
 
 local function save_local()
     return save_json(DATA_DIR .. "/local.json", {
-        v = 2, token = S.token, current = S.current, last_sync = S.last_sync, device = S.device,
+        v = 2, token = S.token, current = S.current, last_sync = S.last_sync, device = S.device, story_dir = S.story_dir,
+        list = S.list,
     })
 end
 
@@ -214,6 +245,10 @@ local function ensure()
         S.current = type(l.current) == "string" and l.current or nil
         S.last_sync = tonumber(l.last_sync) or 0
         S.device = type(l.device) == "string" and l.device or string.format("%x", math.random(0x10000, 0xfffff))
+        S.story_dir = type(l.story_dir) == "string" and l.story_dir ~= "" and l.story_dir or nil
+        if type(l.list) == "table" then S.list = { show = l.list.show or "unread", order = l.list.order or "new", tag = l.list.tag } end
+        local lib = load_json(LIBRARY_PATH)
+        S.lib = { items = type(lib) == "table" and type(lib.items) == "table" and lib.items or {} }
         -- outbox: events.jsonl (0.2.0 kept them in local.json)
         local events = type(l.events) == "table" and l.events or {}
         local raw = read_file(EVENTS_PATH)
@@ -242,12 +277,13 @@ local function ensure()
         if type(r) == "table" then
             local doc = r.v == 2 and r.doc or r
             if type(doc) == "table" then
-                S.st.reader = { stories = doc.stories or {}, done = doc.done or {}, fix = doc.fix or {} }
+                S.st.reader = { stories = doc.stories or {}, done = doc.done or {}, fix = doc.fix or {}, tags = doc.tags or {} }
                 S.st.stamps.reader = r.v == 2 and r.stamp or nil
             end
         end
     end)
     if not ok then show_error(Errors.new("RR-LOAD-01", err)) end
+    S.lib = S.lib or { items = {} }
     Core.rebuild_overlay(S.st)
     local n = 0
     for _k in pairs(S.st.words) do n = n + 1 end
@@ -257,36 +293,94 @@ end
 local function setting(key) return Core.setting(S.st, key) end
 
 local function safe_id(id) return (tostring(id):gsub("[^%w%-_]", "_")) end
-local function story_path(story) return STORY_DIR .. "/" .. safe_id(story.id) .. ".html" end
-local function is_story_file(file) return type(file) == "string" and file:sub(1, #STORY_DIR + 1) == STORY_DIR .. "/" end
+local function stories_dir() return S.story_dir or DEFAULT_STORY_DIR end
+local function story_path(story) return stories_dir() .. "/" .. safe_id(story.id) .. ".html" end
+
+-- The story's file name (without .html) if the file is in the story folder (or the default one), else nil
+local function story_base(file)
+    if type(file) ~= "string" then return nil end
+    local dir, base = file:match("^(.*)/([^/]+)%.html$")
+    if not dir then return nil end
+    dir = abs_path(dir)
+    if dir == abs_path(stories_dir()) or dir == abs_path(DEFAULT_STORY_DIR) then return base end
+    return nil
+end
+local function is_story_file(file) return story_base(file) ~= nil end
+
+-- The library: every story this Kindle has had, so read ones stay in the list (the cloud keeps only the last few)
+local function save_library() save_json(LIBRARY_PATH, { v = 1, items = S.lib.items }) end
+local function update_library()
+    local changed = 0
+    for _i, s in ipairs(S.st.reader.stories or {}) do
+        if type(s) == "table" and s.id then
+            local it = S.lib.items[s.id]
+            if not it then
+                if save_json(ARCHIVE_DIR .. "/" .. safe_id(s.id) .. ".json", s) then
+                    it = { t = s.title, c = s.createdAt }
+                    S.lib.items[s.id] = it
+                    changed = changed + 1
+                end
+            end
+        end
+    end
+    for id, it in pairs(S.lib.items) do
+        local d = Core.is_done(S.st, id)
+        if d and not it.d then it.d = d; changed = changed + 1 end
+    end
+    if changed > 0 then save_library() end
+    return changed
+end
+
+local archive_cache = setmetatable({}, { __mode = "v" })
+local function load_story(id)
+    local s = Core.story_by_id(S.st, id)
+    if s then return s end
+    if archive_cache[id] then return archive_cache[id] end
+    s = load_json(ARCHIVE_DIR .. "/" .. safe_id(id) .. ".json")
+    if type(s) == "table" and s.id then archive_cache[id] = s; return s end
+    return nil
+end
 
 local function story_for_file(file)
-    if not is_story_file(file) then return nil end
-    local base = file:sub(#STORY_DIR + 2):gsub("%.html$", "")
+    local base = story_base(file)
+    if not base then return nil end
     for _i, s in ipairs(S.st.reader.stories or {}) do
         if safe_id(s.id) == base then return s end
+    end
+    for id in pairs(S.lib.items) do
+        if safe_id(id) == base then return load_story(id) end
     end
     return nil
 end
 
-local function write_story(story)
-    local t0 = now_ms()
+local function story_page(story)
     local others = 0
     for _i, s in ipairs(Core.unread(S.st)) do if s.id ~= story.id then others = others + 1 end end
-    local html = Core.story_html(S.st, story, { ready = others, today = Core.today() })
+    return Core.story_html(S.st, story, { ready = others, today = Core.today() })
+end
+
+local function write_story(story)
+    local t0 = now_ms()
+    local html = story_page(story)
+    pcall(function() lfs.mkdir(stories_dir()) end)
     local ok = Deps.write_file(story_path(story), html)
     info(string.format("story page %s written: %d bytes in %s", story.id, #html, since(t0)))
     return ok
 end
 
+-- Removes story files whose story is neither in the cloud nor in the library (nothing else, and never in a folder
+-- you chose: other books may live there)
 local function tidy_story_files()
+    update_library()
+    if S.story_dir then return end
     local keep = {}
     for _i, s in ipairs(S.st.reader.stories or {}) do keep[safe_id(s.id)] = true end
+    for id in pairs(S.lib.items) do keep[safe_id(id)] = true end
     local removed = 0
     pcall(function()
-        for name in lfs.dir(STORY_DIR) do
+        for name in lfs.dir(DEFAULT_STORY_DIR) do
             local base = name:match("^(.-)%.html$") or name:match("^(.-)%.sdr$")
-            if base and not keep[base] then Deps.rmtree(STORY_DIR .. "/" .. name); removed = removed + 1 end
+            if base and not keep[base] then Deps.rmtree(DEFAULT_STORY_DIR .. "/" .. name); removed = removed + 1 end
         end
     end)
     if removed > 0 then info("removed", removed, "old story files") end
@@ -451,6 +545,7 @@ function RusReader:init()
         self.story = story_for_file(doc.file)
         if self.story then
             info("story opened:", self.story.id, "(plugin " .. self.version .. ")")
+            if S.current ~= self.story.id then S.current = self.story.id; save_local() end
             local ok, err = pcall(function() self:setupStoryGestures() end)
             if not ok then show_error(Errors.new("RR-BUG-01", "taps: " .. tostring(err))) end
         else
@@ -478,6 +573,18 @@ function RusReader:onReaderReady()
         info("page redrawn and ready in", since(S.redraw_t0))
         S.redraw_t0 = nil
     end
+    -- Opened from the bookshelf or history: the file may be from before your latest changes; bring it up to date
+    local file = self.ui.document and self.ui.document.file
+    if not self.story or not file then return end
+    if S.fresh_file == file then S.fresh_file = nil; return end
+    local ok, err = pcall(function()
+        local html = story_page(self.story)
+        if read_file(file) ~= html then
+            info("story file was out of date: rewriting", self.story.id)
+            self:redraw()
+        end
+    end)
+    if not ok then warn("could not check the story file:", tostring(err)) end
 end
 
 -- ---- taps and long presses in a story ---------------------------------------------------------------------
@@ -654,6 +761,7 @@ end
 function RusReader:redraw()
     S.redraw_t0 = now_ms()
     if not write_story(self.story) then return show_error(Errors.new("RR-STORY-02", story_path(self.story))) end
+    S.fresh_file = self.ui.document and self.ui.document.file
     local ok, err = pcall(function() self.ui:reloadDocument(nil, true) end)
     if not ok then S.redraw_t0 = nil; show_error(Errors.new("RR-STORY-04", err)) end
 end
@@ -702,6 +810,7 @@ function RusReader:openStory(story)
     save_local()
     if not write_story(story) then return show_error(Errors.new("RR-STORY-02", story_path(story))) end
     local file = story_path(story)
+    S.fresh_file = file
     local ok, err = pcall(function()
         -- the live reader first: this plugin instance may belong to a story that was closed since
         local RUI = require("apps/reader/readerui")
@@ -730,6 +839,7 @@ function RusReader:finishStory()
     evs[#evs + 1] = ev
     append_events(evs)
     S.touched[story.id] = nil
+    pcall(update_library)
     info("finished story", story.id)
     if online() and S.token then
         local res, err = do_sync({ skip_words = true })
@@ -750,7 +860,7 @@ function RusReader:continueReading()
     ensure()
     if not S.token then return self:askPin(function() self:continueReading() end) end
     local function open()
-        local cur = S.current and Core.story_by_id(S.st, S.current)
+        local cur = S.current and load_story(S.current)
         if cur and not Core.is_done(S.st, cur.id) then return self:openStory(cur) end
         local nxt = self:nextStory()
         if nxt then return self:openStory(nxt) end
@@ -767,21 +877,227 @@ function RusReader:continueReading()
     end
 end
 
+-- ---- the story list: newest or oldest first, unread / read / all, by tag; hold a story for its tags ----------
+local SHOW_LABEL = { unread = "Unread", read = "Read", all = "All stories" }
+
+function RusReader:listTitle()
+    local l = S.list
+    return _(SHOW_LABEL[l.show] or "Unread") .. (l.tag and ("  #" .. l.tag) or "") .. " · " ..
+        (l.order == "old" and _("oldest first") or _("newest first"))
+end
+
+function RusReader:listItems()
+    ensure()
+    pcall(update_library)
+    local items = {}
+    items[#items + 1] = {
+        text = "▸ " .. self:listTitle(),
+        mandatory = _("change"),
+        callback = guarded("story list", function() self:listOptions() end),
+    }
+    local rows = Core.library(S.st, S.lib.items, S.list)
+    for _i, r in ipairs(rows) do
+        local tags = #r.tags > 0 and ("  #" .. table.concat(r.tags, " #")) or ""
+        items[#items + 1] = {
+            text = (r.done and "✓ " or "") .. (r.title or r.id) .. tags,
+            mandatory = Core.short_date(r.created),
+            callback = guarded("open story", function()
+                local story = load_story(r.id)
+                if not story then return show_error(Errors.new("RR-STORY-02", r.id)) end
+                self:closeList()
+                self:openStory(story)
+            end),
+            hold_callback = guarded("tags", function() self:storyActions(r) end),
+        }
+    end
+    if #rows == 0 then items[#items + 1] = { text = _("(no stories here)"), callback = function() end } end
+    return items
+end
+
+function RusReader:closeList()
+    if S.list_menu then pcall(function() UIManager:close(S.list_menu) end); S.list_menu = nil end
+end
+
+function RusReader:refreshList()
+    if not S.list_menu then return end
+    local items = self:listItems()
+    local ok = pcall(function() S.list_menu:switchItemTable(_("RusReader stories"), items) end)
+    if not ok then self:closeList(); self:storyList() end
+end
+
 function RusReader:storyList()
     ensure()
+    local items = self:listItems()
+    local ok, Menu = pcall(require, "ui/widget/menu")
+    if ok and type(Menu) == "table" and Menu.new then
+        local okm, err = pcall(function()
+            local menu
+            menu = Menu:new{
+                title = _("RusReader stories"),
+                item_table = items,
+                covers_fullscreen = true,
+                is_borderless = true,
+                is_popout = false,
+                onMenuHold = function(_m, item) if item and item.hold_callback then item.hold_callback() end return true end,
+                close_callback = function() if S.list_menu == menu then S.list_menu = nil end UIManager:close(menu) end,
+            }
+            S.list_menu = menu
+            UIManager:show(menu)
+        end)
+        if okm then return end
+        warn("the story list could not use KOReader's list:", tostring(err))
+    end
+    -- simple fallback: buttons
     local rows, dlg = {}, nil
-    for _i, s in ipairs(Core.unread(S.st)) do
-        rows[#rows + 1] = { { text = s.title or s.id, callback = function() UIManager:close(dlg); self:openStory(s) end } }
+    for _i, it in ipairs(items) do
+        rows[#rows + 1] = {
+            { text = it.text .. (it.mandatory and ("  " .. it.mandatory) or ""), callback = function() UIManager:close(dlg); it.callback() end },
+        }
+        if it.hold_callback then rows[#rows][2] = { text = _("Tags"), callback = function() UIManager:close(dlg); it.hold_callback() end } end
     end
-    for _i, s in ipairs(S.st.reader.stories or {}) do
-        if Core.is_done(S.st, s.id) then
-            rows[#rows + 1] = { { text = _("Read again: ") .. (s.title or s.id), callback = function() UIManager:close(dlg); self:openStory(s) end } }
-        end
-    end
-    if #rows == 0 then return show_error(Errors.new("RR-STORY-01")) end
     rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
     dlg = ButtonDialog:new{ title = _("RusReader stories"), title_align = "center", buttons = rows }
     UIManager:show(dlg)
+end
+
+-- What to show: unread / read / all, a tag, the order
+function RusReader:listOptions()
+    local dlg
+    local function pick(fn)
+        return function() UIManager:close(dlg); fn(); save_local(); self:refreshList() end
+    end
+    local l = S.list
+    local function mark(on, text) return (on and "✓ " or "") .. text end
+    local rows = {
+        {
+            { text = mark(l.show == "unread", _("Unread")), callback = pick(function() l.show = "unread" end) },
+            { text = mark(l.show == "read", _("Read")), callback = pick(function() l.show = "read" end) },
+            { text = mark(l.show == "all", _("All")), callback = pick(function() l.show = "all" end) },
+        },
+        {
+            { text = mark(l.order ~= "old", _("Newest first")), callback = pick(function() l.order = "new" end) },
+            { text = mark(l.order == "old", _("Oldest first")), callback = pick(function() l.order = "old" end) },
+        },
+        { { text = mark(l.tag == nil, _("Any tag")), callback = pick(function() l.tag = nil end) } },
+    }
+    local row = {}
+    for _i, t in ipairs(Core.all_tags(S.st, S.lib.items)) do
+        local tag = t[1]
+        row[#row + 1] = { text = mark(l.tag == tag, "#" .. tag .. " (" .. t[2] .. ")"), callback = pick(function() l.tag = tag end) }
+        if #row == 2 then rows[#rows + 1] = row; row = {} end
+    end
+    if #row > 0 then rows[#rows + 1] = row end
+    rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
+    dlg = ButtonDialog:new{ title = _("Show stories"), title_align = "center", buttons = rows }
+    UIManager:show(dlg)
+end
+
+-- Hold a story: read it, or change its tags (tap a tag to add or remove it; New tag... to type one)
+function RusReader:storyActions(r)
+    local dlg
+    local current = {}
+    for _i, t in ipairs(Core.tags_of(S.st, r.id)) do current[t] = true end
+    local function save(list)
+        local changed, ev = Core.set_tags(S.st, clock, r.id, list)
+        if changed then append_events({ ev }); info("tags of", r.id, "->", table.concat(ev.tags, ", ")) end
+        self:refreshList()
+    end
+    local function toggled(tag)
+        local list = {}
+        for t in pairs(current) do if t ~= tag then list[#list + 1] = t end end
+        if not current[tag] then list[#list + 1] = tag end
+        return list
+    end
+    local rows = {}
+    local row = {}
+    for _i, t in ipairs(Core.all_tags(S.st, S.lib.items)) do
+        local tag = t[1]
+        row[#row + 1] = { text = (current[tag] and "✓ #" or "#") .. tag, callback = guarded("tags", function()
+            UIManager:close(dlg); save(toggled(tag)); self:storyActions(r)
+        end) }
+        if #row == 3 then rows[#rows + 1] = row; row = {} end
+    end
+    if #row > 0 then rows[#rows + 1] = row end
+    rows[#rows + 1] = {
+        { text = _("New tag..."), callback = function()
+            UIManager:close(dlg)
+            local input
+            input = InputDialog:new{
+                title = _("New tag for: ") .. (r.title or r.id),
+                input = "",
+                buttons = { {
+                    { text = _("Cancel"), id = "close", callback = function() UIManager:close(input); self:storyActions(r) end },
+                    { text = _("Add"), is_enter_default = true, callback = guarded("tags", function()
+                        local t = Core.clean_tag(input:getInputText())
+                        UIManager:close(input)
+                        if t and not current[t] then save(toggled(t)) end
+                        self:storyActions(r)
+                    end) },
+                } },
+            }
+            UIManager:show(input)
+            pcall(function() input:onShowKeyboard() end)
+        end },
+        { text = _("Read"), callback = guarded("open story", function()
+            UIManager:close(dlg)
+            local story = load_story(r.id)
+            if not story then return show_error(Errors.new("RR-STORY-02", r.id)) end
+            self:closeList()
+            self:openStory(story)
+        end) },
+    }
+    rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
+    local tags = Core.tags_of(S.st, r.id)
+    dlg = ButtonDialog:new{
+        title = (r.title or r.id) .. "\n" .. Core.short_date(r.created) .. (r.done and (" · " .. _("read")) or "") ..
+            (#tags > 0 and ("\n#" .. table.concat(tags, " #")) or ("\n" .. _("No tags yet"))),
+        title_align = "center",
+        buttons = rows,
+    }
+    UIManager:show(dlg)
+end
+
+-- ---- where the story files go ------------------------------------------------------------------------------
+function RusReader:chooseStoryFolder()
+    ensure()
+    local ok, PathChooser = pcall(require, "ui/widget/pathchooser")
+    if not ok or type(PathChooser) ~= "table" then return say(_("This KOReader cannot show a folder chooser.")) end
+    local start = stories_dir()
+    local chooser = PathChooser:new{
+        select_directory = true,
+        select_file = false,
+        show_files = false,
+        path = start:match("^(.*)/[^/]+$") or start,
+        onConfirm = guarded("story folder", function(dir) self:setStoryFolder(dir) end),
+    }
+    UIManager:show(chooser)
+end
+
+-- Moves the story files (and KOReader's notes about them, the .sdr folders) to the new folder
+function RusReader:setStoryFolder(dir)
+    dir = dir and abs_path(dir) or nil
+    if dir == abs_path(DEFAULT_STORY_DIR) then dir = nil end
+    local old, new = stories_dir(), dir or DEFAULT_STORY_DIR
+    if abs_path(old) == abs_path(new) then return end
+    pcall(function() lfs.mkdir(new) end)
+    local moved, failed = 0, 0
+    local mine = {}
+    for _i, s in ipairs(S.st.reader.stories or {}) do mine[safe_id(s.id)] = true end
+    for id in pairs(S.lib.items) do mine[safe_id(id)] = true end
+    pcall(function()
+        local names = {}
+        for name in lfs.dir(old) do names[#names + 1] = name end
+        for _i, name in ipairs(names) do
+            local base = name:match("^(.-)%.html$") or name:match("^(.-)%.sdr$")
+            if base and mine[base] then
+                if os.rename(old .. "/" .. name, new .. "/" .. name) then moved = moved + 1 else failed = failed + 1 end
+            end
+        end
+    end)
+    S.story_dir = dir
+    save_local()
+    info("story folder ->", new, moved, "moved,", failed, "not moved")
+    say(_("Stories are now saved in:") .. "\n" .. new .. (failed > 0 and ("\n" .. string.format(_("%d files could not be moved; they are written again when you open them."), failed)) or ""))
 end
 
 -- ---- flashcards ------------------------------------------------------------------------------------------
@@ -889,13 +1205,37 @@ function RusReader:storyCards(at_end)
     self:runCards(cards, at_end and _("This story's words") or _("Warm-up"))
 end
 
--- Every card due today (the Flashcards page's queue)
-function RusReader:reviewDue()
+-- Cards for a mode: "due" (everything due today, the Flashcards page's queue), "learning" (test every learning
+-- word not answered today) or "known" (known words due for review)
+local MODE_TITLE = { due = "Flashcards", learning = "Learning words test", known = "Known words review" }
+function RusReader:reviewDue(mode)
     ensure()
+    mode = mode or "due"
     local cards = {}
-    for _i, d in ipairs(Core.due_cards(S.st, Core.today())) do cards[#cards + 1] = { lemma = d.lemma } end
-    if #cards == 0 then return say(_("No flashcards are due today. Well done!")) end
-    self:runCards(cards, _("Flashcards"))
+    for _i, d in ipairs(Core.cards_for(S.st, mode, Core.today())) do cards[#cards + 1] = { lemma = d.lemma } end
+    if #cards == 0 then
+        if mode == "learning" then return say(_("Every learning word has been tested today. Come back tomorrow.")) end
+        return say(_("No flashcards are due today. Well done!"))
+    end
+    self:runCards(cards, _(MODE_TITLE[mode]))
+end
+
+function RusReader:reviewMenu()
+    local function count(mode) return S.loaded and (" (" .. #Core.cards_for(S.st, mode, Core.today()) .. ")") or "" end
+    return {
+        { text_func = function() return _("All cards due today") .. count("due") end, callback = guarded("flashcards", function() self:reviewDue("due") end) },
+        { text_func = function() return _("Test my learning words") .. count("learning") end, callback = guarded("flashcards", function() self:reviewDue("learning") end) },
+        { text_func = function() return _("Review known words") .. count("known") end, callback = guarded("flashcards", function() self:reviewDue("known") end) },
+        { text = _("How flashcards work"), keep_menu_open = true, callback = function()
+            UIManager:show(TextViewer:new{ title = _("How flashcards work"), text = _([[Learning words: answer Good on separate days to move a word on. After the number of days in "Reviews before a word is known" (Learning rules) it becomes Known. "I know it now" makes it Known at once. Again starts it over.
+
+Known words come back for review after a growing gap: 3 days, then about 8, 20, 50... (up to a year). Good makes the gap longer, Again sends the word back to Learning.
+
+New words (in a story's cards): Learn it adds the word to your learning words, I know it marks it Known.
+
+Answers count once a day per word. They are sent to the website, which grades them with the same rules as its Flashcards page.]]) })
+        end },
+    }
 end
 
 -- ---- PIN, sync, making stories ----------------------------------------------------------------------------
@@ -1289,7 +1629,7 @@ function RusReader:menuItems()
                 if not S.loaded then return _("Flashcards") end
                 return string.format(_("Flashcards (%d due)"), #Core.due_cards(S.st, Core.today()))
             end,
-            callback = guarded("flashcards", function() self:reviewDue() end),
+            sub_item_table_func = function() ensure(); return self:reviewMenu() end,
         },
         rusreader_sync = { text = _("Sync now"), callback = guarded("sync", function() self:syncNow(false) end) },
         rusreader_make = {
@@ -1303,6 +1643,10 @@ function RusReader:menuItems()
             sub_item_table = {
                 { text = _("Story fine-tuning"), sub_item_table_func = function() return self:settingGroup("tuning") end },
                 { text = _("Learning rules"), sub_item_table_func = function() return self:settingGroup("learning") end },
+                { text_func = function() ensure(); return _("Story folder: ") .. stories_dir() end,
+                  keep_menu_open = true, callback = guarded("story folder", function() self:chooseStoryFolder() end) },
+                { text = _("Story folder: back to the standard one"), enabled_func = function() ensure(); return S.story_dir ~= nil end,
+                  callback = guarded("story folder", function() self:setStoryFolder(nil) end) },
             },
         },
         rusreader_account = {

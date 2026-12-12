@@ -109,6 +109,13 @@ package.preload["ui/uimanager"] = function() return UIManager end
 for _, m in ipairs({ "ui/widget/infomessage", "ui/widget/confirmbox", "ui/widget/buttondialog", "ui/widget/textviewer" }) do
     package.preload[m] = widget
 end
+package.preload["ui/widget/menu"] = function()
+    return { new = function(cls, o) o._class = "menu"; o.switchItemTable = function(self, t, it) self.item_table = it end; return o end }
+end
+local chooser
+package.preload["ui/widget/pathchooser"] = function()
+    return { new = function(cls, o) o._class = "pathchooser"; chooser = o; return o end }
+end
 package.preload["ui/widget/spinwidget"] = function()
     return { new = function(cls, o) o._class = "spin"; return o end }
 end
@@ -339,7 +346,7 @@ quiet_send()
 ok(docs.kobox and #docs.kobox.ev > kb_before, "the quiet send put the changes in the cloud outbox", docs.kobox and #docs.kobox.ev)
 local due_text = items.rusreader_review.text_func()
 ok(due_text:find("Flashcards (", 1, true) and due_text:find("due)", 1, true), "the tab shows how many cards are due", due_text)
-items.rusreader_review.callback()
+items.rusreader_review.sub_item_table_func()[1].callback()
 ok(last().title and (last().title:find("Flashcards", 1, true) or last().text), "Flashcards in the tab starts the due cards")
 
 -- finish → next story; the outbox reaches the cloud without downloading the word list again
@@ -462,8 +469,70 @@ ok(#requests == before_req, "offline: nothing is sent, the change waits in the o
 is_online = true
 
 -- ---- settings: the website's, synced both ways ----
+-- ---- a story opened from the bookshelf or history (a full path, spelled differently) ----
+local shelf = RusReader:new{ ui = reader_ui(tmp .. "/koreader/./rusreader//stories/st-2.html") }
+ok(shelf.story and shelf.story.id == "st-2" and shelf.ui.zones.rusreader_word_tap, "a story opened from the bookshelf works like one opened from RusReader")
+write(DATA .. "/stories/st-2.html", "old page")
+shelf.ui.reloads = 0
+shelf:onReaderReady()
+ok(shelf.ui.reloads == 1 and read(DATA .. "/stories/st-2.html"):find("rr:1", 1, true), "an out-of-date story file is brought up to date when opened")
+shelf:onReaderReady()
+ok(shelf.ui.reloads == 1, "an up-to-date one is left alone")
+
+-- ---- the story list: unread / read / all, by date, tags ----
 items.rusreader_stories.callback()
-ok(last().title == "RusReader stories" and find_button(last(), "Read again: Кот и книга"), "the story list offers finished stories to read again")
+local list = last()
+ok(list._class == "menu" and list.title == "RusReader stories", "Stories opens a list")
+local function list_texts() local t = {} for _, it in ipairs(list.item_table) do t[#t + 1] = it.text end return table.concat(t, " | ") end
+ok(list.item_table[1].text:find("Unread", 1, true) and not list_texts():find("Кот и книга", 1, true) and list_texts():find("Новый", 1, true), "it starts with the unread stories", list_texts())
+list.item_table[1].callback()
+find_button(last(), "All").callback()
+ok(list_texts():find("✓ Кот и книга", 1, true) and list.item_table[3].text:find("✓ Второй", 1, true) and list.item_table[3].mandatory == "12 Dec", "all stories, newest first, read ones ticked, with dates", list_texts())
+list.item_table[1].callback()
+find_button(last(), "Oldest first").callback()
+ok(list.item_table[2].text:find("Кот и книга", 1, true), "oldest first")
+list.item_table[2].hold_callback()
+local acts = last()
+ok(acts.title:find("No tags yet", 1, true) and find_button(acts, "New tag..."), "hold a story: its tags and New tag...")
+find_button(acts, "New tag...").callback()
+pin_typed = "  Кафе "
+find_button(last(), "Add").callback()
+ok(last().title:find("#кафе", 1, true), "the new tag is on the story", last().title)
+local has_t = false
+for _, e in ipairs(outbox()) do if e.k == "t" and e.sid == "st-1" and e.tags[1] == "кафе" then has_t = true end end
+ok(has_t, "tags go to the outbox (synced to the website)")
+ok(list_texts():find("#кафе", 1, true), "the list shows the tag")
+list.item_table[1].callback()
+local opts = last()
+ok(find_button(opts, "#кафе (1)"), "the list can be shown by tag")
+find_button(opts, "#кафе (1)").callback()
+ok(#list.item_table == 2 and list.item_table[2].text:find("Кот и книга", 1, true), "by tag: only the tagged story")
+local n_open = #opened
+list.item_table[2].callback()
+ok(#opened == n_open + 1 and opened[#opened]:find("st-1.html", 1, true), "tapping a story opens it")
+
+-- ---- the story folder ----
+local more = items.rusreader_set_more.sub_item_table
+local folder_item = more[3]
+ok(folder_item.text_func():find("rusreader/stories", 1, true), "the story folder is shown", folder_item.text_func())
+folder_item.callback()
+ok(chooser and chooser.select_directory, "a folder chooser opens")
+sh("mkdir -p '" .. tmp .. "/books/Russian'")
+chooser.onConfirm(tmp .. "/books/Russian")
+ok(read(tmp .. "/books/Russian/st-1.html") and not read(DATA .. "/stories/st-1.html"), "the story files moved to the chosen folder")
+local moved = RusReader:new{ ui = reader_ui(tmp .. "/books/Russian/st-1.html") }
+ok(moved.story and moved.story.id == "st-1", "stories in the chosen folder work")
+ok(RusReader:new{ ui = reader_ui(tmp .. "/books/other.html") }.story == nil, "other books there are not taken for stories")
+ok(more[4].enabled_func() == true, "the standard folder can be chosen again")
+more[4].callback()
+ok(read(DATA .. "/stories/st-1.html") and not read(tmp .. "/books/Russian/st-1.html"), "back to the standard folder")
+pin_typed = " 1234 "
+
+-- ---- flashcard modes ----
+local fsub = items.rusreader_review.sub_item_table_func()
+ok(#fsub == 4 and fsub[2].text_func():find("Test my learning words", 1, true) and fsub[3].text_func():find("Review known words", 1, true), "flashcards: all due, learning test, known review, how it works")
+fsub[4].callback()
+ok(last().text:find("Known words come back", 1, true), "how flashcards work is explained")
 local reader_set = items.rusreader_set_reader.sub_item_table_func()
 local auto_item
 for _, it in ipairs(reader_set) do if it.checked_func then auto_item = it end end

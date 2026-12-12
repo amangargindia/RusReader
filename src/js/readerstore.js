@@ -1,5 +1,6 @@
 // LexiMeter: the reader's story buffer. One synced document ("reader" in leximeter_docs, via the edge function):
-//   { schema, updatedAt, stories: [story], done: { storyId: ISO time finished }, fix: { form: { l: lemma, t: ISO } } }
+//   { schema, updatedAt, stories: [story], done: { storyId: ISO time finished }, fix: { form: { l: lemma, t: ISO } },
+//     tags: { storyId: { t: [tag], at: ISO } } }   (tags are set on the Kindle; they outlive the story's place here)
 // Stories are written by the GitHub story job (tools/story_runner.mjs) or the settings page; the reader marks them
 // done. Writes are compare-and-set like the data document: on a conflict we re-read, merge and write again.
 //
@@ -21,7 +22,7 @@ let cloudReaderStamp = '';
 let readerSyncing = false;
 
 function emptyReaderDoc() {
-  return { schema: 1, updatedAt: '', stories: [], done: {}, fix: {} };
+  return { schema: 1, updatedAt: '', stories: [], done: {}, fix: {}, tags: {} };
 }
 
 function cleanReaderStory(s) {
@@ -64,7 +65,22 @@ function cleanReaderDoc(raw) {
       if (v && typeof v === 'object' && v.l) d.fix[normForm(f)] = { l: normForm(v.l), t: String(v.t || '') };
     });
   }
+  if (raw.tags && typeof raw.tags === 'object') {
+    Object.keys(raw.tags).forEach(id => {
+      const v = raw.tags[id];
+      if (v && typeof v === 'object' && Array.isArray(v.t)) d.tags[id] = { t: v.t.map(String).slice(0, 12), at: String(v.at || '') };
+    });
+  }
   return d;
+}
+
+// Tags of a story (set on the Kindle: sync.js applyKindleBox)
+function setReaderTags(d, id, tags, at) {
+  const cur = d.tags[id];
+  if (cur && (cur.at || '') >= at) return false;
+  d.tags = Object.assign({}, d.tags);
+  d.tags[id] = { t: (tags || []).map(String).slice(0, 12), at };
+  return true;
 }
 
 function loadReaderDoc() {
@@ -106,6 +122,8 @@ function pruneReaderDoc(d) {
   }
   const ids = Object.keys(d.done).sort((a, b) => (d.done[b] < d.done[a] ? -1 : 1));
   ids.slice(READER_DONE_IDS_MAX).forEach(id => { delete d.done[id]; });
+  const tagged = Object.keys(d.tags || {}).sort((a, b) => (d.tags[b].at < d.tags[a].at ? -1 : 1));
+  tagged.slice(READER_DONE_IDS_MAX).forEach(id => { delete d.tags[id]; });
   return d;
 }
 
@@ -120,12 +138,15 @@ function mergeReaderDocs(a, b) {
   [a.fix, b.fix].forEach(src => Object.keys(src).forEach(f => {
     if (!m.fix[f] || (src[f].t || '') > (m.fix[f].t || '')) m.fix[f] = src[f];
   }));
+  [a.tags || {}, b.tags || {}].forEach(src => Object.keys(src).forEach(id => {
+    if (!m.tags[id] || (src[id].at || '') > (m.tags[id].at || '')) m.tags[id] = src[id];
+  }));
   m.updatedAt = a.updatedAt > b.updatedAt ? a.updatedAt : b.updatedAt;
   return pruneReaderDoc(m);
 }
 
 function readerDocKey(d) {
-  return JSON.stringify({ s: d.stories, d: d.done, f: d.fix });
+  return JSON.stringify({ s: d.stories, d: d.done, f: d.fix, t: d.tags });
 }
 
 // ---- queries --------------------------------------------------------------------------------------
