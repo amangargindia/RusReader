@@ -40,7 +40,9 @@ local LOG_PATH = DATA_DIR .. "/rusreader.log"
 local EVENTS_PATH = DATA_DIR .. "/events.jsonl"
 local ICONS_DIR = DataStorage:getDataDir() .. "/icons"
 local AUTO_SYNC_SECONDS = 10 * 60
-local STORY_CHECKS = { 180, 360, 600 }   -- after "Make a story now": look for it after 3, 6 and 10 minutes
+local JOB_FIRST_POLL = 5           -- after "Make a story now": first look at the GitHub job after 5 s,
+local JOB_POLL_SECONDS = 15        -- then every 15 s (only while Wi-Fi is on)
+local JOB_TIMEOUT = 30 * 60        -- give up watching after 30 minutes
 
 -- ---- log --------------------------------------------------------------------------------------------------
 local function now_ms()
@@ -132,7 +134,7 @@ local S = {
     page = nil,        -- { story, page, links } the page on screen
     dirty = false,     -- statuses changed since the story page was last drawn
     device = nil,
-    checks = 0,        -- pending "is the new story there yet?" checks
+    job = nil,         -- the story job being watched (Make a story now): { started, after, before, widget, ... }
 }
 
 local clock = {
@@ -311,6 +313,9 @@ local function cloud()
             if not r then return nil, nil, err end
             if r.unchanged then return nil, r.updatedAt, nil, true end
             return r.content, r.updatedAt
+        end,
+        get_raw = function(doc, after)
+            return call("GET", doc, CLOUD_URL .. "?doc=" .. doc .. (after and ("&after=" .. tostring(after):gsub("[^%w%-%.:_]", function(c) return string.format("%%%02X", c:byte()) end)) or ""))
         end,
         put = function(doc, content, base)
             local body = Deps.json_encode({ doc = doc, content = content, baseUpdatedAt = base })
@@ -655,10 +660,15 @@ function RusReader:openStory(story)
     if not write_story(story) then return show_error(Errors.new("RR-STORY-02", story_path(story))) end
     local file = story_path(story)
     local ok, err = pcall(function()
-        if self.ui.document and self.ui.switchDocument then
+        -- the live reader first: this plugin instance may belong to a story that was closed since
+        local RUI = require("apps/reader/readerui")
+        local live = RUI.instance
+        if live and live.document and live.switchDocument then
+            live:switchDocument(file)
+        elseif self.ui.document and self.ui.switchDocument then
             self.ui:switchDocument(file)
         else
-            require("apps/reader/readerui"):showReader(file)
+            RUI:showReader(file)
         end
     end)
     if not ok then show_error(Errors.new("RR-STORY-03", err)) end
@@ -791,39 +801,131 @@ function RusReader:syncNow(quiet, after)
     end))
 end
 
--- Looks for a story made after "Make a story now", quietly, a few times
-function RusReader:scheduleStoryChecks(before)
-    S.checks = S.checks + 1
-    local my = S.checks
-    for _i, delay in ipairs(STORY_CHECKS) do
-        UIManager:scheduleIn(delay, function()
-            if my ~= S.checks or not online() or not S.token then return end
-            local res, err = do_sync({ skip_words = true })
-            if not res then return warn("looking for the new story failed:", Errors.line(err)) end
-            if res.unread > before then
-                S.checks = S.checks + 1   -- found: stop looking
-                info("the new story arrived")
-                say(_("A new RusReader story is ready."), 4)
-            end
-        end)
+-- ---- story job progress ------------------------------------------------------------------------------------
+-- After "Make a story now" the plugin asks the cloud every 15 seconds what the GitHub job is doing and shows it
+-- (tap the box to hide it; the checks go on quietly and RusReader still says when the story is ready).
+function RusReader:showProgress(text)
+    local job = S.job
+    if not job or job.hidden then return end
+    local old = job.widget
+    job.widget = InfoMessage:new{
+        text = text,
+        dismiss_callback = function()
+            if S.job == job then job.hidden = true; job.widget = nil; info("progress box hidden; still watching the job") end
+        end,
+    }
+    if old then old.dismiss_callback = nil; UIManager:close(old) end
+    UIManager:show(job.widget)
+end
+
+function RusReader:endJob(job)
+    if S.job ~= job then return end
+    if job.widget then job.widget.dismiss_callback = nil; UIManager:close(job.widget); job.widget = nil end
+    S.job = nil
+end
+
+function RusReader:pollJob(job)
+    if S.job ~= job then return end
+    local elapsed = os.time() - job.started
+    if not online() or not S.token then
+        info("story job: offline, stopped watching")
+        return self:endJob(job)
     end
+    if elapsed > JOB_TIMEOUT then
+        local e = Errors.new("RR-GH-SLOW", Core.clock_text(elapsed))
+        self:endJob(job)
+        if job.quiet then return warn(Errors.line(e)) end
+        return show_error(e)
+    end
+    local js, err = cloud().get_raw("jobstatus", job.after)
+    if not js then
+        job.fails = job.fails + 1
+        warn("story job status failed (" .. job.fails .. "):", Errors.line(err))
+        if job.fails >= 4 then
+            self:endJob(job)
+            if not job.quiet then show_error(err) end
+            return
+        end
+    else
+        job.fails = 0
+        local stage = Core.job_stage(js)
+        if stage.text ~= job.last_text then
+            info(string.format("story job %s: %s (%s, step %s of %s, %s)", tostring(js.id or "?"), stage.text,
+                tostring(js.status), tostring(js.done or "?"), tostring(js.total or "?"), Core.clock_text(elapsed)))
+            job.last_text = stage.text
+        end
+        if stage.finished then return self:jobFinished(job, stage, js) end
+        local steps = (tonumber(js.total) or 0) > 0 and string.format(_("Step %d of %d"), tonumber(js.done) or 0, tonumber(js.total)) or ""
+        self:showProgress(_("Making your story") .. "\n\n" .. _(stage.text) .. "…\n" ..
+            (steps ~= "" and (steps .. " · ") or "") .. Core.clock_text(elapsed) ..
+            "\n\n" .. _("Tap to hide. RusReader tells you when it is ready."))
+    end
+    UIManager:scheduleIn(JOB_POLL_SECONDS, function() guarded("story job", function() self:pollJob(job) end)() end)
+end
+
+function RusReader:jobFinished(job, stage, js)
+    self:endJob(job)
+    local elapsed = Core.clock_text(os.time() - job.started)
+    if stage.outcome == "nopin" then
+        local e = Errors.new("RR-GH-PIN", "GitHub run " .. tostring(js.id))
+        if job.quiet then return warn(Errors.line(e)) end
+        return show_error(e)
+    end
+    if stage.outcome == "failed" then
+        local e = Errors.new("RR-GH-JOB", "GitHub run " .. tostring(js.id) .. ": " .. tostring(js.conclusion))
+        if job.quiet then return warn(Errors.line(e)) end
+        return show_error(e)
+    end
+    local res, err = do_sync({ skip_words = true })
+    if not res then
+        if job.quiet then return warn("story job done, sync failed:", Errors.line(err)) end
+        return show_error(err)
+    end
+    local nxt
+    for _i, st in ipairs(Core.unread(S.st)) do
+        if not job.known[st.id] then nxt = st; break end
+    end
+    info("story job finished in", elapsed, "-", res.unread, "stories ready,", nxt and ("new: " .. tostring(nxt.id)) or "none new")
+    if nxt then
+        UIManager:show(ConfirmBox:new{
+            text = string.format(_("Your new story is ready (made in %s)."), elapsed) .. (nxt and nxt.title and ("\n\n" .. nxt.title) or ""),
+            ok_text = _("Read it now"),
+            cancel_text = _("Later"),
+            ok_callback = guarded("open", function() if nxt then self:openStory(nxt) end end),
+        })
+    elseif not job.quiet then
+        say(_("The story job finished but no new story was kept (a story must reach your known-words target). RusReader tries again within 20 minutes."))
+    end
+end
+
+function RusReader:watchJob(quiet, asked_epoch)
+    if S.job then   -- already watching: just show it again
+        if not quiet then S.job.hidden = false; S.job.quiet = false; self:showProgress(_("Making your story") .. "…") end
+        return
+    end
+    local known = {}   -- stories already on the Kindle: any other one is the new story
+    for _i, st in ipairs(S.st.reader.stories or {}) do known[st.id] = true end
+    S.job = { started = os.time(), after = Core.iso_now(asked_epoch or os.time()), known = known, quiet = quiet,
+              hidden = quiet, fails = 0 }
+    if not quiet then self:showProgress(_("Making your story") .. "\n\n" .. _("Asking GitHub to start the story job") .. "…") end
+    local job = S.job
+    UIManager:scheduleIn(JOB_FIRST_POLL, function() guarded("story job", function() self:pollJob(job) end)() end)
 end
 
 function RusReader:makeStory(quiet)
     ensure()
     if not S.token then return self:askPin(function() self:makeStory() end) end
     local function go()
-        local before = #Core.unread(S.st)
+        local asked = os.time()
         local r, err = cloud().post("refill", { doc = "refill" })
         if not r then
             if quiet then return warn("asking for stories failed:", Errors.line(err)) end
             return show_error(err)
         end
-        info("asked GitHub for stories:", tostring(r.status), "using the", tostring(r.using), "token", r.message and ("(" .. tostring(r.message) .. ")") or "",
-            r.deviceScopes and ("scopes: " .. tostring(r.deviceScopes)) or "")
+        info("asked GitHub for stories:", tostring(r.status), r.running and "(a job is already running)" or "", "using the", tostring(r.using), "token",
+            r.message and ("(" .. tostring(r.message) .. ")") or "", r.deviceScopes and ("scopes: " .. tostring(r.deviceScopes)) or "")
         if r.ok then
-            self:scheduleStoryChecks(before)
-            if not quiet then say(_("A new story is being written. It takes a few minutes; RusReader tells you when it is here.")) end
+            self:watchJob(quiet, asked)
         else
             local e = Errors.github(r.status, r.message)
             if quiet then return warn(Errors.line(e)) end

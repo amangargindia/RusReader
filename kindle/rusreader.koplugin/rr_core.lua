@@ -612,6 +612,38 @@ local function same_ids(a, b)
     return true
 end
 
+-- ---- story job progress ---------------------------------------------------------------------------------------
+-- js = the cloud function's answer to ?doc=jobstatus: { found, status, conclusion, step, done, total, story }
+-- Returns { text = what is happening, finished = true when the job ended, outcome = "ok" | "failed" | "nopin" }
+local STAGES = {
+    { "Refill", "Writing your story with AI, then checking every word" },
+    { "pymorphy3", "Installing the word tools" },
+    { "setup%-python", "Installing the word tools" },
+    { "today's story", "Checking the daily Kindle story" },
+    { "Playwright", "Installing the tools" },
+    { "Complete job", "Finishing" },
+    { "^Post ", "Finishing" },
+}
+function Core.job_stage(js)
+    if type(js) ~= "table" or not js.found then return { text = "Asking GitHub to start the story job" } end
+    if js.status ~= "completed" then
+        if js.status ~= "in_progress" then return { text = "Waiting for GitHub to start the job" } end
+        local step = tostring(js.step or "")
+        for _i, st in ipairs(STAGES) do
+            if step:find(st[1]) then return { text = st[2] } end
+        end
+        return { text = "Starting up" }
+    end
+    if js.conclusion ~= "success" then return { text = "The story job failed", finished = true, outcome = "failed" } end
+    if js.story == "skipped" then return { text = "The story job could not unlock the keys", finished = true, outcome = "nopin" } end
+    return { text = "Done", finished = true, outcome = "ok" }
+end
+
+function Core.clock_text(seconds)
+    seconds = math.max(0, math.floor(seconds or 0))
+    return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
+end
+
 -- Reads your words, settings and stories, sends the outbox. Downloads a doc only if it changed since the last
 -- sync (st.stamps). cloud.get(doc, since) → content, updatedAt, err, unchanged ; cloud.put(doc, content, base) →
 -- updatedAt | nil, err (err = { code, detail }, code "RR-SYNC-409" for a conflict).

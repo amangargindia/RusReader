@@ -1,6 +1,6 @@
 # RusReader for KOReader (Kindle plugin)
 
-**Version 0.3: the reader, with its own tab, the website's settings and error codes.** Your RusReader stories open as KOReader books:
+**Version 0.4: the reader, with its own tab, the website's settings, error codes and live story-job progress.** Your RusReader stories open as KOReader books:
 - **Tap a word**: popup with its dictionary form and meaning, and **New / Learning / Known / Ignore**. A new word
   becomes learning on the first tap; tap the same word again to cycle (learning → known → new). The popup also has
   **Not this word** (the other dictionary word for that form), **Translate the sentence** and **Dictionary**
@@ -23,8 +23,11 @@ version, Show log, Send log to the cloud, version).
   word list size). They come down with each sync; a change on the Kindle is sent at once (or when Wi-Fi is back) and
   the website takes it if it is newer than the website's own change of that setting.
 - **Make a story now** asks the cloud function (`refill`), which starts the GitHub story job with the
-  `GITHUB_DISPATCH_TOKEN` secret; the plugin then looks for the new story after 3, 6 and 10 minutes and says when it
-  is there. Finishing a story with fewer than "Stories kept ready" left asks quietly too.
+  `GITHUB_DISPATCH_TOKEN` secret (or follows the job already running). A progress box then shows what the job is
+  doing (waiting for GitHub, installing tools, writing your story), the step and the time so far, updated every 15 s
+  from `?doc=jobstatus`. Tap it to hide it; when the story is ready RusReader offers to open it. Finishing a story
+  with fewer than "Stories kept ready" left asks quietly too. Supabase also starts the job every 20 minutes when
+  stories run low (`tick`), so stories keep coming without asking.
 - **Every failure shows an error code** (e.g. `RR-GH-403`), what happened and what to do; the list is in
   `rr_errors.lua`. Everything (each request with status, bytes and milliseconds, sync steps, taps, page turns,
   redraw times, errors) goes to `koreader/rusreader/rusreader.log` (kept under 400 KB); Show log / Send log.

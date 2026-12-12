@@ -4,7 +4,9 @@
 #      Only one story per day across all devices.
 #   2. Reader stories: tops the buffer of ready stories up to the size set in Settings > Reader, lemmatising each
 #      with pymorphy3 and keeping it only if it reaches the comprehension target.
-# The reader also starts this workflow (input "refill") when you finish a story, if the vault's GitHub token may.
+# GitHub runs this schedule only every 6-14 hours, so the real clock is Supabase: pg_cron calls the leximeter-sync
+# function's "tick" every 20 minutes, which starts this workflow when stories run low. The reader and the Kindle
+# plugin start it too ("Make a story now", input "refill") through the same function.
 # Secrets (Settings > Secrets and variables > Actions): VAULT_PIN (required: unlocks the sync key and keys);
 # OPENAI_API_KEY (optional: used for stories instead of the vault's OpenAI key).
 name: Daily Kindle Story

@@ -44,6 +44,8 @@ local stamps = { data = "d1", reader = "r1" }
 local requests = {}
 local github_code = 204
 local data_downloads = 0
+local job_state = { found = false }
+local job_running = false
 package.preload["ssl.https"] = function()
     return {
         request = function(r)
@@ -65,12 +67,14 @@ package.preload["ssl.https"] = function()
                 if r.method == "GET" then
                     local doc = r.url:match("doc=(%w+)")
                     local since = r.url:match("since=([^&]+)")
+                    if doc == "jobstatus" then return reply(200, json.encode(job_state)) end
                     if since and since == stamps[doc] then return reply(200, json.encode({ unchanged = true, updatedAt = stamps[doc] })) end
                     if doc == "data" then data_downloads = data_downloads + 1 end
                     return reply(200, json.encode({ content = docs[doc], updatedAt = stamps[doc] }))
                 end
                 local b = json.decode(body)
                 if b.doc == "refill" then
+                    if job_running then return reply(200, json.encode({ ok = true, status = 204, running = true, using = "server" })) end
                     return reply(200, json.encode({ ok = github_code == 204, status = github_code, using = "server",
                         message = github_code ~= 204 and "Resource not accessible by integration" or nil }))
                 end
@@ -321,20 +325,58 @@ ok(before_refills == 1, "finishing a story with few left asks for more stories q
 link_at[30] = "rr:next"
 rd2.ui.zones.rusreader_word_tap.handler({ pos = { x = 30, y = 1 } })
 ok(last().ok_text == "Make a story", "after the last story it offers to make a story")
-local nsched = #scheduled
 last().ok_callback()
 local q = requests[#requests]
 ok(q.url == CLOUD and json.decode(q.body).doc == "refill" and q.headers["x-lexi-token"], "Make a story asks the cloud function, which starts the story job")
-ok(last().text:find("being written", 1, true), "and says so")
-ok(#scheduled == nsched + 3, "it looks for the new story three times", #scheduled - nsched)
+ok(last().text:find("Making your story", 1, true) and last().dismiss_callback, "a progress box appears (tap to hide)")
+local function run_poll()   -- the plugin always keeps exactly one next check scheduled
+    local t = table.remove(scheduled)
+    ok(t ~= nil, "a next check is scheduled")
+    if t then t.fn() end
+end
+local polls_before = 0
+for _, r in ipairs(requests) do if r.url:find("doc=jobstatus", 1, true) then polls_before = polls_before + 1 end end
+job_state = { found = true, status = "queued" }
+run_poll()
+ok(last().text:find("Waiting for GitHub", 1, true), "progress: waiting for GitHub", last().text)
+local jq = requests[#requests]
+ok(jq.url:find("doc=jobstatus", 1, true) and jq.url:find("after=2", 1, true), "progress asks the cloud for the job's state since it was asked for")
+job_state = { found = true, status = "in_progress", step = "Install Playwright", done = 4, total = 10 }
+run_poll()
+ok(last().text:find("Installing the tools", 1, true) and last().text:find("Step 4 of 10", 1, true) and last().text:find("%d:%d%d"), "progress: the step, step count and elapsed time", last().text)
+local box = last()
+local n_shown = #shown
+box.dismiss_callback()   -- you tap the box away
+job_state = { found = true, status = "in_progress", step = "Refill the reader's story buffer", done = 9, total = 10 }
+run_poll()
+ok(#shown == n_shown, "hidden: the checks go on without showing the box again")
 -- the story arrives
 table.insert(docs.reader.stories, { id = "st-3", createdAt = "2026-12-12T03:00:00Z", title = "Новый", s = { { ru = "Кот.", en = "Cat." } }, f = {} })
 stamps.reader = "r-new"
-scheduled[#scheduled - 2].fn()
-ok(last().text == "A new RusReader story is ready.", "when the new story arrives, it says so")
-local before_sched = #requests
-scheduled[#scheduled - 1].fn()
-ok(#requests == before_sched, "found: the remaining checks do nothing")
+job_state = { found = true, id = 77, status = "completed", conclusion = "success", story = "success", done = 10, total = 10 }
+local sched_before = #scheduled
+run_poll()
+ok(last().ok_text == "Read it now" and last().text:find("Новый", 1, true), "when the story is ready it says so and offers to open it", last().text)
+ok(#scheduled == sched_before - 1, "finished: no more checks")
+last().ok_callback()
+ok(opened[#opened] == DATA .. "/stories/st-3.html", "Read it now opens the new story", opened[#opened])
+-- the job cannot unlock the keys (VAULT_PIN missing on GitHub)
+items.rusreader_make.callback()
+job_state = { found = true, id = 78, status = "completed", conclusion = "success", story = "skipped" }
+run_poll()
+ok(last().text:find("RR-GH-PIN", 1, true) and last().text:find("VAULT_PIN", 1, true), "a job that skipped the story step gives RR-GH-PIN with the fix")
+-- the job fails
+items.rusreader_make.callback()
+job_state = { found = true, id = 79, status = "completed", conclusion = "failure" }
+run_poll()
+ok(last().text:find("RR-GH-JOB", 1, true) and last().text:find("79", 1, true), "a failed job gives RR-GH-JOB with the run number")
+-- a job already running (started by the 20-minute clock): watch that one
+job_running = true
+items.rusreader_make.callback()
+ok(last().text:find("Making your story", 1, true), "a running job is shown, not started twice")
+job_state = { found = true, id = 80, status = "completed", conclusion = "success", story = "success" }
+run_poll()
+job_running = false
 -- GitHub refuses: an error code with the fix
 github_code = 403
 items.rusreader_make.callback()

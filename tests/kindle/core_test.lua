@@ -288,6 +288,20 @@ for _i, d in ipairs(Core.SETTINGS) do
 end
 ok(#Core.SETTINGS == 16, "16 settings")
 
+-- ---- story job progress ----
+local function stage(js) return Core.job_stage(js) end
+ok(stage({ found = false }).text:find("Asking", 1, true) and not stage({ found = false }).finished, "job: not started yet")
+ok(stage({ found = true, status = "queued" }).text:find("Waiting", 1, true), "job: queued at GitHub")
+ok(stage({ found = true, status = "in_progress", step = "Set up job" }).text == "Starting up", "job: starting up")
+ok(stage({ found = true, status = "in_progress", step = "Install Playwright" }).text == "Installing the tools", "job: installing tools")
+ok(stage({ found = true, status = "in_progress", step = "Install the pymorphy3 lemmatiser" }).text == "Installing the word tools", "job: word tools")
+ok(stage({ found = true, status = "in_progress", step = "Refill the reader's story buffer" }).text:find("Writing your story", 1, true), "job: writing the story")
+local okj = stage({ found = true, status = "completed", conclusion = "success", story = "success" })
+ok(okj.finished and okj.outcome == "ok", "job: finished")
+ok(stage({ found = true, status = "completed", conclusion = "failure" }).outcome == "failed", "job: failed")
+ok(stage({ found = true, status = "completed", conclusion = "success", story = "skipped" }).outcome == "nopin", "job: story step skipped = VAULT_PIN missing")
+ok(Core.clock_text(155) == "2:35" and Core.clock_text(-3) == "0:00", "elapsed time text")
+
 -- ---- error messages ----
 local Errors = dofile("kindle/rusreader.koplugin/rr_errors.lua")
 ok(Errors.network("timeout").code == "RR-NET-02" and Errors.network("closed").code == "RR-NET-01", "errors: network")

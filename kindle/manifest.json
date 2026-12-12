@@ -1,14 +1,14 @@
 {
   "name": "rusreader",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "dir": "rusreader.koplugin",
-  "notes": "RusReader has its own tab in the top menu bar (icon left of the menu). All the website's settings are in it and sync both ways. Make a story now works through the cloud and tells you when the story is ready. Every problem shows an error code with what to do, and the log records every step with timings. Faster: nothing loads until you use RusReader, the word list downloads only when it changed, changes are appended instead of rewriting files.",
+  "notes": "Make a story now shows live progress: waiting for GitHub, installing tools, writing your story, with the step and the time so far (tap to hide it; RusReader still tells you when the story is ready and offers to open it). Stories are now made by our own 20-minute clock instead of GitHub's unreliable schedule. New error codes: RR-GH-PIN (the GitHub secret VAULT_PIN is missing), RR-GH-JOB (the job failed), RR-GH-SLOW.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "71c017929ad70100f3769511f8480b9036864f7591f4793157888e43f64b9094",
-      "md5": "c326d90163a262b252eabf629f4f74c7"
+      "sha256": "487eaed042625630ccef13fc9dd3f2fa3a7c3310429228ac44f5724cc1829277",
+      "md5": "6e11dbd6200fe64ee847e168315a2648"
     },
     {
       "path": "main.lua",
@@ -18,9 +18,9 @@
     },
     {
       "path": "rr_core.lua",
-      "size": 31245,
-      "sha256": "258a8ef532e43ba1a5d53d34f49041f835370598e7ff4fc37f820aec26dcb3d5",
-      "md5": "3e2a608dbbc3c48e4abc0d09f0b4b102"
+      "size": 32931,
+      "sha256": "c4513c2904642dda5a7ca11617235a58557bdaa9e349c3e3dc868296efd16f74",
+      "md5": "ec36fe38caf8e31f832c92aee64a6611"
     },
     {
       "path": "rr_deps.lua",
@@ -30,9 +30,9 @@
     },
     {
       "path": "rr_errors.lua",
-      "size": 5917,
-      "sha256": "8ffb1b977fa93d46fa7fde1e555446e31fab577d795931bb362a135c692505af",
-      "md5": "2e444786575b2b09d31fed22311afaff"
+      "size": 6494,
+      "sha256": "e683d71b2a0c4f039858101da3e3cabf4bd15fba46b1a4f8ea4daa74d4b8da04",
+      "md5": "27933802aa72e35524b37c4d30251635"
     },
     {
       "path": "rr_icon.svg",
@@ -42,9 +42,9 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 45528,
-      "sha256": "b9482010ab3dc1a56df895d458b58d315f261ab7e9f0f849d4d234a606e763ce",
-      "md5": "ec06f4c91728189fe7a41a423455c300"
+      "size": 50642,
+      "sha256": "1d4d864c449bc658497448ea5dbe1d4d1945407cd16bdb136ec4c736e7b286d3",
+      "md5": "b5842b33bf669b8279184688ed258f2d"
     },
     {
       "path": "rr_updater.lua",

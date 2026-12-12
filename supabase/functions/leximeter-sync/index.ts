@@ -11,6 +11,12 @@
 //   POST { doc: "refill" }              -> { ok, status, message, using }  asks GitHub to run the story job now.
 //        Uses the GITHUB_DISPATCH_TOKEN secret (a token allowed to run Actions on the repo) when it is set,
 //        else the caller's own token. Always HTTP 200; ok/status tell whether GitHub accepted it.
+//        If a story job is already queued or running, nothing new is started ({ ok: true, running: true }).
+//   GET  ?doc=jobstatus&after=<ISO>     -> { found, status, conclusion, step, done, total, story, createdAt, startedAt }
+//        the story job running now (or the newest one started after "after"), for progress on the Kindle
+//   POST { doc: "tick" } + x-cron-secret -> called every 20 minutes by pg_cron (migration 20261212000000):
+//        starts the story job if fewer stories are ready than "Stories kept ready" or the daily Kindle story is
+//        due, and no job is running. GitHub's own schedule runs only every 6-14 hours, so this is the real clock.
 //   POST { doc, content, baseUpdatedAt } -> { updatedAt }  or 409 { conflict: true } if another device wrote first
 //   POST { doc: "story", content }       -> { id }   saves one story + its word links (leximeter_stories, leximeter_story_words)
 //   GET  ?doc=stories                    -> { content: [stories, newest first] }
@@ -25,6 +31,8 @@ const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").
 // "klog": the Kindle plugin's last sent log (RusReader → Updates and help → Send log)
 const DOCS = ["data", "prompt", "reader", "kobox", "klog"];
 const REPO = Deno.env.get("GITHUB_REPO") || "amangargindia/RusReader";
+const WORKFLOW = `https://api.github.com/repos/${REPO}/actions/workflows/daily_kindle.yml`;
+const ACTIVE = ["queued", "in_progress", "waiting", "pending", "requested"];
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -131,9 +139,86 @@ async function checkToken(token: string): Promise<string | null> {
   return null;
 }
 
+function gh(token: string) {
+  return { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "leximeter-sync", "Content-Type": "application/json" };
+}
+
+type Run = { id: number; status: string; conclusion: string | null; created_at: string; run_started_at?: string; updated_at: string; event: string };
+
+// The story job's newest runs (newest first), or null if GitHub refused
+async function recentRuns(token: string): Promise<Run[] | null> {
+  const res = await fetch(`${WORKFLOW}/runs?per_page=5`, { headers: gh(token) });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return Array.isArray(body.workflow_runs) ? body.workflow_runs : [];
+}
+
+// Starts the story job. refill = true skips the daily Kindle step (the job then only makes reader stories).
+async function dispatch(token: string, refill: boolean) {
+  const res = await fetch(`${WORKFLOW}/dispatches`, {
+    method: "POST",
+    headers: gh(token),
+    body: JSON.stringify({ ref: "main", inputs: { refill: refill ? "true" : "false" } }),
+  });
+  const text = res.status === 204 ? "" : await res.text();
+  let message = "";
+  try { message = JSON.parse(text).message || ""; } catch (_) { message = text.slice(0, 300); }
+  return { ok: res.status === 204, status: res.status, message };
+}
+
+// "Now" in a time zone: { date: "YYYY-MM-DD", min: minutes since midnight }
+function zonedNow(timeZone: string) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(new Date());
+    const g = (t: string) => parts.find((p) => p.type === t)?.value || "00";
+    return { date: `${g("year")}-${g("month")}-${g("day")}`, min: parseInt(g("hour"), 10) * 60 + parseInt(g("minute"), 10) };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function tick() {
+  const token = Deno.env.get("GITHUB_DISPATCH_TOKEN") || "";
+  if (!token) return { ok: false, action: "none", reason: "GITHUB_DISPATCH_TOKEN is not set" };
+  const data = await db.from("leximeter_docs").select("rules:content->rules, daily:content->daily").eq("id", "data").maybeSingle();
+  if (data.error) throw data.error;
+  const reader = await db.from("leximeter_docs").select("stories:content->stories, done:content->done").eq("id", "reader").maybeSingle();
+  if (reader.error) throw reader.error;
+  const rules = (data.data?.rules || {}) as Record<string, unknown>;
+  const daily = (data.data?.daily || {}) as Record<string, unknown>;
+  const stories = Array.isArray(reader.data?.stories) ? reader.data!.stories as { id?: string }[] : [];
+  const done = (reader.data?.done && typeof reader.data.done === "object" ? reader.data.done : {}) as Record<string, unknown>;
+  const unread = stories.filter((s) => s && s.id && !done[s.id]).length;
+  const buffer = Math.max(1, Math.min(10, parseInt(String(rules.readerBuffer ?? 4), 10) || 4));
+  let dailyDue = false;
+  if (rules.dailyEnabled) {
+    const now = zonedNow(String(rules.timeZone || "UTC"));
+    const [h, m] = String(rules.dailyTime || "07:30").split(":").map((x) => parseInt(x, 10) || 0);
+    dailyDue = !!now && String(daily.lastDate || "") !== now.date && now.min >= h * 60 + m;
+  }
+  const info = { unread, buffer, dailyDue };
+  if (unread >= buffer && !dailyDue) return { ok: true, action: "none", ...info };
+  const runs = await recentRuns(token);
+  if (runs === null) return { ok: false, action: "none", reason: "GitHub refused to list the story job's runs", ...info };
+  if (runs.some((r) => ACTIVE.includes(r.status))) return { ok: true, action: "running", ...info };
+  const d = await dispatch(token, !dailyDue);
+  return { ok: d.ok, action: d.ok ? "started" : "failed", github: d.status, message: d.message, ...info };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
+    const cronSecret = req.headers.get("x-cron-secret");
+    if (cronSecret !== null) {
+      const { data: expected, error } = await db.rpc("leximeter_cron_secret");
+      if (error) throw error;
+      if (!expected || cronSecret !== expected) return json({ error: "Bad cron secret" }, 401);
+      const result = await tick();
+      console.log("tick", JSON.stringify(result));
+      return json(result);
+    }
     const authErr = await checkToken(req.headers.get("x-lexi-token") || "");
     if (authErr) return json({ error: authErr }, 401);
 
@@ -144,6 +229,30 @@ Deno.serve(async (req) => {
       }
       if (doc === "events") {
         return json({ content: await readAll("leximeter_word_events", "at", true, 500000) });
+      }
+      if (doc === "jobstatus") {
+        const token = Deno.env.get("GITHUB_DISPATCH_TOKEN") || req.headers.get("x-lexi-token") || "";
+        const after = Date.parse(new URL(req.url).searchParams.get("after") || "") || 0;
+        const runs = await recentRuns(token);
+        if (runs === null) return json({ found: false, error: "GitHub refused to list the story job's runs" });
+        const run = runs.find((r) => ACTIVE.includes(r.status)) ||
+          runs.find((r) => Date.parse(r.created_at) >= after - 120000);
+        if (!run) return json({ found: false });
+        let step = "", doneSteps = 0, total = 0, story = "";
+        const jr = await fetch(`https://api.github.com/repos/${REPO}/actions/runs/${run.id}/jobs`, { headers: gh(token) });
+        if (jr.ok) {
+          const steps = ((await jr.json()).jobs?.[0]?.steps || []) as { name: string; status: string; conclusion: string | null }[];
+          total = steps.length;
+          doneSteps = steps.filter((x) => x.status === "completed").length;
+          const cur = steps.find((x) => x.status === "in_progress") || steps.filter((x) => x.status === "completed" && x.conclusion !== "skipped").pop();
+          step = cur ? cur.name : "";
+          const refill = steps.find((x) => x.name.includes("Refill"));
+          story = refill ? (refill.conclusion || refill.status) : "";   // "skipped" = VAULT_PIN missing
+        }
+        return json({
+          found: true, id: run.id, status: run.status, conclusion: run.conclusion, event: run.event, step, done: doneSteps, total, story,
+          createdAt: run.created_at, startedAt: run.run_started_at || null, updatedAt: run.updated_at,
+        });
       }
       if (!DOCS.includes(doc)) return json({ error: "Unknown doc" }, 400);
       const since = new URL(req.url).searchParams.get("since");
@@ -180,24 +289,15 @@ Deno.serve(async (req) => {
       if (doc === "refill") {
         const serverToken = Deno.env.get("GITHUB_DISPATCH_TOKEN") || "";
         const caller = req.headers.get("x-lexi-token") || "";
-        const res = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/daily_kindle.yml/dispatches`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${serverToken || caller}`,
-            Accept: "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "User-Agent": "leximeter-sync",
-          },
-          body: JSON.stringify({ ref: "main", inputs: { refill: "true" } }),
-        });
-        const text = res.status === 204 ? "" : await res.text();
-        let message = "";
-        try { message = JSON.parse(text).message || ""; } catch (_) { message = text.slice(0, 300); }
+        const using = serverToken ? "server" : "device";
+        const runs = await recentRuns(serverToken || caller);
+        if (runs && runs.some((r) => ACTIVE.includes(r.status))) return json({ ok: true, status: 204, running: true, using });
+        const d = await dispatch(serverToken || caller, true);
         return json({
-          ok: res.status === 204,
-          status: res.status,
-          message,
-          using: serverToken ? "server" : "device",
+          ok: d.ok,
+          status: d.status,
+          message: d.message,
+          using,
           deviceScopes: serverToken ? undefined : scopes.get(await sha256(caller)) || "",
         });
       }
