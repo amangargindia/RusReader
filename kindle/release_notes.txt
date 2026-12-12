@@ -1,1 +1,1 @@
-First test build: checks long press, word tap, underline styles, page text and popup speed on this Kindle. Updates itself from the cloud.
+The real reader: your stories with tap and long press on every word (New / Learning / Known / Ignore, not this word, sentence translation, dictionary), new words become known when you turn the page, next story at the end, PIN unlock, sync with the website, works offline.

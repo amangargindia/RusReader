@@ -3845,6 +3845,7 @@ function mergeRemoteData(remoteParsed) {
   } else if (Object.keys(formJudgements).length) {
     shouldPush = true;
   }
+  if (mergeKindleApplied(remoteParsed.kindleApplied)) shouldPush = true;
   if (remoteParsed.rules && _typeof(remoteParsed.rules) === 'object') {
     if (mergeRemoteRules(remoteParsed)) shouldPush = true;
   } else {
@@ -3895,121 +3896,270 @@ function buildDataPayload() {
     }).length,
     activity: activityLog,
     forms: formJudgements,
+    kindleApplied: _objectSpread({}, kindleApplied()),
     packed: packWords(words)
   };
+}
+
+// ---- Kindle outbox ("kobox" doc) ------------------------------------------------------------------------------
+// The KOReader plugin (kindle/rusreader.koplugin) never rewrites your word list. It appends events to its own doc:
+//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished), l: lemma, to, m, f, sid }] }
+// Every sync here applies the ones not applied yet and records their ids in the data doc (kindleApplied), so each
+// event is applied once, by whichever device syncs first (the GitHub story job included).
+var STORAGE_KOBOX_APPLIED = 'leximeter_kobox_applied_v1';
+var KOBOX_APPLIED_KEEP_DAYS = 120;
+var koboxApplied = null;
+function kindleApplied() {
+  if (!koboxApplied) {
+    try {
+      koboxApplied = JSON.parse(safeGet(STORAGE_KOBOX_APPLIED) || '{}') || {};
+    } catch (_) {
+      koboxApplied = {};
+    }
+    if (_typeof(koboxApplied) !== 'object' || Array.isArray(koboxApplied)) koboxApplied = {};
+  }
+  return koboxApplied;
+}
+function saveKindleApplied() {
+  var cutoff = new Date(Date.now() - KOBOX_APPLIED_KEEP_DAYS * 86400000).toISOString();
+  var a = kindleApplied();
+  Object.keys(a).forEach(function (id) {
+    if (!a[id] || String(a[id]) < cutoff) delete a[id];
+  });
+  safeSet(STORAGE_KOBOX_APPLIED, JSON.stringify(a));
+}
+
+// Union with the cloud copy. Returns true if this device knows ids the cloud does not.
+function mergeKindleApplied(remote) {
+  var a = kindleApplied();
+  var localMore = false;
+  if (remote && _typeof(remote) === 'object') {
+    Object.keys(remote).forEach(function (id) {
+      if (remote[id] && !a[id]) a[id] = String(remote[id]);
+    });
+    Object.keys(a).forEach(function (id) {
+      if (!remote[id]) localMore = true;
+    });
+  } else if (Object.keys(a).length) {
+    localMore = true;
+  }
+  saveKindleApplied();
+  return localMore;
+}
+function fetchKindleBox() {
+  return _fetchKindleBox.apply(this, arguments);
+}
+function _fetchKindleBox() {
+  _fetchKindleBox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee1() {
+    var r, ev, _t6;
+    return _regenerator().w(function (_context1) {
+      while (1) switch (_context1.p = _context1.n) {
+        case 0:
+          _context1.p = 0;
+          _context1.n = 1;
+          return cloudRequest('GET', 'kobox');
+        case 1:
+          r = _context1.v;
+          ev = r && r.content && r.content.ev;
+          return _context1.a(2, Array.isArray(ev) ? ev : []);
+        case 2:
+          _context1.p = 2;
+          _t6 = _context1.v;
+          console.log('[kobox] not read:', _t6 && _t6.message);
+          return _context1.a(2, []);
+      }
+    }, _callee1, null, [[0, 2]]);
+  }));
+  return _fetchKindleBox.apply(this, arguments);
+} // Applies Kindle events that no device has applied yet. Returns { words: n, reader: n }.
+function applyKindleBox(events) {
+  var res = {
+    words: 0,
+    reader: 0
+  };
+  var applied = kindleApplied();
+  var list = (events || []).filter(function (e) {
+    return e && _typeof(e) === 'object' && e.id && e.at && !applied[e.id];
+  }).sort(function (a, b) {
+    return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
+  });
+  list.forEach(function (e) {
+    var at = String(e.at);
+    if (e.k === 's' && e.l && ['new', 'learning', 'known', 'ignored'].indexOf(e.to) >= 0) {
+      var w = wordForLemma(e.l);
+      // A status you changed on another device on a later day, after the Kindle event, wins over it
+      var laterHere = w && w.statusAt && w.statusAt > at.slice(0, 10) && (Date.parse(w.updatedAt || '') || 0) > (Date.parse(at) || 0);
+      if (!laterHere) {
+        var before = w ? readerStatusOfWord(w) : 'new';
+        setLemmaStatus(e.l, e.to, String(e.m || ''), 'kindle');
+        if (before !== e.to) res.words++;
+      }
+    } else if (e.k === 'f' && e.f && e.l && typeof readerDoc !== 'undefined') {
+      var f = normForm(e.f);
+      var cur = readerDoc.fix[f];
+      if (!cur || (cur.t || '') < at) {
+        readerDoc.fix = Object.assign({}, readerDoc.fix);
+        readerDoc.fix[f] = {
+          l: normForm(e.l),
+          t: at
+        };
+        res.reader++;
+      }
+    } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
+      if (!readerDoc.done[e.sid]) {
+        readerDoc.done[e.sid] = at;
+        res.reader++;
+      }
+    }
+    applied[e.id] = at;
+  });
+  if (list.length) {
+    saveKindleApplied();
+    if (res.reader) {
+      pruneReaderDoc(readerDoc);
+      touchReaderDoc();
+    }
+    console.log("[kobox] applied ".concat(list.length, " Kindle events (").concat(res.words, " word statuses, ").concat(res.reader, " story changes)"));
+  }
+  res.count = list.length;
+  return res;
 }
 function syncWithCloud() {
   return _syncWithCloud.apply(this, arguments);
 }
 function _syncWithCloud() {
-  _syncWithCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee1() {
+  _syncWithCloud = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10() {
     var silent,
       forceReplaceRemote,
       shouldPushData,
+      kindleEvents,
+      kindleReader,
       attempt,
       remoteParsed,
+      kb,
       liveCount,
       actionLabel,
       msg,
       quiet,
       _msg,
-      _args1 = arguments,
-      _t6,
+      _args10 = arguments,
       _t7,
-      _t8;
-    return _regenerator().w(function (_context1) {
-      while (1) switch (_context1.p = _context1.n) {
+      _t8,
+      _t9;
+    return _regenerator().w(function (_context10) {
+      while (1) switch (_context10.p = _context10.n) {
         case 0:
-          silent = _args1.length > 0 && _args1[0] !== undefined ? _args1[0] : false;
-          forceReplaceRemote = _args1.length > 1 && _args1[1] !== undefined ? _args1[1] : false;
+          silent = _args10.length > 0 && _args10[0] !== undefined ? _args10[0] : false;
+          forceReplaceRemote = _args10.length > 1 && _args10[1] !== undefined ? _args10[1] : false;
           if (cloudReady()) {
-            _context1.n = 1;
+            _context10.n = 1;
             break;
           }
           if (!silent) showToast('Unlock your keys (PIN) to enable cloud sync');
-          return _context1.a(2, false);
+          return _context10.a(2, false);
         case 1:
           if (!isSyncing) {
-            _context1.n = 2;
+            _context10.n = 2;
             break;
           }
-          return _context1.a(2, false);
+          return _context10.a(2, false);
         case 2:
           if (!silent) showCloudFeedback('');
           isSyncing = true;
           setSyncBusy('Syncing...');
-          _context1.p = 3;
+          _context10.p = 3;
           shouldPushData = false;
+          kindleEvents = null;
+          kindleReader = 0;
           attempt = 1;
         case 4:
           shouldPushData = forceReplaceRemote || hasUnsyncedCloud;
-          _context1.n = 5;
+          _context10.n = 5;
           return fetchRemoteData();
         case 5:
-          remoteParsed = _context1.v;
+          remoteParsed = _context10.v;
           if (!(!forceReplaceRemote && needsBundledVocab(remoteParsed))) {
-            _context1.n = 9;
+            _context10.n = 9;
             break;
           }
           setSyncBusy('Loading vocab...');
-          _context1.p = 6;
-          _context1.n = 7;
+          _context10.p = 6;
+          _context10.n = 7;
           return applyBundledVocab();
         case 7:
           if (remoteParsed && !Array.isArray(remoteParsed)) mergeRemoteData(remoteParsed, true);
           forceReplaceRemote = true;
           shouldPushData = true;
-          _context1.n = 9;
+          _context10.n = 9;
           break;
         case 8:
-          _context1.p = 8;
-          _t6 = _context1.v;
-          console.log('[vocab] could not load the bundled sheet:', _t6 && _t6.message);
+          _context10.p = 8;
+          _t7 = _context10.v;
+          console.log('[vocab] could not load the bundled sheet:', _t7 && _t7.message);
         case 9:
           if (!remoteParsed || Array.isArray(remoteParsed)) {
             shouldPushData = true;
           } else if (!forceReplaceRemote) {
             if (mergeRemoteData(remoteParsed)) shouldPushData = true;
           }
-          if (shouldPushData) {
-            _context1.n = 10;
+          if (!(kindleEvents === null)) {
+            _context10.n = 11;
             break;
           }
-          return _context1.a(3, 15);
+          _context10.n = 10;
+          return fetchKindleBox();
         case 10:
-          _context1.p = 10;
-          _context1.n = 11;
-          return pushRemoteData(buildDataPayload());
+          kindleEvents = _context10.v;
         case 11:
-          return _context1.a(3, 15);
+          kb = applyKindleBox(kindleEvents);
+          if (kb.count) shouldPushData = true;
+          kindleReader += kb.reader;
+          if (shouldPushData) {
+            _context10.n = 12;
+            break;
+          }
+          return _context10.a(3, 17);
         case 12:
-          _context1.p = 12;
-          _t7 = _context1.v;
-          if (!(!_t7.conflict || attempt >= 4)) {
-            _context1.n = 13;
-            break;
-          }
-          throw _t7;
+          _context10.p = 12;
+          _context10.n = 13;
+          return pushRemoteData(buildDataPayload());
         case 13:
-          forceReplaceRemote = false; // re-read the other device's save and merge it in
+          return _context10.a(3, 17);
         case 14:
-          attempt++;
-          _context1.n = 4;
-          break;
-        case 15:
-          if (typeof window !== 'undefined' && window.__LEXI_READER) {
-            _context1.n = 16;
+          _context10.p = 14;
+          _t8 = _context10.v;
+          if (!(!_t8.conflict || attempt >= 4)) {
+            _context10.n = 15;
             break;
           }
-          _context1.n = 16;
-          return syncPromptCloud(true);
+          throw _t8;
+        case 15:
+          forceReplaceRemote = false; // re-read the other device's save and merge it in
         case 16:
-          _context1.n = 17;
-          return flushStoryOutbox();
+          attempt++;
+          _context10.n = 4;
+          break;
         case 17:
-          _context1.n = 18;
-          return flushEventOutbox();
+          if (typeof window !== 'undefined' && window.__LEXI_READER) {
+            _context10.n = 18;
+            break;
+          }
+          _context10.n = 18;
+          return syncPromptCloud(true);
         case 18:
+          _context10.n = 19;
+          return flushStoryOutbox();
+        case 19:
+          _context10.n = 20;
+          return flushEventOutbox();
+        case 20:
+          if (!(kindleReader && typeof syncReaderDoc === 'function')) {
+            _context10.n = 21;
+            break;
+          }
+          _context10.n = 21;
+          return syncReaderDoc();
+        case 21:
           hasUnsyncedCloud = false;
           saveLocal(false);
           hydrateSettingsUI();
@@ -4021,25 +4171,25 @@ function _syncWithCloud() {
           // The reader page stays quiet: syncing is invisible there
           quiet = typeof window !== 'undefined' && window.__LEXI_READER;
           if (!silent || shouldPushData && !quiet) showToast("".concat(actionLabel, " (").concat(liveCount, " words)"));
-          return _context1.a(2, true);
-        case 19:
-          _context1.p = 19;
-          _t8 = _context1.v;
-          _msg = _t8.message || 'Cloud sync failed';
+          return _context10.a(2, true);
+        case 22:
+          _context10.p = 22;
+          _t9 = _context10.v;
+          _msg = _t9.message || 'Cloud sync failed';
           if (!silent) {
             showCloudFeedback(_msg, true);
             showToast(_msg);
           }
-          return _context1.a(2, false);
-        case 20:
-          _context1.p = 20;
+          return _context10.a(2, false);
+        case 23:
+          _context10.p = 23;
           isSyncing = false;
           updateHeaderAndStats();
-          return _context1.f(20);
-        case 21:
-          return _context1.a(2);
+          return _context10.f(23);
+        case 24:
+          return _context10.a(2);
       }
-    }, _callee1, null, [[10, 12], [6, 8], [3, 19, 20, 21]]);
+    }, _callee10, null, [[12, 14], [6, 8], [3, 22, 23, 24]]);
   }));
   return _syncWithCloud.apply(this, arguments);
 }
@@ -5323,10 +5473,10 @@ function saveAndSyncPrompt() {
   return _saveAndSyncPrompt.apply(this, arguments);
 }
 function _saveAndSyncPrompt() {
-  _saveAndSyncPrompt = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10() {
-    var _t9;
-    return _regenerator().w(function (_context10) {
-      while (1) switch (_context10.p = _context10.n) {
+  _saveAndSyncPrompt = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11() {
+    var _t0;
+    return _regenerator().w(function (_context11) {
+      while (1) switch (_context11.p = _context11.n) {
         case 0:
           cfg.customStylePrompt = document.getElementById('editablePromptInput').value.trim() || DEFAULT_STYLE_PROMPT;
           cfg.promptUpdatedAt = nowIso();
@@ -5334,29 +5484,29 @@ function _saveAndSyncPrompt() {
           hasUnsyncedPrompt = true;
           saveLocal(false);
           if (cloudReady()) {
-            _context10.n = 1;
+            _context11.n = 1;
             break;
           }
           hasUnsyncedPrompt = false;
           saveLocal(false);
           updatePromptSyncPill();
-          return _context10.a(2, showToast('Prompt saved locally'));
+          return _context11.a(2, showToast('Prompt saved locally'));
         case 1:
-          _context10.p = 1;
-          _context10.n = 2;
+          _context11.p = 1;
+          _context11.n = 2;
           return pushPromptToCloud(false);
         case 2:
           updateHeaderAndStats();
-          _context10.n = 4;
+          _context11.n = 4;
           break;
         case 3:
-          _context10.p = 3;
-          _t9 = _context10.v;
-          showToast(_t9.message || 'Could not sync prompt to the cloud');
+          _context11.p = 3;
+          _t0 = _context11.v;
+          showToast(_t0.message || 'Could not sync prompt to the cloud');
         case 4:
-          return _context10.a(2);
+          return _context11.a(2);
       }
-    }, _callee10, null, [[1, 3]]);
+    }, _callee11, null, [[1, 3]]);
   }));
   return _saveAndSyncPrompt.apply(this, arguments);
 }
@@ -5751,19 +5901,19 @@ function postChatCompletion(_x6, _x7, _x8) {
   return _postChatCompletion.apply(this, arguments);
 }
 function _postChatCompletion() {
-  _postChatCompletion = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(reqBody, signal, cacheKey) {
+  _postChatCompletion = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(reqBody, signal, cacheKey) {
     var model, send, mode, out, errText, data;
-    return _regenerator().w(function (_context12) {
-      while (1) switch (_context12.n) {
+    return _regenerator().w(function (_context13) {
+      while (1) switch (_context13.n) {
         case 0:
           model = reqBody.model;
           send = /*#__PURE__*/function () {
-            var _ref9 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11(body) {
-              var res, data, _t0;
-              return _regenerator().w(function (_context11) {
-                while (1) switch (_context11.p = _context11.n) {
+            var _ref9 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(body) {
+              var res, data, _t1;
+              return _regenerator().w(function (_context12) {
+                while (1) switch (_context12.p = _context12.n) {
                   case 0:
-                    _context11.n = 1;
+                    _context12.n = 1;
                     return fetch(cfg.llmUrl, {
                       method: 'POST',
                       headers: {
@@ -5774,60 +5924,60 @@ function _postChatCompletion() {
                       signal: signal
                     });
                   case 1:
-                    res = _context11.v;
+                    res = _context12.v;
                     data = null;
-                    _context11.p = 2;
-                    _context11.n = 3;
+                    _context12.p = 2;
+                    _context12.n = 3;
                     return res.json();
                   case 3:
-                    data = _context11.v;
-                    _context11.n = 5;
+                    data = _context12.v;
+                    _context12.n = 5;
                     break;
                   case 4:
-                    _context11.p = 4;
-                    _t0 = _context11.v;
+                    _context12.p = 4;
+                    _t1 = _context12.v;
                   case 5:
-                    return _context11.a(2, {
+                    return _context12.a(2, {
                       res: res,
                       data: data
                     });
                 }
-              }, _callee11, null, [[2, 4]]);
+              }, _callee12, null, [[2, 4]]);
             }));
             return function send(_x41) {
               return _ref9.apply(this, arguments);
             };
           }();
           mode = llmCacheMode(model);
-          _context12.n = 1;
+          _context13.n = 1;
           return send(shapeLlmRequest(reqBody, mode, cacheKey));
         case 1:
-          out = _context12.v;
+          out = _context13.v;
           errText = function errText(d) {
             return d && d.error ? "".concat(d.error.param || '', " ").concat(d.error.message || '') : '';
           }; // A model that refuses the cache parameters: send it plain from now on (remembered per model)
           if (!(!out.res.ok && out.res.status === 400 && mode !== 'plain' && /prompt_cache|messages\[\d+\]\.content/i.test(errText(out.data)))) {
-            _context12.n = 3;
+            _context13.n = 3;
             break;
           }
           mode = 'plain';
           rememberLlmCacheParams(model, mode);
-          _context12.n = 2;
+          _context13.n = 2;
           return send(shapeLlmRequest(reqBody, mode, cacheKey));
         case 2:
-          out = _context12.v;
+          out = _context13.v;
         case 3:
           data = out.data;
           if (out.res.ok) {
-            _context12.n = 4;
+            _context13.n = 4;
             break;
           }
           throw new Error(data && data.error && data.error.message || "LLM API error (".concat(out.res.status, ")"));
         case 4:
           addLlmUsage(data && data.usage);
-          return _context12.a(2, data || {});
+          return _context13.a(2, data || {});
       }
-    }, _callee12);
+    }, _callee13);
   }));
   return _postChatCompletion.apply(this, arguments);
 } // The story request. plan.messages is [system: 2 cached parts, user: this story, cached too] (prompt.js). A nudge
@@ -5836,7 +5986,7 @@ function callLlmOnce(_x9, _x0) {
   return _callLlmOnce.apply(this, arguments);
 }
 function _callLlmOnce() {
-  _callLlmOnce = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(plan, signal) {
+  _callLlmOnce = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(plan, signal) {
     var extraNudge,
       followUps,
       effort,
@@ -5847,13 +5997,13 @@ function _callLlmOnce() {
       reqBody,
       data,
       rawStory,
-      _args13 = arguments;
-    return _regenerator().w(function (_context13) {
-      while (1) switch (_context13.n) {
+      _args14 = arguments;
+    return _regenerator().w(function (_context14) {
+      while (1) switch (_context14.n) {
         case 0:
-          extraNudge = _args13.length > 2 && _args13[2] !== undefined ? _args13[2] : '';
-          followUps = _args13.length > 3 && _args13[3] !== undefined ? _args13[3] : [];
-          effort = _args13.length > 4 ? _args13[4] : undefined;
+          extraNudge = _args14.length > 2 && _args14[2] !== undefined ? _args14[2] : '';
+          followUps = _args14.length > 3 && _args14[3] !== undefined ? _args14[3] : [];
+          effort = _args14.length > 4 ? _args14[4] : undefined;
           modelName = cfg.llmModel || 'gpt-6-luna';
           isReasoningModel = /^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName);
           base = plan.messages || [{
@@ -5876,17 +6026,17 @@ function _callLlmOnce() {
           } else {
             reqBody.temperature = effort ? 0.2 : 0.7;
           }
-          _context13.n = 1;
+          _context14.n = 1;
           return postChatCompletion(reqBody, signal, "leximeter-story-".concat((cfg.language || 'russian').toLowerCase()));
         case 1:
-          data = _context13.v;
+          data = _context14.v;
           rawStory = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '').trim();
-          return _context13.a(2, {
+          return _context14.a(2, {
             rawStory: rawStory,
             usage: data.usage
           });
       }
-    }, _callee13);
+    }, _callee14);
   }));
   return _callLlmOnce.apply(this, arguments);
 } // One surgical pass for three problems: learning words the story never used, sentences that use words outside
@@ -5912,20 +6062,20 @@ function repairStory(_x1, _x10, _x11, _x12, _x13, _x14) {
   return _repairStory.apply(this, arguments);
 }
 function _repairStory() {
-  _repairStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(plan, rawStory, parsedStory, sig, onStatus, vocab) {
+  _repairStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(plan, rawStory, parsedStory, sig, onStatus, vocab) {
     var learn, oldBlocks, hitsBefore, missing, nBlocks, maxReplace, offByBlock, offBlocks, bareAll, bareBlocks, replaceCap, maxEdits, parts, ask, res, patch, edits, applied, hitsAfter, missingAfter, lostWord, quality, offList, vocabAfter, bad, fixedMissing, fixedOff, fixedBare;
-    return _regenerator().w(function (_context14) {
-      while (1) switch (_context14.n) {
+    return _regenerator().w(function (_context15) {
+      while (1) switch (_context15.n) {
         case 0:
           learn = (plan.activeLearning || []).filter(function (w) {
             return w && w.word;
           });
           oldBlocks = parseInterlinearBlocks(parsedStory.body);
           if (oldBlocks.isInterlinear) {
-            _context14.n = 1;
+            _context15.n = 1;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 1:
           hitsBefore = countLearningHits(extractTargetOnlyText(parsedStory.body), learn);
           missing = learn.filter(function (w) {
@@ -5949,10 +6099,10 @@ function _repairStory() {
           }).slice(0, Math.max(1, Math.floor(nBlocks * 0.3))) : [];
           replaceCap = maxReplace + bareBlocks.length;
           if (!(!missing.length && !offBlocks.length && !bareBlocks.length)) {
-            _context14.n = 2;
+            _context15.n = 2;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 2:
           maxEdits = Math.min(20, missing.length * 2 + offBlocks.length + bareBlocks.length);
           parts = [];
@@ -5975,7 +6125,7 @@ function _repairStory() {
           }
           if (onStatus) onStatus(missing.length ? "Adding ".concat(missing.length, " missing word").concat(missing.length > 1 ? 's' : '', "...") : offBlocks.length ? "Fixing ".concat(offBlocks.length, " off-list sentence").concat(offBlocks.length > 1 ? 's' : '', "...") : "Adding learning words to ".concat(bareBlocks.length, " sentence").concat(bareBlocks.length > 1 ? 's' : '', "..."));
           ask = "The story is good: keep it. Fix ONLY the problems below, with the smallest possible change. Do NOT rewrite, resend or reorder the story.\n\n".concat(parts.join('\n\n'), "\n\nHere are the story's sentence blocks, numbered:\n").concat(numberedStoryOutline(parsedStory.body), "\n\nReply with edits only, nothing else, in this exact format:\n@@ REPLACE <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n@@ INSERT AFTER <n>\n<").concat(cfg.language, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n- REPLACE <n> swaps block n for a better version. Keep its meaning and plot role, and keep every [[learning]] word it already had.\n- INSERT AFTER <n> adds one or two new blocks that fit right after block n (INSERT AFTER 0 = at the start).\n- For a missing word, prefer INSERT when a new sentence fits naturally; use REPLACE only when a small change reads better.\n- At most ").concat(maxEdits, " edits and at most ").concat(replaceCap, " REPLACE edits. The same vocabulary, tagging and GR rules as before apply.\n- If an edit still needs a word outside the lists, end with one line: Off-list words: word1, word2");
-          _context14.n = 3;
+          _context15.n = 3;
           return callLlmOnce(plan, sig, '', [{
             role: 'assistant',
             content: rawStory
@@ -5984,12 +6134,12 @@ function _repairStory() {
             content: ask
           }]);
         case 3:
-          res = _context14.v;
+          res = _context15.v;
           if (res.rawStory) {
-            _context14.n = 4;
+            _context15.n = 4;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 4:
           patch = parseRepairPatch(res.rawStory); // A REPLACE must keep every learning word the block it replaces already had
           edits = patch.edits.filter(function (e) {
@@ -6003,17 +6153,17 @@ function _repairStory() {
             });
           });
           if (edits.length) {
-            _context14.n = 5;
+            _context15.n = 5;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 5:
           applied = applyRepairPatch(parsedStory.body, edits, maxEdits, replaceCap);
           if (applied.applied) {
-            _context14.n = 6;
+            _context15.n = 6;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 6:
           hitsAfter = countLearningHits(extractTargetOnlyText(applied.body), learn);
           missingAfter = learn.filter(function (w) {
@@ -6024,10 +6174,10 @@ function _repairStory() {
           });
           quality = checkInterlinearQuality(applied.body, plan.storyLen);
           if (!(missingAfter.length > missing.length || lostWord || quality.tooShort || quality.grNotEnglish)) {
-            _context14.n = 7;
+            _context15.n = 7;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 7:
           offList = parsedStory.offListWords.slice();
           patch.offListWords.forEach(function (w) {
@@ -6036,13 +6186,13 @@ function _repairStory() {
           // Off-list words before and after (new forms in the patch are judged too; anything unjudged counts as off-list)
           vocabAfter = null;
           if (!vocab) {
-            _context14.n = 9;
+            _context15.n = 9;
             break;
           }
-          _context14.n = 8;
+          _context15.n = 8;
           return checkStoryVocabulary(learn, applied.body, offList, sig, true);
         case 8:
-          vocabAfter = _context14.v;
+          vocabAfter = _context15.v;
         case 9:
           bad = function bad(v) {
             return v ? v.offListTokens + v.unresolvedTokens : 0;
@@ -6051,18 +6201,18 @@ function _repairStory() {
           fixedOff = vocab ? Math.max(0, bad(vocab) - bad(vocabAfter)) : 0;
           fixedBare = Math.max(0, bareAll.length - bareSentenceNumbers(parseInterlinearBlocks(applied.body).blocks, learn).length);
           if (fixedMissing > 0 || fixedOff > 0 || fixedBare > 0) {
-            _context14.n = 10;
+            _context15.n = 10;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 10:
           if (!(vocab && bad(vocabAfter) > bad(vocab) + fixedMissing + Math.ceil(fixedBare / 4))) {
-            _context14.n = 11;
+            _context15.n = 11;
             break;
           }
-          return _context14.a(2, null);
+          return _context15.a(2, null);
         case 11:
-          return _context14.a(2, {
+          return _context15.a(2, {
             parsedStory: {
               title: parsedStory.title,
               body: applied.body,
@@ -6082,7 +6232,7 @@ function _repairStory() {
             inserted: applied.inserted
           });
       }
-    }, _callee14);
+    }, _callee15);
   }));
   return _repairStory.apply(this, arguments);
 } // Proofreading pass: the model rereads the finished story as an editor and fixes only what is wrong. The ask is
@@ -6095,43 +6245,43 @@ function proofreadStory(_x15, _x16, _x17, _x18, _x19) {
   return _proofreadStory.apply(this, arguments);
 }
 function _proofreadStory() {
-  _proofreadStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(plan, parsedStory, sig, onStatus, vocab) {
-    var learn, oldParsed, n, lang, ask, res, reply, edits, isEnglishLine, summary, build, hitsBefore, _loop8, _ret4, declared, badForms, before, after, introducesWord, body, quality, _t1;
-    return _regenerator().w(function (_context16) {
-      while (1) switch (_context16.n) {
+  _proofreadStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(plan, parsedStory, sig, onStatus, vocab) {
+    var learn, oldParsed, n, lang, ask, res, reply, edits, isEnglishLine, summary, build, hitsBefore, _loop8, _ret4, declared, badForms, before, after, introducesWord, body, quality, _t10;
+    return _regenerator().w(function (_context17) {
+      while (1) switch (_context17.n) {
         case 0:
           if (!(cfg.proofread === false)) {
-            _context16.n = 1;
+            _context17.n = 1;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 1:
           learn = (plan.activeLearning || []).filter(function (w) {
             return w && w.word;
           });
           oldParsed = parseInterlinearBlocks(parsedStory.body);
           if (!(!oldParsed.isInterlinear || !oldParsed.blocks.length)) {
-            _context16.n = 2;
+            _context17.n = 2;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 2:
           n = oldParsed.blocks.length;
           lang = cfg.language || 'Russian';
           if (onStatus) onStatus('Proofreading...');
           ask = "PROOFREAD. Below is the finished draft of the story, as numbered blocks. Before it goes to the learner, check it the way a careful native ".concat(lang, " editor and teacher would.\n\nRead the whole story first, then judge every block on its own:\n- The ").concat(lang, " sentence: is it correct ").concat(lang, " in every respect, does each word mean here what it is meant to mean, would a native speaker naturally say it this way, and does it make sense in the story?\n- EN: is it an accurate translation of this sentence?\n- GR: is every statement in it true of this sentence?\nThen check the Grammar Summary the same way: every statement must be true and must match the story.\nAlso check the story as a whole: if a sentence contradicts another one or does not follow from what came before, fix that sentence.\n\nFix only what is wrong. Leave correct blocks alone and do not rewrite for style. A fix is a corrected version of the same block, with the same role in the story.\nThe same rules as before apply to a fixed block: the same word lists, the same [[learning word]] tagging, the same GR detail, and GR in English. Keep each [[learning]] word the block has if it can be used correctly there; if it cannot, it is better to write the sentence correctly without it than to keep a wrong sentence.\n\n").concat(numberedStoryBlocks(parsedStory.body), "\n\nReply with fixes only, in this exact format, or with the single line NO CHANGES if everything is correct:\n@@ REPLACE <n>\n<").concat(lang, " sentence>\nEN: <translation>\nGR: <grammar notes in English>\n\n@@ SUMMARY\n- <every line of the corrected Grammar Summary>\n\nUse @@ SUMMARY only if the Grammar Summary needs a fix.");
-          _context16.n = 3;
+          _context17.n = 3;
           return callLlmOnce(plan, sig, '', [{
             role: 'user',
             content: ask
           }], proofreadEffort());
         case 3:
-          res = _context16.v;
+          res = _context17.v;
           if (!(!res.rawStory || /^\s*NO CHANGES\s*$/i.test(res.rawStory))) {
-            _context16.n = 4;
+            _context17.n = 4;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 4:
           reply = parseProofreadReply(res.rawStory);
           edits = reply.edits.filter(function (e) {
@@ -6142,10 +6292,10 @@ function _proofreadStory() {
           };
           summary = reply.summary && reply.summary.filter(isEnglishLine).length * 2 > reply.summary.length ? reply.summary : null;
           if (!(!edits.length && !summary)) {
-            _context16.n = 5;
+            _context17.n = 5;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 5:
           build = function build(list) {
             var byAt = {};
@@ -6159,49 +6309,49 @@ function _proofreadStory() {
           hitsBefore = countLearningHits(extractTargetOnlyText(parsedStory.body), learn);
           _loop8 = /*#__PURE__*/_regenerator().m(function _loop8() {
             var hits, short, one, dropping, drop;
-            return _regenerator().w(function (_context15) {
-              while (1) switch (_context15.n) {
+            return _regenerator().w(function (_context16) {
+              while (1) switch (_context16.n) {
                 case 0:
                   hits = countLearningHits(extractTargetOnlyText(build(edits)), learn);
                   short = learn.find(function (w) {
                     return hits[w.id] < Math.min(hitsBefore[w.id] || 0, PROOFREAD_MIN_USES);
                   });
                   if (short) {
-                    _context15.n = 1;
+                    _context16.n = 1;
                     break;
                   }
-                  return _context15.a(2, 0);
+                  return _context16.a(2, 0);
                 case 1:
                   one = [short];
                   dropping = edits.filter(function (e) {
                     return (countLearningHits(oldParsed.blocks[e.at - 1].target, one)[short.id] || 0) > (countLearningHits(e.blocks[0].target, one)[short.id] || 0);
                   });
                   if (dropping.length) {
-                    _context15.n = 2;
+                    _context16.n = 2;
                     break;
                   }
-                  return _context15.a(2, 0);
+                  return _context16.a(2, 0);
                 case 2:
                   drop = dropping[dropping.length - 1];
                   edits = edits.filter(function (e) {
                     return e !== drop;
                   });
                 case 3:
-                  return _context15.a(2);
+                  return _context16.a(2);
               }
             }, _loop8);
           });
         case 6:
-          return _context16.d(_regeneratorValues(_loop8()), 7);
+          return _context17.d(_regeneratorValues(_loop8()), 7);
         case 7:
-          _ret4 = _context16.v;
+          _ret4 = _context17.v;
           if (!(_ret4 === 0)) {
-            _context16.n = 8;
+            _context17.n = 8;
             break;
           }
-          return _context16.a(3, 9);
+          return _context17.a(3, 9);
         case 8:
-          _context16.n = 6;
+          _context17.n = 6;
           break;
         case 9:
           // Off-list words: a fixed block may not contain a word outside the lists that its original did not have
@@ -6215,19 +6365,19 @@ function _proofreadStory() {
           };
           before = vocab || detectOffList(parsedStory.body, learn, declared);
           if (!edits.length) {
-            _context16.n = 11;
+            _context17.n = 11;
             break;
           }
-          _context16.n = 10;
+          _context17.n = 10;
           return checkStoryVocabulary(learn, build(edits), declared, sig, true);
         case 10:
-          _t1 = _context16.v;
-          _context16.n = 12;
+          _t10 = _context17.v;
+          _context17.n = 12;
           break;
         case 11:
-          _t1 = before;
+          _t10 = before;
         case 12:
-          after = _t1;
+          after = _t10;
           introducesWord = function introducesWord(e) {
             var had = badForms(before, e.at);
             return Array.from(badForms(after, e.at)).some(function (f) {
@@ -6241,20 +6391,20 @@ function _proofreadStory() {
             after = edits.length ? detectOffList(build(edits), learn, declared) : before;
           }
           if (!(!edits.length && !summary)) {
-            _context16.n = 13;
+            _context17.n = 13;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 13:
           body = build(edits);
           quality = checkInterlinearQuality(body, plan.storyLen);
           if (!(quality.tooShort || quality.grNotEnglish)) {
-            _context16.n = 14;
+            _context17.n = 14;
             break;
           }
-          return _context16.a(2, null);
+          return _context17.a(2, null);
         case 14:
-          return _context16.a(2, {
+          return _context17.a(2, {
             parsedStory: {
               title: parsedStory.title,
               body: body,
@@ -6270,7 +6420,7 @@ function _proofreadStory() {
             summaryFixed: !!summary
           });
       }
-    }, _callee15);
+    }, _callee16);
   }));
   return _proofreadStory.apply(this, arguments);
 }
@@ -6278,7 +6428,7 @@ function generateStoryDirect() {
   return _generateStoryDirect.apply(this, arguments);
 }
 function _generateStoryDirect() {
-  _generateStoryDirect = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16() {
+  _generateStoryDirect = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17() {
     var reuseLastBatch,
       opts,
       plan,
@@ -6324,44 +6474,44 @@ function _generateStoryDirect() {
       vocabInfo,
       wantEmail,
       msg,
-      _args17 = arguments,
-      _t10,
+      _args18 = arguments,
       _t11,
       _t12,
       _t13,
-      _t14;
-    return _regenerator().w(function (_context17) {
-      while (1) switch (_context17.p = _context17.n) {
+      _t14,
+      _t15;
+    return _regenerator().w(function (_context18) {
+      while (1) switch (_context18.p = _context18.n) {
         case 0:
-          reuseLastBatch = _args17.length > 0 && _args17[0] !== undefined ? _args17[0] : false;
-          opts = _args17.length > 1 && _args17[1] !== undefined ? _args17[1] : {};
+          reuseLastBatch = _args18.length > 0 && _args18[0] !== undefined ? _args18[0] : false;
+          opts = _args18.length > 1 && _args18[1] !== undefined ? _args18[1] : {};
           if (!isGenerating) {
-            _context17.n = 1;
+            _context18.n = 1;
             break;
           }
-          return _context17.a(2, {
+          return _context18.a(2, {
             ok: false,
             message: 'A story is already being generated'
           });
         case 1:
           if (cfg.llmKey) {
-            _context17.n = 2;
+            _context18.n = 2;
             break;
           }
           showToast('Add your OpenAI / LLM API key in Setup Section 3 first');
           if (!opts.forceEmail) switchTab('setup');
-          return _context17.a(2, {
+          return _context18.a(2, {
             ok: false,
             message: 'No LLM API key configured'
           });
         case 2:
           plan = planPromptSession(reuseLastBatch);
           if (!(!plan.activeLearning.length && !plan.pickedKnown.length)) {
-            _context17.n = 3;
+            _context18.n = 3;
             break;
           }
           showToast('Sort or import some words first');
-          return _context17.a(2, {
+          return _context18.a(2, {
             ok: false,
             message: 'No learning or known words to build a story from'
           });
@@ -6386,12 +6536,12 @@ function _generateStoryDirect() {
             message: ''
           };
           llmUsageRun = newLlmUsageTally();
-          _context17.p = 4;
+          _context18.p = 4;
           sig = activeAbortCtrl ? activeAbortCtrl.signal : undefined; // opts.extraNudge: a retry of a reader story that missed its comprehension target (readergen.js)
-          _context17.n = 5;
+          _context18.n = 5;
           return callLlmOnce(plan, sig, opts.extraNudge || '');
         case 5:
-          _yield$callLlmOnce = _context17.v;
+          _yield$callLlmOnce = _context18.v;
           rawStory = _yield$callLlmOnce.rawStory;
           usage = _yield$callLlmOnce.usage;
           parsedStory = extractTitleBodyAndOffList(rawStory, plan.title);
@@ -6400,16 +6550,16 @@ function _generateStoryDirect() {
           attempt = 1;
         case 6:
           if (!(attempt <= maxQualityRetries && (quality.tooShort || quality.grNotEnglish))) {
-            _context17.n = 11;
+            _context18.n = 11;
             break;
           }
           if (!(quality.tooShort && !quality.grNotEnglish && quality.targetWordCount >= Math.floor(plan.storyLen * 0.45))) {
-            _context17.n = 8;
+            _context18.n = 8;
             break;
           }
           neededExtra = Math.max(80, plan.storyLen - quality.targetWordCount + Math.round(plan.storyLen * 0.12));
           btn1.textContent = "Extending story ".concat(attempt, "/").concat(maxQualityRetries, " (").concat(quality.targetWordCount, "/").concat(plan.storyLen, "w)...");
-          _context17.n = 7;
+          _context18.n = 7;
           return callLlmOnce(plan, sig, '', [{
             role: 'assistant',
             content: rawStory
@@ -6418,7 +6568,7 @@ function _generateStoryDirect() {
             content: "Great start (".concat(quality.targetWordCount, " ").concat(cfg.language, " words so far). Continue the exact same story with a new follow-up scene adding AT LEAST ").concat(neededExtra, " MORE ").concat(cfg.language, " words. Do not repeat the title or earlier sentences. Use the exact same 3-line format (").concat(cfg.language, " sentence with [[learning]] words, EN: ..., GR: detailed notes strictly in English). Then write a new \"## Grammar Summary\" that covers the WHOLE story (earlier part included), and, only if needed, the Off-list words line.")
           }]);
         case 7:
-          contRes = _context17.v;
+          contRes = _context18.v;
           if (contRes.rawStory) {
             mergedRaw = mergeStoryWithContinuation(rawStory, contRes.rawStory, plan.title);
             mergedParsed = extractTitleBodyAndOffList(mergedRaw, plan.title);
@@ -6430,7 +6580,7 @@ function _generateStoryDirect() {
               quality = mergedQuality;
             }
           }
-          return _context17.a(3, 10);
+          return _context18.a(3, 10);
         case 8:
           fixes = [];
           if (quality.grNotEnglish) {
@@ -6440,10 +6590,10 @@ function _generateStoryDirect() {
             fixes.push("Your previous draft only had ".concat(quality.targetWordCount, " ").concat(cfg.language, " words\u2014short by ").concat(quality.shortBy, " words. The ").concat(plan.storyLen, "-word minimum applies STRICTLY to the ").concat(cfg.language, " story sentences ALONE (do NOT count EN: or GR: lines toward the limit). Write a longer story with AT LEAST ").concat(plan.storyLen, " ").concat(cfg.language, " words (aim for ").concat(Math.round(plan.storyLen * 1.15), " ").concat(cfg.language, " words) across the story sentences."));
           }
           btn1.textContent = "Retrying ".concat(attempt, "/").concat(maxQualityRetries, " (").concat(quality.targetWordCount, "/").concat(plan.storyLen, "w)...");
-          _context17.n = 9;
+          _context18.n = 9;
           return callLlmOnce(plan, sig, fixes.join(' '));
         case 9:
-          retryRes = _context17.v;
+          retryRes = _context18.v;
           if (retryRes.rawStory) {
             retryParsed = extractTitleBodyAndOffList(retryRes.rawStory, plan.title);
             retryQuality = checkInterlinearQuality(retryParsed.body, plan.storyLen);
@@ -6459,23 +6609,23 @@ function _generateStoryDirect() {
           }
         case 10:
           attempt++;
-          _context17.n = 6;
+          _context18.n = 6;
           break;
         case 11:
           if (!(!parsedStory.body || parsedStory.body.trim().length < 25)) {
-            _context17.n = 12;
+            _context18.n = 12;
             break;
           }
           throw new Error('AI returned an empty story — check model or try again');
         case 12:
           if (!quality.grNotEnglish) {
-            _context17.n = 13;
+            _context18.n = 13;
             break;
           }
           throw new Error("Grammar notes were still not in English after ".concat(maxQualityRetries, " retries \u2014 tallies unchanged. Try again."));
         case 13:
           if (!quality.tooShort) {
-            _context17.n = 14;
+            _context18.n = 14;
             break;
           }
           throw new Error("Story fell short of minimum (".concat(quality.targetWordCount, "/").concat(quality.minExpectedWords, " ").concat(cfg.language, " words after ").concat(maxQualityRetries, " retries) \u2014 tallies unchanged. Try again."));
@@ -6488,28 +6638,28 @@ function _generateStoryDirect() {
           repairNote = '';
           historyRaw = rawStory;
           vocab = null;
-          _context17.p = 15;
+          _context18.p = 15;
           setStatus('Checking vocabulary...');
-          _context17.n = 16;
+          _context18.n = 16;
           return checkStoryVocabulary(plan.activeLearning, parsedStory.body, parsedStory.offListWords, sig, true);
         case 16:
-          vocab = _context17.v;
-          _context17.n = 18;
+          vocab = _context18.v;
+          _context18.n = 18;
           break;
         case 17:
-          _context17.p = 17;
-          _t10 = _context17.v;
+          _context18.p = 17;
+          _t11 = _context18.v;
           if (!storyCancelRequested) {
-            _context17.n = 18;
+            _context18.n = 18;
             break;
           }
-          throw _t10;
+          throw _t11;
         case 18:
-          _context17.p = 18;
-          _context17.n = 19;
+          _context18.p = 18;
+          _context18.n = 19;
           return repairStory(plan, rawStory, parsedStory, sig, setStatus, vocab);
         case 19:
-          fix = _context17.v;
+          fix = _context18.v;
           if (fix) {
             parsedStory = fix.parsedStory;
             quality = fix.quality;
@@ -6522,22 +6672,22 @@ function _generateStoryDirect() {
             if (fix.fixedBare) what.push("".concat(fix.fixedBare, " sentence").concat(fix.fixedBare > 1 ? 's' : '', " without a learning word"));
             repairNote = " \u2022 fixed ".concat(what.join(' + '), " (").concat(fix.replaced, " replaced, ").concat(fix.inserted, " added)");
           }
-          _context17.n = 21;
+          _context18.n = 21;
           break;
         case 20:
-          _context17.p = 20;
-          _t11 = _context17.v;
+          _context18.p = 20;
+          _t12 = _context18.v;
           if (!storyCancelRequested) {
-            _context17.n = 21;
+            _context18.n = 21;
             break;
           }
-          throw _t11;
+          throw _t12;
         case 21:
-          _context17.p = 21;
-          _context17.n = 22;
+          _context18.p = 21;
+          _context18.n = 22;
           return proofreadStory(plan, parsedStory, sig, setStatus, vocab);
         case 22:
-          proof = _context17.v;
+          proof = _context18.v;
           if (proof) {
             parsedStory = proof.parsedStory;
             quality = proof.quality;
@@ -6546,16 +6696,16 @@ function _generateStoryDirect() {
             nb = proof.fixedBlocks.length;
             repairNote += " \u2022 proofread: ".concat(nb, " sentence").concat(nb === 1 ? '' : 's', " fixed").concat(proof.summaryFixed ? ' + summary' : '');
           }
-          _context17.n = 24;
+          _context18.n = 24;
           break;
         case 23:
-          _context17.p = 23;
-          _t12 = _context17.v;
+          _context18.p = 23;
+          _t13 = _context18.v;
           if (!storyCancelRequested) {
-            _context17.n = 24;
+            _context18.n = 24;
             break;
           }
-          throw _t12;
+          throw _t13;
         case 24:
           lastVocabCheck = vocab;
 
@@ -6564,16 +6714,16 @@ function _generateStoryDirect() {
           // Reader stories: lemmatise and check comprehension before anything is counted. A story that misses the
           // target throws here, so no tally, rotation or status changes (the caller regenerates it).
           if (!(typeof opts.verifyStory === 'function')) {
-            _context17.n = 26;
+            _context18.n = 26;
             break;
           }
           setStatus('Checking comprehension...');
-          _context17.n = 25;
+          _context18.n = 25;
           return opts.verifyStory(parsedStory, plan, vocab);
         case 25:
-          verdict = _context17.v;
+          verdict = _context18.v;
           if (!(!verdict || !verdict.ok)) {
-            _context17.n = 26;
+            _context18.n = 26;
             break;
           }
           throw new Error(verdict && verdict.message || 'Story failed the comprehension check');
@@ -6590,7 +6740,7 @@ function _generateStoryDirect() {
           tokenInfo = runUsage ? formatLlmUsage(runUsage) : usage && usage.total_tokens ? " \u2022 ".concat(usage.total_tokens, " tok") : '';
           vocabInfo = " \u2022 ".concat(lastGeneratedLearningObjs.length, " learn + ").concat(lastGeneratedKnownObjs.length, " known in DB vocab").concat(offInfo).concat(repairNote);
           showStoryOutput(parsedStory.title, parsedStory.body, "".concat(wordCount, " ").concat(cfg.language, " words").concat(vocabInfo).concat(tokenInfo), offListChipItems(vocab, parsedStory.offListWords));
-          _context17.n = 27;
+          _context18.n = 27;
           return recordStoryHistory({
             source: opts.source || 'generated',
             title: parsedStory.title,
@@ -6619,35 +6769,35 @@ function _generateStoryDirect() {
           // Generate & Email Kindle / daily run: forceEmail true • Generate Story Here: false
           wantEmail = opts.forceEmail === undefined ? cfg.autoEmailKindle !== false : !!opts.forceEmail;
           if (!(wantEmail && hasKindleEmailConfigured())) {
-            _context17.n = 29;
+            _context18.n = 29;
             break;
           }
-          _t13 = result;
-          _context17.n = 28;
+          _t14 = result;
+          _context18.n = 28;
           return emailCurrentStoryToKindle();
         case 28:
-          _t13.emailed = _context17.v;
+          _t14.emailed = _context18.v;
           if (!result.emailed) result.message = document.getElementById('storyDeliveryStatus').textContent || 'Kindle email failed';
-          _context17.n = 30;
+          _context18.n = 30;
           break;
         case 29:
           showToast("Story ready (".concat(wordCount, " words)"));
         case 30:
           // Word counts from this story go to the cloud right away (the daily run syncs on its own)
           if (opts.source !== 'daily') scheduleAutoSync(1500);
-          _context17.n = 32;
+          _context18.n = 32;
           break;
         case 31:
-          _context17.p = 31;
-          _t14 = _context17.v;
-          msg = _t14 && _t14.name === 'AbortError' ? "Request cancelled or timed out (".concat(timeoutS, "s) \u2014 tallies unchanged. Try a lower AI effort.") : _t14.message || 'Story generation failed — tallies unchanged';
+          _context18.p = 31;
+          _t15 = _context18.v;
+          msg = _t15 && _t15.name === 'AbortError' ? "Request cancelled or timed out (".concat(timeoutS, "s) \u2014 tallies unchanged. Try a lower AI effort.") : _t15.message || 'Story generation failed — tallies unchanged';
           showToast(msg);
           result = {
             ok: false,
             message: msg
           };
         case 32:
-          _context17.p = 32;
+          _context18.p = 32;
           clearTimeout(timeoutId);
           activeAbortCtrl = null;
           llmUsageRun = null;
@@ -6656,11 +6806,11 @@ function _generateStoryDirect() {
           btn2.disabled = false;
           btn1.textContent = 'Generate & Send to Kindle';
           if (cancelRow) cancelRow.classList.add('hidden');
-          return _context17.f(32);
+          return _context18.f(32);
         case 33:
-          return _context17.a(2, result);
+          return _context18.a(2, result);
       }
-    }, _callee16, null, [[21, 23], [18, 20], [15, 17], [4, 31, 32, 33]]);
+    }, _callee17, null, [[21, 23], [18, 20], [15, 17], [4, 31, 32, 33]]);
   }));
   return _generateStoryDirect.apply(this, arguments);
 }
@@ -6722,19 +6872,19 @@ function loadManualStoryToEpub() {
   return _loadManualStoryToEpub.apply(this, arguments);
 }
 function _loadManualStoryToEpub() {
-  _loadManualStoryToEpub = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17() {
-    var txt, topic, fallback, parsed, live, byId, learnIds, knownIds, targetOnly, key, recorded, status, vocab, _t15;
-    return _regenerator().w(function (_context18) {
-      while (1) switch (_context18.p = _context18.n) {
+  _loadManualStoryToEpub = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
+    var txt, topic, fallback, parsed, live, byId, learnIds, knownIds, targetOnly, key, recorded, status, vocab, _t16;
+    return _regenerator().w(function (_context19) {
+      while (1) switch (_context19.p = _context19.n) {
         case 0:
           // A prompt built with "Build Prompt Only" is committed now that its story has arrived
           if (pendingManualPlan) commitManualPromptPlan(true);
           txt = document.getElementById('manualStoryInput').value.trim();
           if (txt) {
-            _context18.n = 1;
+            _context19.n = 1;
             break;
           }
-          return _context18.a(2, showToast('Paste a story first'));
+          return _context19.a(2, showToast('Paste a story first'));
         case 1:
           topic = document.getElementById('inpTopic').value.trim();
           fallback = topic ? "".concat(cfg.language, ": ").concat(topic.slice(0, 48)) : "".concat(cfg.language, " Reader (").concat(todayStr(), ")");
@@ -6774,19 +6924,19 @@ function _loadManualStoryToEpub() {
           showStoryOutput(lastGeneratedTitle, lastGeneratedStory, status, lastOffListWords);
           // Off-list check (the model judges suspects when a key is set); the story is already usable meanwhile
           vocab = null;
-          _context18.p = 2;
-          _context18.n = 3;
+          _context19.p = 2;
+          _context19.n = 3;
           return checkStoryVocabulary(lastGeneratedLearningObjs, lastGeneratedStory, lastOffListWords, undefined, true);
         case 3:
-          vocab = _context18.v;
+          vocab = _context19.v;
           lastVocabCheck = vocab;
           showStoryOutput(lastGeneratedTitle, lastGeneratedStory, "".concat(status, " \u2022 off-list ").concat(vocab.offList.length, " (").concat(vocab.rate, "%)"), offListChipItems(vocab, lastOffListWords));
-          _context18.n = 5;
+          _context19.n = 5;
           break;
         case 4:
-          _context18.p = 4;
-          _t15 = _context18.v;
-          console.log('[vocab] check failed:', _t15 && _t15.message);
+          _context19.p = 4;
+          _t16 = _context19.v;
+          console.log('[vocab] check failed:', _t16 && _t16.message);
         case 5:
           if (recorded) {
             recordStoryHistory({
@@ -6807,9 +6957,9 @@ function _loadManualStoryToEpub() {
           if (recorded) scheduleAutoSync(1500);
           showToast(recorded ? 'Story loaded — tallies & usage stats recorded' : 'Story reloaded (already counted)');
         case 6:
-          return _context18.a(2);
+          return _context19.a(2);
       }
-    }, _callee17, null, [[2, 4]]);
+    }, _callee18, null, [[2, 4]]);
   }));
   return _loadManualStoryToEpub.apply(this, arguments);
 }
@@ -7043,10 +7193,10 @@ function recordStoryHistory(_x20) {
   return _recordStoryHistory.apply(this, arguments);
 }
 function _recordStoryHistory() {
-  _recordStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(opts) {
-    var wc, list, _t16;
-    return _regenerator().w(function (_context19) {
-      while (1) switch (_context19.p = _context19.n) {
+  _recordStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(opts) {
+    var wc, list, _t17;
+    return _regenerator().w(function (_context20) {
+      while (1) switch (_context20.p = _context20.n) {
         case 0:
           try {
             // Daily activity: a story the daily job delivered on its own is counted apart from ones you made
@@ -7055,23 +7205,23 @@ function _recordStoryHistory() {
             bumpActivity('storyWords', wc);
             if (opts.vocabCheck) bumpActivity('offList', opts.vocabCheck.offListTokens || 0);
           } catch (_) {/* counters never block saving the story */}
-          _context19.p = 1;
+          _context20.p = 1;
           list = loadStoryOutbox();
           list.push(buildStoryRecord(opts));
           saveStoryOutbox(list);
-          _context19.n = 2;
+          _context20.n = 2;
           return flushStoryOutbox();
         case 2:
-          _context19.n = 4;
+          _context20.n = 4;
           break;
         case 3:
-          _context19.p = 3;
-          _t16 = _context19.v;
-          console.log('[history] could not save story:', _t16 && _t16.message);
+          _context20.p = 3;
+          _t17 = _context20.v;
+          console.log('[history] could not save story:', _t17 && _t17.message);
         case 4:
-          return _context19.a(2);
+          return _context20.a(2);
       }
-    }, _callee18, null, [[1, 3]]);
+    }, _callee19, null, [[1, 3]]);
   }));
   return _recordStoryHistory.apply(this, arguments);
 } // Sends queued story records to the cloud, oldest first. Safe to call often (records are idempotent by clientId).
@@ -7079,33 +7229,33 @@ function flushStoryOutbox() {
   return _flushStoryOutbox.apply(this, arguments);
 }
 function _flushStoryOutbox() {
-  _flushStoryOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
-    var list, sent, _t17;
-    return _regenerator().w(function (_context20) {
-      while (1) switch (_context20.p = _context20.n) {
+  _flushStoryOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
+    var list, sent, _t18;
+    return _regenerator().w(function (_context21) {
+      while (1) switch (_context21.p = _context21.n) {
         case 0:
           if (!(storyOutboxFlushing || !cloudReady())) {
-            _context20.n = 1;
+            _context21.n = 1;
             break;
           }
-          return _context20.a(2, 0);
+          return _context21.a(2, 0);
         case 1:
           list = loadStoryOutbox();
           if (list.length) {
-            _context20.n = 2;
+            _context21.n = 2;
             break;
           }
-          return _context20.a(2, 0);
+          return _context21.a(2, 0);
         case 2:
           storyOutboxFlushing = true;
           sent = 0;
-          _context20.p = 3;
+          _context21.p = 3;
         case 4:
           if (!list.length) {
-            _context20.n = 6;
+            _context21.n = 6;
             break;
           }
-          _context20.n = 5;
+          _context21.n = 5;
           return cloudRequest('POST', 'story', {
             doc: 'story',
             content: list[0]
@@ -7116,23 +7266,23 @@ function _flushStoryOutbox() {
             return r.clientId !== list[0].clientId;
           });
           saveStoryOutbox(list);
-          _context20.n = 4;
+          _context21.n = 4;
           break;
         case 6:
-          _context20.n = 8;
+          _context21.n = 8;
           break;
         case 7:
-          _context20.p = 7;
-          _t17 = _context20.v;
-          console.log('[history] will retry later:', _t17 && _t17.message);
+          _context21.p = 7;
+          _t18 = _context21.v;
+          console.log('[history] will retry later:', _t18 && _t18.message);
         case 8:
-          _context20.p = 8;
+          _context21.p = 8;
           storyOutboxFlushing = false;
-          return _context20.f(8);
+          return _context21.f(8);
         case 9:
-          return _context20.a(2, sent);
+          return _context21.a(2, sent);
       }
-    }, _callee19, null, [[3, 7, 8, 9]]);
+    }, _callee20, null, [[3, 7, 8, 9]]);
   }));
   return _flushStoryOutbox.apply(this, arguments);
 }
@@ -7140,25 +7290,25 @@ function downloadStoryHistory() {
   return _downloadStoryHistory.apply(this, arguments);
 }
 function _downloadStoryHistory() {
-  _downloadStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
-    var r, stories, blob, a, _t18;
-    return _regenerator().w(function (_context21) {
-      while (1) switch (_context21.p = _context21.n) {
+  _downloadStoryHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
+    var r, stories, blob, a, _t19;
+    return _regenerator().w(function (_context22) {
+      while (1) switch (_context22.p = _context22.n) {
         case 0:
           if (cloudReady()) {
-            _context21.n = 1;
+            _context22.n = 1;
             break;
           }
-          return _context21.a(2, showToast('Unlock your keys (PIN) first'));
+          return _context22.a(2, showToast('Unlock your keys (PIN) first'));
         case 1:
-          _context21.p = 1;
-          _context21.n = 2;
+          _context22.p = 1;
+          _context22.n = 2;
           return flushStoryOutbox();
         case 2:
-          _context21.n = 3;
+          _context22.n = 3;
           return cloudRequest('GET', 'stories');
         case 3:
-          r = _context21.v;
+          r = _context22.v;
           stories = Array.isArray(r.content) ? r.content : [];
           blob = new Blob([JSON.stringify({
             exportedAt: nowIso(),
@@ -7177,16 +7327,16 @@ function _downloadStoryHistory() {
             a.remove();
           }, 1000);
           showToast("Downloaded ".concat(stories.length, " saved stories"));
-          _context21.n = 5;
+          _context22.n = 5;
           break;
         case 4:
-          _context21.p = 4;
-          _t18 = _context21.v;
-          showToast(_t18.message || 'Could not load the story history');
+          _context22.p = 4;
+          _t19 = _context22.v;
+          showToast(_t19.message || 'Could not load the story history');
         case 5:
-          return _context21.a(2);
+          return _context22.a(2);
       }
-    }, _callee20, null, [[1, 4]]);
+    }, _callee21, null, [[1, 4]]);
   }));
   return _downloadStoryHistory.apply(this, arguments);
 } // ---- js/vocabcheck.js ----
@@ -7471,10 +7621,10 @@ function callLlmJudge(_x21, _x22) {
   return _callLlmJudge.apply(this, arguments);
 }
 function _callLlmJudge() {
-  _callLlmJudge = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21(userText, signal) {
+  _callLlmJudge = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22(userText, signal) {
     var modelName, reqBody, data;
-    return _regenerator().w(function (_context22) {
-      while (1) switch (_context22.n) {
+    return _regenerator().w(function (_context23) {
+      while (1) switch (_context23.n) {
         case 0:
           modelName = cfg.llmModel || 'gpt-6-luna';
           reqBody = {
@@ -7488,13 +7638,13 @@ function _callLlmJudge() {
             }]
           };
           if (/^(gpt-6|gpt-5|o1|o3|o4)/i.test(modelName)) reqBody.reasoning_effort = llmEffort() === 'none' ? 'none' : 'low';else reqBody.temperature = 0;
-          _context22.n = 1;
+          _context23.n = 1;
           return postChatCompletion(reqBody, signal, null);
         case 1:
-          data = _context22.v;
-          return _context22.a(2, data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '');
+          data = _context23.v;
+          return _context23.a(2, data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '');
       }
-    }, _callee21);
+    }, _callee22);
   }));
   return _callLlmJudge.apply(this, arguments);
 } // Step 2. Asks about forms not judged yet; stores only answers that pass the checks. Returns how many were stored.
@@ -7502,28 +7652,28 @@ function adjudicateForms(_x23, _x24) {
   return _adjudicateForms.apply(this, arguments);
 }
 function _adjudicateForms() {
-  _adjudicateForms = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee22(items, signal) {
+  _adjudicateForms = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23(items, signal) {
     var askable, list, ask, reply, parsed, results, day, stored;
-    return _regenerator().w(function (_context23) {
-      while (1) switch (_context23.n) {
+    return _regenerator().w(function (_context24) {
+      while (1) switch (_context24.n) {
         case 0:
           askable = function askable(r) {
             return r && r.form && (!formJudgements[r.form] || formJudgements[r.form].k === 'name' && !r.cap);
           };
           list = (items || []).filter(askable).slice(0, ADJUDICATE_MAX_FORMS);
           if (!(!list.length || !cfg.llmKey)) {
-            _context23.n = 1;
+            _context24.n = 1;
             break;
           }
-          return _context23.a(2, 0);
+          return _context24.a(2, 0);
         case 1:
           ask = "For each numbered Russian word form below, as it is used in its sentence, give:\n- \"lemma\": its dictionary form (infinitive for verbs, nominative singular for nouns, masculine nominative singular for adjectives). Keep the aspect and the -\u0441\u044F of verbs as written.\n- \"kind\": \"name\" only for a proper name (person, place, brand); otherwise \"word\".\n- \"meaning\": a short English meaning of the lemma (1\u20134 words).\nReply with JSON only: {\"results\":[{\"n\":1,\"form\":\"\u0448\u0451\u043B\",\"lemma\":\"\u0438\u0434\u0442\u0438\",\"kind\":\"word\",\"meaning\":\"to go (on foot)\"}]}\n\n".concat(list.map(function (r, i) {
             return "".concat(i + 1, ". ").concat(r.form, " \u2014 \xAB").concat(r.sentence, "\xBB");
           }).join('\n'));
-          _context23.n = 2;
+          _context24.n = 2;
           return callLlmJudge(ask, signal);
         case 2:
-          reply = _context23.v;
+          reply = _context24.v;
           parsed = extractJsonObject(reply);
           results = parsed && Array.isArray(parsed.results) ? parsed.results : [];
           day = todayStr();
@@ -7564,9 +7714,9 @@ function _adjudicateForms() {
             saveFormJudgements();
             markDirty();
           }
-          return _context23.a(2, stored);
+          return _context24.a(2, stored);
       }
-    }, _callee22);
+    }, _callee23);
   }));
   return _adjudicateForms.apply(this, arguments);
 } // Steps 1 + 2 for one story. Never throws for a failed model call (the code-only result is returned instead).
@@ -7574,47 +7724,47 @@ function checkStoryVocabulary(_x25, _x26, _x27, _x28, _x29) {
   return _checkStoryVocabulary.apply(this, arguments);
 }
 function _checkStoryVocabulary() {
-  _checkStoryVocabulary = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee23(learnWords, body, declared, signal, useModel) {
-    var det, ask, _t19;
-    return _regenerator().w(function (_context24) {
-      while (1) switch (_context24.p = _context24.n) {
+  _checkStoryVocabulary = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24(learnWords, body, declared, signal, useModel) {
+    var det, ask, _t20;
+    return _regenerator().w(function (_context25) {
+      while (1) switch (_context25.p = _context25.n) {
         case 0:
           det = detectOffList(body, learnWords, declared);
           if (!(useModel && cfg.llmKey && (det.unresolved.length || det.offList.some(function (r) {
             return !r.meaning;
           })))) {
-            _context24.n = 6;
+            _context25.n = 6;
             break;
           }
-          _context24.p = 1;
+          _context25.p = 1;
           ask = det.unresolved.concat(det.offList.filter(function (r) {
             return !r.meaning && !r.judged;
           }));
-          _context24.n = 2;
+          _context25.n = 2;
           return adjudicateForms(ask, signal);
         case 2:
-          if (!_context24.v) {
-            _context24.n = 3;
+          if (!_context25.v) {
+            _context25.n = 3;
             break;
           }
           det = detectOffList(body, learnWords, declared);
         case 3:
-          _context24.n = 6;
+          _context25.n = 6;
           break;
         case 4:
-          _context24.p = 4;
-          _t19 = _context24.v;
-          if (!(_t19 && _t19.name === 'AbortError')) {
-            _context24.n = 5;
+          _context25.p = 4;
+          _t20 = _context25.v;
+          if (!(_t20 && _t20.name === 'AbortError')) {
+            _context25.n = 5;
             break;
           }
-          throw _t19;
+          throw _t20;
         case 5:
-          console.log('[vocab] judge call failed, code-only result kept:', _t19 && _t19.message);
+          console.log('[vocab] judge call failed, code-only result kept:', _t20 && _t20.message);
         case 6:
-          return _context24.a(2, det);
+          return _context25.a(2, det);
       }
-    }, _callee23, null, [[1, 4]]);
+    }, _callee24, null, [[1, 4]]);
   }));
   return _checkStoryVocabulary.apply(this, arguments);
 } // Compact summary for the story history record
@@ -7959,45 +8109,45 @@ function flushEventOutbox() {
   return _flushEventOutbox.apply(this, arguments);
 }
 function _flushEventOutbox() {
-  _flushEventOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee24() {
-    var sent, _loop9, _t21;
-    return _regenerator().w(function (_context26) {
-      while (1) switch (_context26.p = _context26.n) {
+  _flushEventOutbox = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee25() {
+    var sent, _loop9, _t22;
+    return _regenerator().w(function (_context27) {
+      while (1) switch (_context27.p = _context27.n) {
         case 0:
           if (!(eventOutboxFlushing || !cloudReady() || !eventOutbox.length)) {
-            _context26.n = 1;
+            _context27.n = 1;
             break;
           }
-          return _context26.a(2, 0);
+          return _context27.a(2, 0);
         case 1:
           eventOutboxFlushing = true;
           sent = 0;
-          _context26.p = 2;
+          _context27.p = 2;
           _loop9 = /*#__PURE__*/_regenerator().m(function _loop9() {
-            var batch, ids, _t20;
-            return _regenerator().w(function (_context25) {
-              while (1) switch (_context25.p = _context25.n) {
+            var batch, ids, _t21;
+            return _regenerator().w(function (_context26) {
+              while (1) switch (_context26.p = _context26.n) {
                 case 0:
                   batch = eventOutbox.slice(0, EVENT_BATCH_SIZE);
-                  _context25.p = 1;
-                  _context25.n = 2;
+                  _context26.p = 1;
+                  _context26.n = 2;
                   return cloudRequest('POST', 'events', {
                     doc: 'events',
                     content: batch
                   });
                 case 2:
-                  _context25.n = 5;
+                  _context26.n = 5;
                   break;
                 case 3:
-                  _context25.p = 3;
-                  _t20 = _context25.v;
-                  if (/HTTP 400/.test(String(_t20 && _t20.message))) {
-                    _context25.n = 4;
+                  _context26.p = 3;
+                  _t21 = _context26.v;
+                  if (/HTTP 400/.test(String(_t21 && _t21.message))) {
+                    _context26.n = 4;
                     break;
                   }
-                  throw _t20;
+                  throw _t21;
                 case 4:
-                  console.log('[events] dropped a malformed batch:', _t20.message);
+                  console.log('[events] dropped a malformed batch:', _t21.message);
                 case 5:
                   ids = {};
                   batch.forEach(function (e) {
@@ -8009,34 +8159,34 @@ function _flushEventOutbox() {
                   saveEventOutbox(true);
                   sent += batch.length;
                 case 6:
-                  return _context25.a(2);
+                  return _context26.a(2);
               }
             }, _loop9, null, [[1, 3]]);
           });
         case 3:
           if (!eventOutbox.length) {
-            _context26.n = 5;
+            _context27.n = 5;
             break;
           }
-          return _context26.d(_regeneratorValues(_loop9()), 4);
+          return _context27.d(_regeneratorValues(_loop9()), 4);
         case 4:
-          _context26.n = 3;
+          _context27.n = 3;
           break;
         case 5:
-          _context26.n = 7;
+          _context27.n = 7;
           break;
         case 6:
-          _context26.p = 6;
-          _t21 = _context26.v;
-          console.log('[events] will retry later:', _t21 && _t21.message);
+          _context27.p = 6;
+          _t22 = _context27.v;
+          console.log('[events] will retry later:', _t22 && _t22.message);
         case 7:
-          _context26.p = 7;
+          _context27.p = 7;
           eventOutboxFlushing = false;
-          return _context26.f(7);
+          return _context27.f(7);
         case 8:
-          return _context26.a(2, sent);
+          return _context27.a(2, sent);
       }
-    }, _callee24, null, [[2, 6, 7, 8]]);
+    }, _callee25, null, [[2, 6, 7, 8]]);
   }));
   return _flushEventOutbox.apply(this, arguments);
 } // ---- Statistics ----------------------------------------------------------------------------
@@ -8259,33 +8409,33 @@ function downloadProgressHistory() {
   return _downloadProgressHistory.apply(this, arguments);
 }
 function _downloadProgressHistory() {
-  _downloadProgressHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee25() {
-    var events, note, r, wordRows, _t22;
-    return _regenerator().w(function (_context27) {
-      while (1) switch (_context27.p = _context27.n) {
+  _downloadProgressHistory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee26() {
+    var events, note, r, wordRows, _t23;
+    return _regenerator().w(function (_context28) {
+      while (1) switch (_context28.p = _context28.n) {
         case 0:
           events = null, note = '';
           if (!cloudReady()) {
-            _context27.n = 6;
+            _context28.n = 6;
             break;
           }
-          _context27.p = 1;
-          _context27.n = 2;
+          _context28.p = 1;
+          _context28.n = 2;
           return flushEventOutbox();
         case 2:
-          _context27.n = 3;
+          _context28.n = 3;
           return cloudRequest('GET', 'events');
         case 3:
-          r = _context27.v;
+          r = _context28.v;
           events = Array.isArray(r.content) ? r.content : [];
-          _context27.n = 5;
+          _context28.n = 5;
           break;
         case 4:
-          _context27.p = 4;
-          _t22 = _context27.v;
-          note = "event history not included: ".concat(_t22.message || _t22);
+          _context28.p = 4;
+          _t23 = _context28.v;
+          note = "event history not included: ".concat(_t23.message || _t23);
         case 5:
-          _context27.n = 7;
+          _context28.n = 7;
           break;
         case 6:
           note = 'event history not included: unlock your keys (PIN) for the cloud history';
@@ -8332,9 +8482,9 @@ function _downloadProgressHistory() {
           }, "leximeter-progress-".concat(todayStr(), ".json"));
           showToast(note ? "Downloaded (".concat(note, ")") : "Downloaded progress + ".concat(events.length, " history events"));
         case 8:
-          return _context27.a(2);
+          return _context28.a(2);
       }
-    }, _callee25, null, [[1, 4]]);
+    }, _callee26, null, [[1, 4]]);
   }));
   return _downloadProgressHistory.apply(this, arguments);
 } // ---- js/lemma.js ----
@@ -8387,6 +8537,76 @@ function readerStatusOfWord(w) {
   if (w.status === 'learning' || w.status === 'dont_know') return 'learning';
   if (w.status === 'ignored') return 'ignored';
   return 'new';
+}
+
+// ---- changing a word's status from a story (the reader page, and Kindle events in sync.js) -----------------
+// Words you tap while reading jump the Do Not Know queue: they are the ones your next stories should teach
+function frontOfQueueIso() {
+  var min = '';
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i];
+    if (w && !w.deleted && w.status === 'dont_know' && w.queuedAt && (!min || w.queuedAt < min)) min = w.queuedAt;
+  }
+  var t = min ? Date.parse(min) - 1000 : Date.now();
+  return new Date(isFinite(t) ? t : Date.now()).toISOString();
+}
+
+// Sets a dictionary word to a reader status (new | learning | known | ignored). A word that is not in your list
+// yet is added as a custom word (with the story's meaning). Logged like any other status change (via 'reader').
+function setLemmaStatus(lemma, target, meaningHint, via) {
+  return withEventVia(via || 'reader', function () {
+    var w = wordForLemma(lemma);
+    var today = todayStr();
+    if (!w) {
+      if (target === 'new') return null; // not in your list already means new
+      w = normalizeWord({
+        id: genWordId(),
+        word: normForm(lemma),
+        meaning: meaningHint || '',
+        source: 'custom',
+        status: 'new',
+        createdAt: today,
+        updatedAt: nowIso()
+      });
+      words.push(w);
+      invalidateLexIndex();
+      statusShadow.set(w.id, 'new');
+      logWordEvent(w, 'add', {
+        to: target,
+        detail: {
+          source: via || 'reader'
+        }
+      });
+      bumpActivity('added');
+    }
+    if (readerStatusOfWord(w) === target) return w;
+    var prev = w.status;
+    if (target === 'known') {
+      w.status = 'known';
+      w.reps = Math.max(w.reps || 0, cfg.gradReps);
+      w.interval = Math.max(w.interval || 0, 7);
+      w.nextReview = addDays(today, w.interval);
+      w.lastReviewed = today;
+      w.graduatedAt = w.graduatedAt || today;
+      w.queuedAt = '';
+      if (prev === 'learning' && w.learningStartedAt) stampGraduation(w, today);
+      touchWord(w);
+    } else if (target === 'learning') {
+      w.queuedAt = frontOfQueueIso();
+      queueAsDontKnow(w);
+    } else {
+      w.status = target === 'ignored' ? 'ignored' : 'new';
+      w.reps = 0;
+      w.interval = 0;
+      w.nextReview = '';
+      w.lastReviewed = '';
+      w.graduatedAt = '';
+      w.queuedAt = '';
+      touchWord(w);
+    }
+    refillLearningQueueFromDontKnow();
+    return w;
+  });
 }
 
 // ---- a story's form table -----------------------------------------------------------------------
@@ -8762,78 +8982,78 @@ function syncReaderDoc() {
   return _syncReaderDoc.apply(this, arguments);
 }
 function _syncReaderDoc() {
-  _syncReaderDoc = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee26() {
-    var attempt, r, remote, merged, needPush, w, _t23, _t24;
-    return _regenerator().w(function (_context28) {
-      while (1) switch (_context28.p = _context28.n) {
+  _syncReaderDoc = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee27() {
+    var attempt, r, remote, merged, needPush, w, _t24, _t25;
+    return _regenerator().w(function (_context29) {
+      while (1) switch (_context29.p = _context29.n) {
         case 0:
           if (!(!cloudReady() || readerSyncing)) {
-            _context28.n = 1;
+            _context29.n = 1;
             break;
           }
-          return _context28.a(2, false);
+          return _context29.a(2, false);
         case 1:
           readerSyncing = true;
-          _context28.p = 2;
+          _context29.p = 2;
           attempt = 1;
         case 3:
-          _context28.n = 4;
+          _context29.n = 4;
           return cloudRequest('GET', 'reader');
         case 4:
-          r = _context28.v;
+          r = _context29.v;
           cloudReaderStamp = r.updatedAt || '';
           remote = r.content ? pruneReaderDoc(cleanReaderDoc(r.content)) : null;
           merged = remote ? mergeReaderDocs(readerDoc, remote) : pruneReaderDoc(readerDoc);
           readerDoc = merged;
           needPush = !remote || readerDocKey(merged) !== readerDocKey(remote);
           if (needPush) {
-            _context28.n = 5;
+            _context29.n = 5;
             break;
           }
-          return _context28.a(3, 10);
+          return _context29.a(3, 10);
         case 5:
           readerDoc.updatedAt = nowIso();
-          _context28.p = 6;
-          _context28.n = 7;
+          _context29.p = 6;
+          _context29.n = 7;
           return cloudRequest('POST', 'reader', {
             doc: 'reader',
             content: readerDoc,
             baseUpdatedAt: cloudReaderStamp || null
           });
         case 7:
-          w = _context28.v;
+          w = _context29.v;
           cloudReaderStamp = w.updatedAt || '';
-          return _context28.a(3, 10);
+          return _context29.a(3, 10);
         case 8:
-          _context28.p = 8;
-          _t23 = _context28.v;
-          if (!(!_t23.conflict || attempt >= 4)) {
-            _context28.n = 9;
+          _context29.p = 8;
+          _t24 = _context29.v;
+          if (!(!_t24.conflict || attempt >= 4)) {
+            _context29.n = 9;
             break;
           }
-          throw _t23;
+          throw _t24;
         case 9:
           attempt++;
-          _context28.n = 3;
+          _context29.n = 3;
           break;
         case 10:
           readerDirty = false;
           saveReaderDoc();
-          return _context28.a(2, true);
+          return _context29.a(2, true);
         case 11:
-          _context28.p = 11;
-          _t24 = _context28.v;
-          console.log('[reader] sync failed:', _t24 && _t24.message);
+          _context29.p = 11;
+          _t25 = _context29.v;
+          console.log('[reader] sync failed:', _t25 && _t25.message);
           saveReaderDoc();
-          return _context28.a(2, false);
+          return _context29.a(2, false);
         case 12:
-          _context28.p = 12;
+          _context29.p = 12;
           readerSyncing = false;
-          return _context28.f(12);
+          return _context29.f(12);
         case 13:
-          return _context28.a(2);
+          return _context29.a(2);
       }
-    }, _callee26, null, [[6, 8], [2, 11, 12, 13]]);
+    }, _callee27, null, [[6, 8], [2, 11, 12, 13]]);
   }));
   return _syncReaderDoc.apply(this, arguments);
 } // Asks GitHub to run the story job now (the cron also refills every 15 minutes). Best effort: it only works if
@@ -8844,34 +9064,34 @@ function requestStoryRefill(_x30) {
   return _requestStoryRefill.apply(this, arguments);
 }
 function _requestStoryRefill() {
-  _requestStoryRefill = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee27(force) {
-    var last, res, _t25;
-    return _regenerator().w(function (_context29) {
-      while (1) switch (_context29.p = _context29.n) {
+  _requestStoryRefill = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee28(force) {
+    var last, res, _t26;
+    return _regenerator().w(function (_context30) {
+      while (1) switch (_context30.p = _context30.n) {
         case 0:
           if (cfg.gistToken) {
-            _context29.n = 1;
+            _context30.n = 1;
             break;
           }
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: false,
             message: 'No GitHub token on this device'
           });
         case 1:
           last = parseInt(safeGet(STORAGE_REFILL_ASKED) || '0', 10) || 0;
           if (!(!force && Date.now() - last < 10 * 60000)) {
-            _context29.n = 2;
+            _context30.n = 2;
             break;
           }
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: true,
             skipped: true,
             message: 'Asked GitHub less than 10 minutes ago'
           });
         case 2:
           safeSet(STORAGE_REFILL_ASKED, String(Date.now()));
-          _context29.p = 3;
-          _context29.n = 4;
+          _context30.p = 3;
+          _context30.n = 4;
           return fetch(READER_WORKFLOW_DISPATCH_URL, {
             method: 'POST',
             headers: {
@@ -8887,29 +9107,29 @@ function _requestStoryRefill() {
             })
           });
         case 4:
-          res = _context29.v;
+          res = _context30.v;
           if (!(res.status === 204)) {
-            _context29.n = 5;
+            _context30.n = 5;
             break;
           }
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: true,
             message: 'GitHub is making new stories (a few minutes)'
           });
         case 5:
-          return _context29.a(2, {
+          return _context30.a(2, {
             ok: false,
             message: "GitHub refused (HTTP ".concat(res.status, "); the 15-minute schedule will refill instead")
           });
         case 6:
-          _context29.p = 6;
-          _t25 = _context29.v;
-          return _context29.a(2, {
+          _context30.p = 6;
+          _t26 = _context30.v;
+          return _context30.a(2, {
             ok: false,
             message: 'Could not reach GitHub; the 15-minute schedule will refill instead'
           });
       }
-    }, _callee27, null, [[3, 6]]);
+    }, _callee28, null, [[3, 6]]);
   }));
   return _requestStoryRefill.apply(this, arguments);
 } // ---- js/readergen.js ----
@@ -8932,33 +9152,33 @@ function loadLemmaIndex() {
   return _loadLemmaIndex.apply(this, arguments);
 }
 function _loadLemmaIndex() {
-  _loadLemmaIndex = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee28() {
+  _loadLemmaIndex = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee29() {
     var res, j, m;
-    return _regenerator().w(function (_context30) {
-      while (1) switch (_context30.n) {
+    return _regenerator().w(function (_context31) {
+      while (1) switch (_context31.n) {
         case 0:
           if (!lemmaIndexForms) {
-            _context30.n = 1;
+            _context31.n = 1;
             break;
           }
-          return _context30.a(2, lemmaIndexForms);
+          return _context31.a(2, lemmaIndexForms);
         case 1:
-          _context30.n = 2;
+          _context31.n = 2;
           return fetch(LEMMA_INDEX_URL, {
             cache: 'no-cache'
           });
         case 2:
-          res = _context30.v;
+          res = _context31.v;
           if (res.ok) {
-            _context30.n = 3;
+            _context31.n = 3;
             break;
           }
           throw new Error("Lemma index HTTP ".concat(res.status));
         case 3:
-          _context30.n = 4;
+          _context31.n = 4;
           return res.json();
         case 4:
-          j = _context30.v;
+          j = _context31.v;
           m = new Map();
           Object.keys(j.forms || {}).forEach(function (word) {
             String(j.forms[word]).split(' ').forEach(function (f) {
@@ -8972,9 +9192,9 @@ function _loadLemmaIndex() {
             forms: m.size,
             tool: j.tool || ''
           };
-          return _context30.a(2, m);
+          return _context31.a(2, m);
       }
-    }, _callee28);
+    }, _callee29);
   }));
   return _loadLemmaIndex.apply(this, arguments);
 } // Forms of a story, and which of them were capitalised in the middle of a sentence (possible names)
@@ -9008,28 +9228,28 @@ function annotateStoryForms(_x31) {
   return _annotateStoryForms.apply(this, arguments);
 }
 function _annotateStoryForms() {
-  _annotateStoryForms = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee29(sents) {
+  _annotateStoryForms = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee30(sents) {
     var _collectStoryForms, forms, caps, r, idx, f, n;
-    return _regenerator().w(function (_context31) {
-      while (1) switch (_context31.n) {
+    return _regenerator().w(function (_context32) {
+      while (1) switch (_context32.n) {
         case 0:
           _collectStoryForms = collectStoryForms(sents), forms = _collectStoryForms.forms, caps = _collectStoryForms.caps;
           if (!(typeof window !== 'undefined' && typeof window.__lexiLemmatise === 'function')) {
-            _context31.n = 3;
+            _context32.n = 3;
             break;
           }
-          _context31.n = 1;
+          _context32.n = 1;
           return window.__lexiLemmatise({
             forms: forms,
             caps: caps
           });
         case 1:
-          r = _context31.v;
+          r = _context32.v;
           if (!(r && r.ok && r.f)) {
-            _context31.n = 2;
+            _context32.n = 2;
             break;
           }
-          return _context31.a(2, {
+          return _context32.a(2, {
             f: r.f,
             n: r.n || [],
             src: 'pymorphy3'
@@ -9037,10 +9257,10 @@ function _annotateStoryForms() {
         case 2:
           console.log('[reader] pymorphy3 lemmatiser failed, using the index:', r && r.error);
         case 3:
-          _context31.n = 4;
+          _context32.n = 4;
           return loadLemmaIndex();
         case 4:
-          idx = _context31.v;
+          idx = _context32.v;
           f = {};
           forms.forEach(function (form) {
             f[form] = [idx.get(form) || form];
@@ -9049,13 +9269,13 @@ function _annotateStoryForms() {
           n = caps.filter(function (c) {
             return !idx.has(c) && !wordForLemma(c);
           });
-          return _context31.a(2, {
+          return _context32.a(2, {
             f: f,
             n: n,
             src: 'index'
           });
       }
-    }, _callee29);
+    }, _callee30);
   }));
   return _annotateStoryForms.apply(this, arguments);
 } // Short English meanings for dictionary words that are not in your list (shown in the reader popup)
@@ -9063,10 +9283,10 @@ function glossMissingLemmas(_x32, _x33) {
   return _glossMissingLemmas.apply(this, arguments);
 }
 function _glossMissingLemmas() {
-  _glossMissingLemmas = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee30(story, signal) {
-    var need, seen, list, ask, parsed, results, n, _t26, _t27;
-    return _regenerator().w(function (_context32) {
-      while (1) switch (_context32.p = _context32.n) {
+  _glossMissingLemmas = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee31(story, signal) {
+    var need, seen, list, ask, parsed, results, n, _t27, _t28;
+    return _regenerator().w(function (_context33) {
+      while (1) switch (_context33.p = _context33.n) {
         case 0:
           need = [];
           seen = {};
@@ -9090,21 +9310,21 @@ function _glossMissingLemmas() {
             });
           });
           if (!(!need.length || !cfg.llmKey)) {
-            _context32.n = 1;
+            _context33.n = 1;
             break;
           }
-          return _context32.a(2, 0);
+          return _context33.a(2, 0);
         case 1:
           list = need.slice(0, 80);
           ask = "Give a short English meaning (1\u20134 words) for each numbered Russian dictionary word, as used in its sentence.\nReply with JSON only: {\"results\":[{\"n\":1,\"meaning\":\"to go (on foot)\"}]}\n\n".concat(list.map(function (x, i) {
             return "".concat(i + 1, ". ").concat(x.lemma, " (form \"").concat(x.form, "\") \u2014 \xAB").concat(String(x.sentence).slice(0, 140), "\xBB");
           }).join('\n'));
-          _context32.p = 2;
-          _t26 = extractJsonObject;
-          _context32.n = 3;
+          _context33.p = 2;
+          _t27 = extractJsonObject;
+          _context33.n = 3;
           return callLlmJudge(ask, signal);
         case 3:
-          parsed = _t26(_context32.v);
+          parsed = _t27(_context33.v);
           results = parsed && Array.isArray(parsed.results) ? parsed.results : [];
           n = 0;
           results.forEach(function (r) {
@@ -9116,20 +9336,20 @@ function _glossMissingLemmas() {
               n++;
             }
           });
-          return _context32.a(2, n);
+          return _context33.a(2, n);
         case 4:
-          _context32.p = 4;
-          _t27 = _context32.v;
-          if (!(_t27 && _t27.name === 'AbortError')) {
-            _context32.n = 5;
+          _context33.p = 4;
+          _t28 = _context33.v;
+          if (!(_t28 && _t28.name === 'AbortError')) {
+            _context33.n = 5;
             break;
           }
-          throw _t27;
+          throw _t28;
         case 5:
-          console.log('[reader] gloss call failed:', _t27 && _t27.message);
-          return _context32.a(2, 0);
+          console.log('[reader] gloss call failed:', _t28 && _t28.message);
+          return _context33.a(2, 0);
       }
-    }, _callee30, null, [[2, 4]]);
+    }, _callee31, null, [[2, 4]]);
   }));
   return _glossMissingLemmas.apply(this, arguments);
 }
@@ -9142,10 +9362,10 @@ function buildReaderStory(_x34, _x35, _x36) {
   return _buildReaderStory.apply(this, arguments);
 }
 function _buildReaderStory() {
-  _buildReaderStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee31(parsedStory, plan, signal) {
+  _buildReaderStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee32(parsedStory, plan, signal) {
     var parsed, blocks, sents, ann, now, story;
-    return _regenerator().w(function (_context33) {
-      while (1) switch (_context33.n) {
+    return _regenerator().w(function (_context34) {
+      while (1) switch (_context34.n) {
         case 0:
           parsed = parseInterlinearBlocks(parsedStory.body);
           blocks = parsed.isInterlinear ? parsed.blocks : splitGrammarSummary(parsedStory.body).story.split(/\n+/).map(function (t) {
@@ -9164,10 +9384,10 @@ function _buildReaderStory() {
               gr: b.gr || ''
             };
           });
-          _context33.n = 1;
+          _context34.n = 1;
           return annotateStoryForms(sents);
         case 1:
-          ann = _context33.v;
+          ann = _context34.v;
           now = nowIso();
           story = {
             id: "st-".concat(Date.now().toString(36), "-").concat(Math.random().toString(36).slice(2, 7)),
@@ -9185,12 +9405,12 @@ function _buildReaderStory() {
             cov: null,
             rev: now
           };
-          _context33.n = 2;
+          _context34.n = 2;
           return glossMissingLemmas(story, signal);
         case 2:
-          return _context33.a(2, story);
+          return _context34.a(2, story);
       }
-    }, _callee31);
+    }, _callee32);
   }));
   return _buildReaderStory.apply(this, arguments);
 }
@@ -9208,7 +9428,7 @@ function generateReaderStory() {
   return _generateReaderStory.apply(this, arguments);
 }
 function _generateReaderStory() {
-  _generateReaderStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee33() {
+  _generateReaderStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee34() {
     var opts,
       maxAttempts,
       target,
@@ -9217,37 +9437,37 @@ function _generateReaderStory() {
       _loop0,
       _ret5,
       attempt,
-      _args36 = arguments;
-    return _regenerator().w(function (_context36) {
-      while (1) switch (_context36.n) {
+      _args37 = arguments;
+    return _regenerator().w(function (_context37) {
+      while (1) switch (_context37.n) {
         case 0:
-          opts = _args36.length > 0 && _args36[0] !== undefined ? _args36[0] : {};
+          opts = _args37.length > 0 && _args37[0] !== undefined ? _args37[0] : {};
           maxAttempts = Math.max(1, opts.maxAttempts || READER_MAX_ATTEMPTS);
           target = comprehensionTarget();
           nudge = '';
           lastMsg = '';
           _loop0 = /*#__PURE__*/_regenerator().m(function _loop0(attempt) {
             var built, isLast, res;
-            return _regenerator().w(function (_context35) {
-              while (1) switch (_context35.n) {
+            return _regenerator().w(function (_context36) {
+              while (1) switch (_context36.n) {
                 case 0:
                   built = null;
                   isLast = attempt === maxAttempts;
-                  _context35.n = 1;
+                  _context36.n = 1;
                   return generateStoryDirect(false, {
                     forceEmail: false,
                     source: 'reader',
                     extraNudge: nudge,
                     verifyStory: function () {
-                      var _verifyStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee32(parsedStory, plan) {
+                      var _verifyStory = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee33(parsedStory, plan) {
                         var cov, worst;
-                        return _regenerator().w(function (_context34) {
-                          while (1) switch (_context34.n) {
+                        return _regenerator().w(function (_context35) {
+                          while (1) switch (_context35.n) {
                             case 0:
-                              _context34.n = 1;
+                              _context35.n = 1;
                               return buildReaderStory(parsedStory, plan, activeAbortCtrl ? activeAbortCtrl.signal : undefined);
                             case 1:
-                              built = _context34.v;
+                              built = _context35.v;
                               cov = storyCoverage(built);
                               built.cov = {
                                 pct: cov.pct,
@@ -9261,10 +9481,10 @@ function _generateReaderStory() {
                               };
                               console.log("[reader] attempt ".concat(attempt, ": ").concat(coverageSummary(cov), "; target ").concat(target, "%"));
                               if (!(cov.pct >= target || isLast)) {
-                                _context34.n = 2;
+                                _context35.n = 2;
                                 break;
                               }
-                              return _context34.a(2, {
+                              return _context35.a(2, {
                                 ok: true
                               });
                             case 2:
@@ -9272,12 +9492,12 @@ function _generateReaderStory() {
                                 return x.lemma;
                               });
                               nudge = "Your previous draft used too many words the reader does not know (".concat(cov.unknown, " of ").concat(cov.tokens, " words: ").concat(worst.join(', '), "). ") + "At least ".concat(target, "% of the words must be KNOWN WORDS, LEARNING WORDS or FREE GRAMMAR WORDS. Do not use those unknown words; ") + "retell the scene with simpler sentences built only from the allowed words.";
-                              return _context34.a(2, {
+                              return _context35.a(2, {
                                 ok: false,
                                 message: "".concat(COMPREHENSION_MARK).concat(cov.pct, "% < ").concat(target, "%")
                               });
                           }
-                        }, _callee32);
+                        }, _callee33);
                       }));
                       function verifyStory(_x42, _x43) {
                         return _verifyStory.apply(this, arguments);
@@ -9286,16 +9506,16 @@ function _generateReaderStory() {
                     }()
                   });
                 case 1:
-                  res = _context35.v;
+                  res = _context36.v;
                   if (!(res.ok && built)) {
-                    _context35.n = 3;
+                    _context36.n = 3;
                     break;
                   }
                   addReaderStories([built]);
-                  _context35.n = 2;
+                  _context36.n = 2;
                   return syncReaderDoc();
                 case 2:
-                  return _context35.a(2, {
+                  return _context36.a(2, {
                     v: {
                       ok: true,
                       story: built,
@@ -9306,45 +9526,45 @@ function _generateReaderStory() {
                 case 3:
                   lastMsg = res.message || 'Story generation failed';
                   if (!(lastMsg.indexOf(COMPREHENSION_MARK) !== 0)) {
-                    _context35.n = 4;
+                    _context36.n = 4;
                     break;
                   }
-                  return _context35.a(2, {
+                  return _context36.a(2, {
                     v: {
                       ok: false,
                       message: lastMsg
                     }
                   });
                 case 4:
-                  return _context35.a(2);
+                  return _context36.a(2);
               }
             }, _loop0);
           });
           attempt = 1;
         case 1:
           if (!(attempt <= maxAttempts)) {
-            _context36.n = 4;
+            _context37.n = 4;
             break;
           }
-          return _context36.d(_regeneratorValues(_loop0(attempt)), 2);
+          return _context37.d(_regeneratorValues(_loop0(attempt)), 2);
         case 2:
-          _ret5 = _context36.v;
+          _ret5 = _context37.v;
           if (!_ret5) {
-            _context36.n = 3;
+            _context37.n = 3;
             break;
           }
-          return _context36.a(2, _ret5.v);
+          return _context37.a(2, _ret5.v);
         case 3:
           attempt++;
-          _context36.n = 1;
+          _context37.n = 1;
           break;
         case 4:
-          return _context36.a(2, {
+          return _context37.a(2, {
             ok: false,
             message: lastMsg
           });
       }
-    }, _callee33);
+    }, _callee34);
   }));
   return _generateReaderStory.apply(this, arguments);
 } // Re-annotates stories that were lemmatised without pymorphy3 (made in a browser). Called by the GitHub job.
@@ -9352,70 +9572,70 @@ function reannotateReaderStories() {
   return _reannotateReaderStories.apply(this, arguments);
 }
 function _reannotateReaderStories() {
-  _reannotateReaderStories = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee34() {
-    var n, _iterator13, _step13, s, ann, _t28;
-    return _regenerator().w(function (_context37) {
-      while (1) switch (_context37.p = _context37.n) {
+  _reannotateReaderStories = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee35() {
+    var n, _iterator13, _step13, s, ann, _t29;
+    return _regenerator().w(function (_context38) {
+      while (1) switch (_context38.p = _context38.n) {
         case 0:
           if (!(typeof window === 'undefined' || typeof window.__lexiLemmatise !== 'function')) {
-            _context37.n = 1;
+            _context38.n = 1;
             break;
           }
-          return _context37.a(2, 0);
+          return _context38.a(2, 0);
         case 1:
           n = 0;
           _iterator13 = _createForOfIteratorHelper(readerUnread());
-          _context37.p = 2;
+          _context38.p = 2;
           _iterator13.s();
         case 3:
           if ((_step13 = _iterator13.n()).done) {
-            _context37.n = 9;
+            _context38.n = 9;
             break;
           }
           s = _step13.value;
           if (!(s.src === 'pymorphy3')) {
-            _context37.n = 4;
+            _context38.n = 4;
             break;
           }
-          return _context37.a(3, 8);
+          return _context38.a(3, 8);
         case 4:
-          _context37.n = 5;
+          _context38.n = 5;
           return annotateStoryForms(s.s);
         case 5:
-          ann = _context37.v;
+          ann = _context38.v;
           if (!(ann.src !== 'pymorphy3')) {
-            _context37.n = 6;
+            _context38.n = 6;
             break;
           }
-          return _context37.a(3, 8);
+          return _context38.a(3, 8);
         case 6:
           s.f = ann.f;
           s.n = ann.n;
           s.src = 'pymorphy3';
           s.rev = nowIso();
-          _context37.n = 7;
+          _context38.n = 7;
           return glossMissingLemmas(s);
         case 7:
           n++;
         case 8:
-          _context37.n = 3;
+          _context38.n = 3;
           break;
         case 9:
-          _context37.n = 11;
+          _context38.n = 11;
           break;
         case 10:
-          _context37.p = 10;
-          _t28 = _context37.v;
-          _iterator13.e(_t28);
+          _context38.p = 10;
+          _t29 = _context38.v;
+          _iterator13.e(_t29);
         case 11:
-          _context37.p = 11;
+          _context38.p = 11;
           _iterator13.f();
-          return _context37.f(11);
+          return _context38.f(11);
         case 12:
           if (n) touchReaderDoc();
-          return _context37.a(2, n);
+          return _context38.a(2, n);
       }
-    }, _callee34, null, [[2, 10, 11, 12]]);
+    }, _callee35, null, [[2, 10, 11, 12]]);
   }));
   return _reannotateReaderStories.apply(this, arguments);
 } // The GitHub story job's entry point: sync, re-annotate, then top the buffer up to cfg.readerBuffer stories
@@ -9423,7 +9643,7 @@ function refillReaderBuffer() {
   return _refillReaderBuffer.apply(this, arguments);
 }
 function _refillReaderBuffer() {
-  _refillReaderBuffer = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee35() {
+  _refillReaderBuffer = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee36() {
     var opts,
       log,
       fixed,
@@ -9431,51 +9651,51 @@ function _refillReaderBuffer() {
       made,
       maxNew,
       r,
-      _args38 = arguments;
-    return _regenerator().w(function (_context38) {
-      while (1) switch (_context38.n) {
+      _args39 = arguments;
+    return _regenerator().w(function (_context39) {
+      while (1) switch (_context39.n) {
         case 0:
-          opts = _args38.length > 0 && _args38[0] !== undefined ? _args38[0] : {};
+          opts = _args39.length > 0 && _args39[0] !== undefined ? _args39[0] : {};
           log = function log(m) {
             return console.log('[reader]', m);
           };
           if (cloudReady()) {
-            _context38.n = 1;
+            _context39.n = 1;
             break;
           }
-          return _context38.a(2, {
+          return _context39.a(2, {
             ok: false,
             message: 'No sync key: the VAULT_PIN secret did not unlock the vault'
           });
         case 1:
-          _context38.n = 2;
+          _context39.n = 2;
           return waitForSyncIdle();
         case 2:
-          _context38.n = 3;
+          _context39.n = 3;
           return syncWithCloud(true, false);
         case 3:
-          if (_context38.v) {
-            _context38.n = 4;
+          if (_context39.v) {
+            _context39.n = 4;
             break;
           }
-          return _context38.a(2, {
+          return _context39.a(2, {
             ok: false,
             message: 'Could not sync words with the cloud'
           });
         case 4:
-          _context38.n = 5;
+          _context39.n = 5;
           return syncReaderDoc();
         case 5:
-          _context38.n = 6;
+          _context39.n = 6;
           return reannotateReaderStories();
         case 6:
-          fixed = _context38.v;
+          fixed = _context39.v;
           if (!fixed) {
-            _context38.n = 7;
+            _context39.n = 7;
             break;
           }
           log("re-annotated ".concat(fixed, " stories with pymorphy3"));
-          _context38.n = 7;
+          _context39.n = 7;
           return syncReaderDoc();
         case 7:
           want = Math.max(1, Math.min(10, parseInt(cfg.readerBuffer, 10) || 4));
@@ -9483,28 +9703,28 @@ function _refillReaderBuffer() {
           maxNew = Math.max(1, opts.maxNew || want);
         case 8:
           if (!(readerUnread().length < want && made.length < maxNew)) {
-            _context38.n = 13;
+            _context39.n = 13;
             break;
           }
           if (cfg.llmKey) {
-            _context38.n = 9;
+            _context39.n = 9;
             break;
           }
-          return _context38.a(2, {
+          return _context39.a(2, {
             ok: false,
             message: 'No OpenAI key (set OPENAI_API_KEY or VAULT_PIN)'
           });
         case 9:
           log("buffer ".concat(readerUnread().length, "/").concat(want, ": generating..."));
-          _context38.n = 10;
+          _context39.n = 10;
           return generateReaderStory();
         case 10:
-          r = _context38.v;
+          r = _context39.v;
           if (r.ok) {
-            _context38.n = 11;
+            _context39.n = 11;
             break;
           }
-          return _context38.a(2, {
+          return _context39.a(2, {
             ok: false,
             made: made.length,
             message: r.message
@@ -9512,13 +9732,13 @@ function _refillReaderBuffer() {
         case 11:
           made.push(r.message);
           log(r.message);
-          _context38.n = 12;
+          _context39.n = 12;
           return syncWithCloud(true, false);
         case 12:
-          _context38.n = 8;
+          _context39.n = 8;
           break;
         case 13:
-          return _context38.a(2, {
+          return _context39.a(2, {
             ok: true,
             made: made.length,
             ready: readerUnread().length,
@@ -9526,7 +9746,7 @@ function _refillReaderBuffer() {
             stories: made
           });
       }
-    }, _callee35);
+    }, _callee36);
   }));
   return _refillReaderBuffer.apply(this, arguments);
 } // ---- Setup → Reader section -------------------------------------------------------------------------
@@ -9573,21 +9793,21 @@ function syncReaderNow() {
   return _syncReaderNow.apply(this, arguments);
 }
 function _syncReaderNow() {
-  _syncReaderNow = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee36() {
+  _syncReaderNow = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee37() {
     var ok;
-    return _regenerator().w(function (_context39) {
-      while (1) switch (_context39.n) {
+    return _regenerator().w(function (_context40) {
+      while (1) switch (_context40.n) {
         case 0:
-          _context39.n = 1;
+          _context40.n = 1;
           return syncReaderDoc();
         case 1:
-          ok = _context39.v;
+          ok = _context40.v;
           renderReaderBufferStatus();
           showToast(ok ? 'Reader stories synced' : 'Could not sync reader stories (unlock your keys?)');
         case 2:
-          return _context39.a(2);
+          return _context40.a(2);
       }
-    }, _callee36);
+    }, _callee37);
   }));
   return _syncReaderNow.apply(this, arguments);
 }
@@ -9595,27 +9815,27 @@ function checkLemmaIndexNow() {
   return _checkLemmaIndexNow.apply(this, arguments);
 }
 function _checkLemmaIndexNow() {
-  _checkLemmaIndexNow = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee37() {
-    var _t29;
-    return _regenerator().w(function (_context40) {
-      while (1) switch (_context40.p = _context40.n) {
+  _checkLemmaIndexNow = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee38() {
+    var _t30;
+    return _regenerator().w(function (_context41) {
+      while (1) switch (_context41.p = _context41.n) {
         case 0:
-          _context40.p = 0;
-          _context40.n = 1;
+          _context41.p = 0;
+          _context41.n = 1;
           return loadLemmaIndex();
         case 1:
           renderReaderBufferStatus();
           showToast("Lemma index OK: ".concat(lemmaIndexInfo.forms, " forms"));
-          _context40.n = 3;
+          _context41.n = 3;
           break;
         case 2:
-          _context40.p = 2;
-          _t29 = _context40.v;
-          showToast("Lemma index missing: ".concat(_t29.message));
+          _context41.p = 2;
+          _t30 = _context41.v;
+          showToast("Lemma index missing: ".concat(_t30.message));
         case 3:
-          return _context40.a(2);
+          return _context41.a(2);
       }
-    }, _callee37, null, [[0, 2]]);
+    }, _callee38, null, [[0, 2]]);
   }));
   return _checkLemmaIndexNow.apply(this, arguments);
 }
@@ -9623,37 +9843,37 @@ function makeReaderStoryHere() {
   return _makeReaderStoryHere.apply(this, arguments);
 }
 function _makeReaderStoryHere() {
-  _makeReaderStoryHere = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee38() {
+  _makeReaderStoryHere = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee39() {
     var btn, r;
-    return _regenerator().w(function (_context41) {
-      while (1) switch (_context41.p = _context41.n) {
+    return _regenerator().w(function (_context42) {
+      while (1) switch (_context42.p = _context42.n) {
         case 0:
           btn = document.getElementById('readerMakeBtn');
           if (btn) {
             btn.disabled = true;
             btn.textContent = 'Writing a story...';
           }
-          _context41.p = 1;
-          _context41.n = 2;
+          _context42.p = 1;
+          _context42.n = 2;
           return syncReaderDoc();
         case 2:
-          _context41.n = 3;
+          _context42.n = 3;
           return generateReaderStory();
         case 3:
-          r = _context41.v;
+          r = _context42.v;
           showToast(r.ok ? "Added to the reader: ".concat(r.message) : "Not added: ".concat(r.message));
         case 4:
-          _context41.p = 4;
+          _context42.p = 4;
           if (btn) {
             btn.disabled = false;
             btn.textContent = 'Make a Story Now';
           }
           renderReaderBufferStatus();
-          return _context41.f(4);
+          return _context42.f(4);
         case 5:
-          return _context41.a(2);
+          return _context42.a(2);
       }
-    }, _callee38, null, [[1,, 4, 5]]);
+    }, _callee39, null, [[1,, 4, 5]]);
   }));
   return _makeReaderStoryHere.apply(this, arguments);
 }
@@ -9661,20 +9881,20 @@ function askGithubRefill() {
   return _askGithubRefill.apply(this, arguments);
 }
 function _askGithubRefill() {
-  _askGithubRefill = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee39() {
+  _askGithubRefill = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee40() {
     var r;
-    return _regenerator().w(function (_context42) {
-      while (1) switch (_context42.n) {
+    return _regenerator().w(function (_context43) {
+      while (1) switch (_context43.n) {
         case 0:
-          _context42.n = 1;
+          _context43.n = 1;
           return requestStoryRefill(true);
         case 1:
-          r = _context42.v;
+          r = _context43.v;
           showToast(r.message);
         case 2:
-          return _context42.a(2);
+          return _context43.a(2);
       }
-    }, _callee39);
+    }, _callee40);
   }));
   return _askGithubRefill.apply(this, arguments);
 } // ---- js/cover.js ----
@@ -10283,38 +10503,38 @@ function sendEpubBlobToKindle(_x37, _x38, _x39) {
   return _sendEpubBlobToKindle.apply(this, arguments);
 }
 function _sendEpubBlobToKindle() {
-  _sendEpubBlobToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee40(epubBlob, filename, title) {
-    var base64Data, _res, errMsg, j, bodyObj, reqHeaders, res, _t30;
-    return _regenerator().w(function (_context43) {
-      while (1) switch (_context43.p = _context43.n) {
+  _sendEpubBlobToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee41(epubBlob, filename, title) {
+    var base64Data, _res, errMsg, j, bodyObj, reqHeaders, res, _t31;
+    return _regenerator().w(function (_context44) {
+      while (1) switch (_context44.p = _context44.n) {
         case 0:
           if (!(!epubBlob || epubBlob.size < 200)) {
-            _context43.n = 1;
+            _context44.n = 1;
             break;
           }
           throw new Error('Generated EPUB is empty — aborting send');
         case 1:
-          _context43.n = 2;
+          _context44.n = 2;
           return blobToBase64(epubBlob);
         case 2:
-          base64Data = _context43.v;
+          base64Data = _context44.v;
           if (!(!base64Data || base64Data.length < 100)) {
-            _context43.n = 3;
+            _context44.n = 3;
             break;
           }
           throw new Error('Base64 EPUB encoding failed');
         case 3:
           if (!(cfg.kindleRelayMode === 'brevo')) {
-            _context43.n = 11;
+            _context44.n = 11;
             break;
           }
           if (!(!cfg.kindleEmail || !cfg.brevoApiKey || !cfg.brevoSenderEmail)) {
-            _context43.n = 4;
+            _context44.n = 4;
             break;
           }
           throw new Error('Enter @kindle.com email and Brevo API Key in Setup Section 3');
         case 4:
-          _context43.n = 5;
+          _context44.n = 5;
           return fetch('https://api.brevo.com/v3/smtp/email', {
             method: 'POST',
             headers: {
@@ -10339,30 +10559,30 @@ function _sendEpubBlobToKindle() {
             })
           });
         case 5:
-          _res = _context43.v;
+          _res = _context44.v;
           if (_res.ok) {
-            _context43.n = 10;
+            _context44.n = 10;
             break;
           }
           errMsg = "Brevo HTTP ".concat(_res.status);
-          _context43.p = 6;
-          _context43.n = 7;
+          _context44.p = 6;
+          _context44.n = 7;
           return _res.json();
         case 7:
-          j = _context43.v;
+          j = _context44.v;
           if (j && j.message) errMsg += ": ".concat(j.message);
-          _context43.n = 9;
+          _context44.n = 9;
           break;
         case 8:
-          _context43.p = 8;
-          _t30 = _context43.v;
+          _context44.p = 8;
+          _t31 = _context44.v;
         case 9:
           throw new Error(errMsg);
         case 10:
-          return _context43.a(2, true);
+          return _context44.a(2, true);
         case 11:
           if (cfg.kindleWebhookUrl) {
-            _context43.n = 12;
+            _context44.n = 12;
             break;
           }
           throw new Error('Enter your Activepieces Webhook URL in Setup Section 3');
@@ -10374,23 +10594,23 @@ function _sendEpubBlobToKindle() {
           if (cfg.webhookSecret && cfg.webhookSecret.trim()) {
             reqHeaders['X-Lexi-Secret'] = cfg.webhookSecret.trim();
           }
-          _context43.n = 13;
+          _context44.n = 13;
           return fetch(cfg.kindleWebhookUrl, {
             method: 'POST',
             headers: reqHeaders,
             body: JSON.stringify(bodyObj)
           });
         case 13:
-          res = _context43.v;
+          res = _context44.v;
           if (res.ok) {
-            _context43.n = 14;
+            _context44.n = 14;
             break;
           }
           throw new Error("Activepieces Webhook HTTP ".concat(res.status));
         case 14:
-          return _context43.a(2, true);
+          return _context44.a(2, true);
       }
-    }, _callee40, null, [[6, 8]]);
+    }, _callee41, null, [[6, 8]]);
   }));
   return _sendEpubBlobToKindle.apply(this, arguments);
 }
@@ -10398,17 +10618,17 @@ function emailCurrentStoryToKindle() {
   return _emailCurrentStoryToKindle.apply(this, arguments);
 }
 function _emailCurrentStoryToKindle() {
-  _emailCurrentStoryToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee41() {
-    var btn, statusEl, includeGlossary, epubBlob, safeName, dest, _t31;
-    return _regenerator().w(function (_context44) {
-      while (1) switch (_context44.p = _context44.n) {
+  _emailCurrentStoryToKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee42() {
+    var btn, statusEl, includeGlossary, epubBlob, safeName, dest, _t32;
+    return _regenerator().w(function (_context45) {
+      while (1) switch (_context45.p = _context45.n) {
         case 0:
           if (lastGeneratedStory) {
-            _context44.n = 1;
+            _context45.n = 1;
             break;
           }
           showToast('Generate or paste a story first');
-          return _context44.a(2, false);
+          return _context45.a(2, false);
         case 1:
           btn = document.getElementById('emailKindleNowBtn');
           statusEl = document.getElementById('storyDeliveryStatus');
@@ -10416,34 +10636,34 @@ function _emailCurrentStoryToKindle() {
             btn.disabled = true;
             btn.textContent = 'Sending...';
           }
-          _context44.p = 2;
+          _context45.p = 2;
           includeGlossary = document.getElementById('chkIncludeGlossary').checked;
           epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs, lastOffListItems);
           safeName = transliterateToAsciiFilename(lastGeneratedTitle);
-          _context44.n = 3;
+          _context45.n = 3;
           return sendEpubBlobToKindle(epubBlob, safeName, lastGeneratedTitle);
         case 3:
           dest = cfg.kindleEmail || DEFAULT_CFG.kindleEmail;
           if (statusEl) statusEl.textContent = "Emailed ".concat(safeName, " (").concat(Math.round(epubBlob.size / 1024), " KB) to ").concat(dest, " \u2014 arrives in ~1\u20132 mins!");
           showToast("Sent EPUB to ".concat(dest, "!"));
-          return _context44.a(2, true);
+          return _context45.a(2, true);
         case 4:
-          _context44.p = 4;
-          _t31 = _context44.v;
-          if (statusEl) statusEl.textContent = _t31.message || 'Could not email Kindle';
-          showToast(_t31.message || 'Kindle email failed');
-          return _context44.a(2, false);
+          _context45.p = 4;
+          _t32 = _context45.v;
+          if (statusEl) statusEl.textContent = _t32.message || 'Could not email Kindle';
+          showToast(_t32.message || 'Kindle email failed');
+          return _context45.a(2, false);
         case 5:
-          _context44.p = 5;
+          _context45.p = 5;
           if (btn) {
             btn.disabled = false;
             btn.textContent = 'Email Kindle';
           }
-          return _context44.f(5);
+          return _context45.f(5);
         case 6:
-          return _context44.a(2);
+          return _context45.a(2);
       }
-    }, _callee41, null, [[2, 4, 5, 6]]);
+    }, _callee42, null, [[2, 4, 5, 6]]);
   }));
   return _emailCurrentStoryToKindle.apply(this, arguments);
 }
@@ -10451,21 +10671,21 @@ function sendTestKindleEmail() {
   return _sendTestKindleEmail.apply(this, arguments);
 }
 function _sendTestKindleEmail() {
-  _sendTestKindleEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee42() {
-    var testWords, testKnown, testStory, blob, dest, _t32;
-    return _regenerator().w(function (_context45) {
-      while (1) switch (_context45.p = _context45.n) {
+  _sendTestKindleEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee43() {
+    var testWords, testKnown, testStory, blob, dest, _t33;
+    return _regenerator().w(function (_context46) {
+      while (1) switch (_context46.p = _context46.n) {
         case 0:
-          _context45.n = 1;
+          _context46.n = 1;
           return saveLlmSettings();
         case 1:
           if (hasKindleEmailConfigured()) {
-            _context45.n = 2;
+            _context46.n = 2;
             break;
           }
-          return _context45.a(2, showToast('Check your Activepieces Webhook URL in Setup Section 3'));
+          return _context46.a(2, showToast('Check your Activepieces Webhook URL in Setup Section 3'));
         case 2:
-          _context45.p = 2;
+          _context46.p = 2;
           testWords = [{
             word: 'утро',
             pos: 'noun',
@@ -10495,21 +10715,21 @@ function _sendTestKindleEmail() {
           }];
           testStory = ['Это [[утро]] тихое и светлое.', 'EN: This morning is quiet and bright.', 'GR: "утро" is neuter nominative singular, so both adjectives take neuter "-ое" endings.', '', 'Я иду из дома по новой [[дороге]] в город и [[думаю]] о дне.', 'EN: I walk from home along the new road into the city and think about the day.', 'GR: "по новой дороге" uses dative singular after "по"; "о дне" uses prepositional case after "о".'].join('\n');
           blob = buildEpubBlob('Утренняя дорога (Test)', testStory, testWords, true, testKnown);
-          _context45.n = 3;
+          _context46.n = 3;
           return sendEpubBlobToKindle(blob, 'leximeter-test.epub', 'LexiMeter Test Delivery');
         case 3:
           dest = cfg.kindleEmail || DEFAULT_CFG.kindleEmail;
           showToast("Test EPUB (".concat(Math.round(blob.size / 1024), " KB) sent to ").concat(dest, "!"));
-          _context45.n = 5;
+          _context46.n = 5;
           break;
         case 4:
-          _context45.p = 4;
-          _t32 = _context45.v;
-          showToast(_t32.message || 'Test email failed');
+          _context46.p = 4;
+          _t33 = _context46.v;
+          showToast(_t33.message || 'Test email failed');
         case 5:
-          return _context45.a(2);
+          return _context46.a(2);
       }
-    }, _callee42, null, [[2, 4]]);
+    }, _callee43, null, [[2, 4]]);
   }));
   return _sendTestKindleEmail.apply(this, arguments);
 }
@@ -10517,7 +10737,7 @@ function shareOrDownloadKindle() {
   return _shareOrDownloadKindle.apply(this, arguments);
 }
 function _shareOrDownloadKindle() {
-  _shareOrDownloadKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee43() {
+  _shareOrDownloadKindle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee44() {
     var mode,
       includeGlossary,
       epubBlob,
@@ -10525,36 +10745,36 @@ function _shareOrDownloadKindle() {
       file,
       url,
       a,
-      _args46 = arguments,
-      _t33;
-    return _regenerator().w(function (_context46) {
-      while (1) switch (_context46.p = _context46.n) {
+      _args47 = arguments,
+      _t34;
+    return _regenerator().w(function (_context47) {
+      while (1) switch (_context47.p = _context47.n) {
         case 0:
-          mode = _args46.length > 0 && _args46[0] !== undefined ? _args46[0] : 'share';
+          mode = _args47.length > 0 && _args47[0] !== undefined ? _args47[0] : 'share';
           if (lastGeneratedStory) {
-            _context46.n = 1;
+            _context47.n = 1;
             break;
           }
-          return _context46.a(2, showToast('Generate or paste a story first'));
+          return _context47.a(2, showToast('Generate or paste a story first'));
         case 1:
           includeGlossary = document.getElementById('chkIncludeGlossary').checked;
           epubBlob = buildEpubBlob(lastGeneratedTitle, lastGeneratedStory, lastGeneratedLearningObjs, includeGlossary, lastGeneratedKnownObjs, lastOffListItems);
           safeName = transliterateToAsciiFilename(lastGeneratedTitle);
           if (!(mode === 'share' && typeof File !== 'undefined' && navigator.canShare)) {
-            _context46.n = 6;
+            _context47.n = 6;
             break;
           }
-          _context46.p = 2;
+          _context47.p = 2;
           file = new File([epubBlob], safeName, {
             type: 'application/epub+zip'
           });
           if (!navigator.canShare({
             files: [file]
           })) {
-            _context46.n = 4;
+            _context47.n = 4;
             break;
           }
-          _context46.n = 3;
+          _context47.n = 3;
           return navigator.share({
             title: lastGeneratedTitle,
             text: 'Send to Kindle',
@@ -10562,18 +10782,18 @@ function _shareOrDownloadKindle() {
           });
         case 3:
           document.getElementById('storyDeliveryStatus').textContent = 'EPUB shared — pick Kindle in your Share Sheet!';
-          return _context46.a(2);
+          return _context47.a(2);
         case 4:
-          _context46.n = 6;
+          _context47.n = 6;
           break;
         case 5:
-          _context46.p = 5;
-          _t33 = _context46.v;
-          if (!(_t33 && _t33.name === 'AbortError')) {
-            _context46.n = 6;
+          _context47.p = 5;
+          _t34 = _context47.v;
+          if (!(_t34 && _t34.name === 'AbortError')) {
+            _context47.n = 6;
             break;
           }
-          return _context46.a(2);
+          return _context47.a(2);
         case 6:
           url = URL.createObjectURL(epubBlob);
           a = document.createElement('a');
@@ -10586,9 +10806,9 @@ function _shareOrDownloadKindle() {
           document.getElementById('storyDeliveryStatus').textContent = "Downloaded ".concat(safeName, " \u2014 upload at amazon.com/sendtokindle");
           showToast('EPUB with lock screen cover downloaded');
         case 7:
-          return _context46.a(2);
+          return _context47.a(2);
       }
-    }, _callee43, null, [[2, 5]]);
+    }, _callee44, null, [[2, 5]]);
   }));
   return _shareOrDownloadKindle.apply(this, arguments);
 } // ---- js/words.js ----
@@ -11399,10 +11619,10 @@ function saveCoreRulesInner() {
   return _saveCoreRulesInner.apply(this, arguments);
 }
 function _saveCoreRulesInner() {
-  _saveCoreRulesInner = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee44() {
+  _saveCoreRulesInner = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee45() {
     var today, autoGraduated;
-    return _regenerator().w(function (_context47) {
-      while (1) switch (_context47.n) {
+    return _regenerator().w(function (_context48) {
+      while (1) switch (_context48.n) {
         case 0:
           cfg.language = document.getElementById('cfgLang').value.trim() || 'Russian';
           cfg.learningCap = Math.max(1, parseInt(document.getElementById('cfgCap').value, 10) || 10);
@@ -11425,15 +11645,15 @@ function _saveCoreRulesInner() {
           renderAllViews();
           showToast(autoGraduated ? "Rules saved (".concat(autoGraduated, " word(s) graduated!)") : 'Rules saved');
           if (!cloudReady()) {
-            _context47.n = 1;
+            _context48.n = 1;
             break;
           }
-          _context47.n = 1;
+          _context48.n = 1;
           return syncWithCloud(true, false);
         case 1:
-          return _context47.a(2);
+          return _context48.a(2);
       }
-    }, _callee44);
+    }, _callee45);
   }));
   return _saveCoreRulesInner.apply(this, arguments);
 }
@@ -11441,9 +11661,9 @@ function saveLlmSettings() {
   return _saveLlmSettings.apply(this, arguments);
 }
 function _saveLlmSettings() {
-  _saveLlmSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee45() {
-    return _regenerator().w(function (_context48) {
-      while (1) switch (_context48.n) {
+  _saveLlmSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee46() {
+    return _regenerator().w(function (_context49) {
+      while (1) switch (_context49.n) {
         case 0:
           cfg.llmUrl = document.getElementById('cfgLlmUrl').value.trim() || DEFAULT_CFG.llmUrl;
           cfg.llmModel = document.getElementById('cfgLlmModel').value.trim() || DEFAULT_CFG.llmModel;
@@ -11459,9 +11679,9 @@ function _saveLlmSettings() {
           updateLlmPill();
           showToast('AI settings saved');
         case 1:
-          return _context48.a(2);
+          return _context49.a(2);
       }
-    }, _callee45);
+    }, _callee46);
   }));
   return _saveLlmSettings.apply(this, arguments);
 }
@@ -11469,28 +11689,28 @@ function saveCloudSettings() {
   return _saveCloudSettings.apply(this, arguments);
 }
 function _saveCloudSettings() {
-  _saveCloudSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee46() {
-    return _regenerator().w(function (_context49) {
-      while (1) switch (_context49.n) {
+  _saveCloudSettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee47() {
+    return _regenerator().w(function (_context50) {
+      while (1) switch (_context50.n) {
         case 0:
           cfg.gistToken = document.getElementById('cfgGistToken').value.trim();
           updatePromptSyncPill();
           saveLocal(false);
           if (!cloudReady()) {
-            _context49.n = 2;
+            _context50.n = 2;
             break;
           }
-          _context49.n = 1;
+          _context50.n = 1;
           return syncWithCloud(false, false);
         case 1:
-          _context49.n = 3;
+          _context50.n = 3;
           break;
         case 2:
           showToast('Sync key cleared: cloud sync is off on this device');
         case 3:
-          return _context49.a(2);
+          return _context50.a(2);
       }
-    }, _callee46);
+    }, _callee47);
   }));
   return _saveCloudSettings.apply(this, arguments);
 } // ---- Vocab limit: only the top N words of the sheet are in play -----------------------------
@@ -11512,10 +11732,10 @@ function saveVocabLimit(_x40) {
   return _saveVocabLimit.apply(this, arguments);
 }
 function _saveVocabLimit() {
-  _saveVocabLimit = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee47(preset) {
+  _saveVocabLimit = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee48(preset) {
     var inp;
-    return _regenerator().w(function (_context50) {
-      while (1) switch (_context50.n) {
+    return _regenerator().w(function (_context51) {
+      while (1) switch (_context51.n) {
         case 0:
           inp = document.getElementById('cfgVocabLimit');
           if (preset !== undefined) inp.value = preset || '';
@@ -11529,15 +11749,15 @@ function _saveVocabLimit() {
           renderVocabLimitInfo();
           showToast(cfg.vocabLimit ? "Vocab limited to the top ".concat(cfg.vocabLimit.toLocaleString(), " words") : 'Vocab limit off: all words in play');
           if (!cloudReady()) {
-            _context50.n = 1;
+            _context51.n = 1;
             break;
           }
-          _context50.n = 1;
+          _context51.n = 1;
           return syncWithCloud(true, false);
         case 1:
-          return _context50.a(2);
+          return _context51.a(2);
       }
-    }, _callee47);
+    }, _callee48);
   }));
   return _saveVocabLimit.apply(this, arguments);
 }
@@ -11949,9 +12169,9 @@ function saveDailySettings() {
   return _saveDailySettings.apply(this, arguments);
 }
 function _saveDailySettings() {
-  _saveDailySettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee48() {
-    return _regenerator().w(function (_context51) {
-      while (1) switch (_context51.n) {
+  _saveDailySettings = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee49() {
+    return _regenerator().w(function (_context52) {
+      while (1) switch (_context52.n) {
         case 0:
           cfg.dailyEnabled = document.getElementById('cfgDailyEnabled').checked;
           cfg.dailyTime = document.getElementById('cfgDailyTime').value || '07:30';
@@ -11964,17 +12184,17 @@ function _saveDailySettings() {
           renderDailyStatus();
           showToast(cfg.dailyEnabled ? "Daily delivery set for ".concat(cfg.dailyTime) : 'Daily delivery switched off');
           if (!cloudReady()) {
-            _context51.n = 1;
+            _context52.n = 1;
             break;
           }
-          _context51.n = 1;
+          _context52.n = 1;
           return syncWithCloud(true, false);
         case 1:
           checkDailyDelivery();
         case 2:
-          return _context51.a(2);
+          return _context52.a(2);
       }
-    }, _callee48);
+    }, _callee49);
   }));
   return _saveDailySettings.apply(this, arguments);
 }
@@ -11982,31 +12202,31 @@ function waitForSyncIdle() {
   return _waitForSyncIdle.apply(this, arguments);
 }
 function _waitForSyncIdle() {
-  _waitForSyncIdle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee49() {
+  _waitForSyncIdle = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee50() {
     var maxMs,
       t0,
-      _args52 = arguments;
-    return _regenerator().w(function (_context52) {
-      while (1) switch (_context52.n) {
+      _args53 = arguments;
+    return _regenerator().w(function (_context53) {
+      while (1) switch (_context53.n) {
         case 0:
-          maxMs = _args52.length > 0 && _args52[0] !== undefined ? _args52[0] : 90000;
+          maxMs = _args53.length > 0 && _args53[0] !== undefined ? _args53[0] : 90000;
           t0 = Date.now();
         case 1:
           if (!(isSyncing && Date.now() - t0 < maxMs)) {
-            _context52.n = 3;
+            _context53.n = 3;
             break;
           }
-          _context52.n = 2;
+          _context53.n = 2;
           return new Promise(function (r) {
             return setTimeout(r, 250);
           });
         case 2:
-          _context52.n = 1;
+          _context53.n = 1;
           break;
         case 3:
-          return _context52.a(2);
+          return _context53.a(2);
       }
-    }, _callee49);
+    }, _callee50);
   }));
   return _waitForSyncIdle.apply(this, arguments);
 }
@@ -12014,25 +12234,25 @@ function syncForDaily() {
   return _syncForDaily.apply(this, arguments);
 }
 function _syncForDaily() {
-  _syncForDaily = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee50() {
-    return _regenerator().w(function (_context53) {
-      while (1) switch (_context53.n) {
+  _syncForDaily = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee51() {
+    return _regenerator().w(function (_context54) {
+      while (1) switch (_context54.n) {
         case 0:
           if (cloudReady()) {
-            _context53.n = 1;
+            _context54.n = 1;
             break;
           }
-          return _context53.a(2, true);
+          return _context54.a(2, true);
         case 1:
-          _context53.n = 2;
+          _context54.n = 2;
           return waitForSyncIdle();
         case 2:
-          _context53.n = 3;
+          _context54.n = 3;
           return syncWithCloud(true, false);
         case 3:
-          return _context53.a(2, _context53.v);
+          return _context54.a(2, _context54.v);
       }
-    }, _callee50);
+    }, _callee51);
   }));
   return _syncForDaily.apply(this, arguments);
 }
@@ -12040,7 +12260,7 @@ function runDailyDelivery() {
   return _runDailyDelivery.apply(this, arguments);
 }
 function _runDailyDelivery() {
-  _runDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee51() {
+  _runDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee52() {
     var opts,
       today,
       hasGist,
@@ -12050,20 +12270,20 @@ function _runDailyDelivery() {
       res,
       stamp,
       msg,
-      _args54 = arguments,
-      _t34,
+      _args55 = arguments,
       _t35,
       _t36,
-      _t37;
-    return _regenerator().w(function (_context54) {
-      while (1) switch (_context54.p = _context54.n) {
+      _t37,
+      _t38;
+    return _regenerator().w(function (_context55) {
+      while (1) switch (_context55.p = _context55.n) {
         case 0:
-          opts = _args54.length > 0 && _args54[0] !== undefined ? _args54[0] : {};
+          opts = _args55.length > 0 && _args55[0] !== undefined ? _args55[0] : {};
           if (!(dailyRunning || isGenerating)) {
-            _context54.n = 1;
+            _context55.n = 1;
             break;
           }
-          return _context54.a(2, {
+          return _context55.a(2, {
             ok: false,
             busy: true,
             message: 'Busy: a story is already being generated'
@@ -12077,59 +12297,59 @@ function _runDailyDelivery() {
           log = function log(m) {
             if (opts.headless) console.log('[daily]', m);
           };
-          _context54.p = 2;
+          _context55.p = 2;
           if (!(opts.headless && !hasGist)) {
-            _context54.n = 3;
+            _context55.n = 3;
             break;
           }
           throw new Error('Headless run needs the sync key: set the VAULT_PIN secret');
         case 3:
           log('Syncing with the cloud...');
-          _t34 = hasGist;
-          if (!_t34) {
-            _context54.n = 5;
+          _t35 = hasGist;
+          if (!_t35) {
+            _context55.n = 5;
             break;
           }
-          _context54.n = 4;
+          _context55.n = 4;
           return syncForDaily();
         case 4:
-          _t34 = !_context54.v;
+          _t35 = !_context55.v;
         case 5:
-          if (!_t34) {
-            _context54.n = 6;
+          if (!_t35) {
+            _context55.n = 6;
             break;
           }
           throw new Error('Could not sync with the cloud (needed to prevent double delivery)');
         case 6:
           log("Words loaded: ".concat(activeWords().length));
           if (!(opts.headless && !cfg.dailyEnabled && !opts.force)) {
-            _context54.n = 7;
+            _context55.n = 7;
             break;
           }
-          return _context54.a(2, {
+          return _context55.a(2, {
             ok: true,
             skipped: true,
             message: 'Daily delivery is switched off in the app'
           });
         case 7:
           if (!(!opts.force && cfg.dailyLastDate === today)) {
-            _context54.n = 8;
+            _context55.n = 8;
             break;
           }
-          return _context54.a(2, {
+          return _context55.a(2, {
             ok: true,
             skipped: true,
             message: "Already delivered today (".concat(today, ")")
           });
         case 8:
           if (cfg.llmKey) {
-            _context54.n = 9;
+            _context55.n = 9;
             break;
           }
           throw new Error('No LLM API key configured');
         case 9:
           if (hasKindleEmailConfigured()) {
-            _context54.n = 10;
+            _context55.n = 10;
             break;
           }
           throw new Error('Kindle delivery (webhook / Brevo) is not configured');
@@ -12140,25 +12360,25 @@ function _runDailyDelivery() {
           cfg.dailyLastResult = "".concat(today, ": generating...");
           claimed = true;
           saveLocal(true);
-          _context54.n = 11;
+          _context55.n = 11;
           return syncForDaily();
         case 11:
           log('Generating story...');
-          _context54.n = 12;
+          _context55.n = 12;
           return generateStoryDirect(false, {
             forceEmail: true,
             source: 'daily'
           });
         case 12:
-          res = _context54.v;
+          res = _context55.v;
           if (res.ok) {
-            _context54.n = 13;
+            _context55.n = 13;
             break;
           }
           throw new Error(res.message || 'Story generation failed');
         case 13:
           if (res.emailed) {
-            _context54.n = 14;
+            _context55.n = 14;
             break;
           }
           throw new Error("Story generated but Kindle email failed: ".concat(res.message || ''));
@@ -12168,31 +12388,31 @@ function _runDailyDelivery() {
           cfg.dailyUpdatedAt = nowIso();
           saveLocal(true);
           log('Pushing tallies to the cloud...');
-          _t35 = hasGist;
-          if (!_t35) {
-            _context54.n = 16;
+          _t36 = hasGist;
+          if (!_t36) {
+            _context55.n = 16;
             break;
           }
-          _context54.n = 15;
+          _context55.n = 15;
           return syncForDaily();
         case 15:
-          _t35 = !_context54.v;
+          _t36 = !_context55.v;
         case 16:
-          if (!_t35) {
-            _context54.n = 17;
+          if (!_t36) {
+            _context55.n = 17;
             break;
           }
           throw new Error('Story sent, but the final cloud sync failed (stats are saved on this device)');
         case 17:
           showToast('Daily story delivered to Kindle');
-          return _context54.a(2, {
+          return _context55.a(2, {
             ok: true,
             message: cfg.dailyLastResult
           });
         case 18:
-          _context54.p = 18;
-          _t36 = _context54.v;
-          msg = _t36 && _t36.message || String(_t36);
+          _context55.p = 18;
+          _t37 = _context55.v;
+          msg = _t37 && _t37.message || String(_t37);
           if (claimed && cfg.dailyLastResult.endsWith('generating...')) {
             cfg.dailyLastDate = prevDate === today ? '' : prevDate; // release the claim so it can retry
           }
@@ -12200,33 +12420,33 @@ function _runDailyDelivery() {
           if (claimed) cfg.dailyUpdatedAt = nowIso();
           saveLocal(claimed);
           if (!(claimed && hasGist)) {
-            _context54.n = 22;
+            _context55.n = 22;
             break;
           }
-          _context54.p = 19;
-          _context54.n = 20;
+          _context55.p = 19;
+          _context55.n = 20;
           return syncForDaily();
         case 20:
-          _context54.n = 22;
+          _context55.n = 22;
           break;
         case 21:
-          _context54.p = 21;
-          _t37 = _context54.v;
+          _context55.p = 21;
+          _t38 = _context55.v;
         case 22:
           showToast("Daily delivery failed: ".concat(msg));
-          return _context54.a(2, {
+          return _context55.a(2, {
             ok: false,
             message: msg
           });
         case 23:
-          _context54.p = 23;
+          _context55.p = 23;
           dailyRunning = false;
           renderDailyStatus();
-          return _context54.f(23);
+          return _context55.f(23);
         case 24:
-          return _context54.a(2);
+          return _context55.a(2);
       }
-    }, _callee51, null, [[19, 21], [2, 18, 23, 24]]);
+    }, _callee52, null, [[19, 21], [2, 18, 23, 24]]);
   }));
   return _runDailyDelivery.apply(this, arguments);
 }
@@ -12234,31 +12454,31 @@ function runDailyNowManual() {
   return _runDailyNowManual.apply(this, arguments);
 }
 function _runDailyNowManual() {
-  _runDailyNowManual = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee52() {
+  _runDailyNowManual = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee53() {
     var btn, res;
-    return _regenerator().w(function (_context55) {
-      while (1) switch (_context55.n) {
+    return _regenerator().w(function (_context56) {
+      while (1) switch (_context56.n) {
         case 0:
           btn = document.getElementById('dailyRunNowBtn');
           if (btn) {
             btn.disabled = true;
             btn.textContent = 'Running...';
           }
-          _context55.n = 1;
+          _context56.n = 1;
           return runDailyDelivery({
             force: true
           });
         case 1:
-          res = _context55.v;
+          res = _context56.v;
           if (btn) {
             btn.disabled = false;
             btn.textContent = 'Run Daily Delivery Now';
           }
           if (res.ok) showToast(res.message || 'Delivered');
         case 2:
-          return _context55.a(2);
+          return _context56.a(2);
       }
-    }, _callee52);
+    }, _callee53);
   }));
   return _runDailyNowManual.apply(this, arguments);
 }
@@ -12266,39 +12486,39 @@ function checkDailyDelivery() {
   return _checkDailyDelivery.apply(this, arguments);
 }
 function _checkDailyDelivery() {
-  _checkDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee53() {
+  _checkDailyDelivery = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee54() {
     var res;
-    return _regenerator().w(function (_context56) {
-      while (1) switch (_context56.n) {
+    return _regenerator().w(function (_context57) {
+      while (1) switch (_context57.n) {
         case 0:
           renderDailyStatus();
           if (!(typeof window !== 'undefined' && window.__LEXI_HEADLESS)) {
-            _context56.n = 1;
+            _context57.n = 1;
             break;
           }
-          return _context56.a(2);
+          return _context57.a(2);
         case 1:
           if (!(dailyRunning || isGenerating || Date.now() < dailyRetryAfter)) {
-            _context56.n = 2;
+            _context57.n = 2;
             break;
           }
-          return _context56.a(2);
+          return _context57.a(2);
         case 2:
           if (isDailyDueNow()) {
-            _context56.n = 3;
+            _context57.n = 3;
             break;
           }
-          return _context56.a(2);
+          return _context57.a(2);
         case 3:
-          _context56.n = 4;
+          _context57.n = 4;
           return runDailyDelivery({});
         case 4:
-          res = _context56.v;
+          res = _context57.v;
           if (!res.ok) dailyRetryAfter = Date.now() + (res.busy ? 2 : 15) * 60000;
         case 5:
-          return _context56.a(2);
+          return _context57.a(2);
       }
-    }, _callee53);
+    }, _callee54);
   }));
   return _checkDailyDelivery.apply(this, arguments);
 } // Clock in the delivery time zone (the one saved with the schedule), whatever zone this browser runs in
@@ -12331,31 +12551,31 @@ function dailyScheduleCheck() {
   return _dailyScheduleCheck.apply(this, arguments);
 }
 function _dailyScheduleCheck() {
-  _dailyScheduleCheck = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee54() {
+  _dailyScheduleCheck = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee55() {
     var timeZone, now, _parseDailyTime5, _parseDailyTime6, h, m, due;
-    return _regenerator().w(function (_context57) {
-      while (1) switch (_context57.n) {
+    return _regenerator().w(function (_context58) {
+      while (1) switch (_context58.n) {
         case 0:
           if (cloudReady()) {
-            _context57.n = 1;
+            _context58.n = 1;
             break;
           }
-          return _context57.a(2, {
+          return _context58.a(2, {
             ok: false,
             message: 'No sync key: the VAULT_PIN secret did not unlock the vault'
           });
         case 1:
-          _context57.n = 2;
+          _context58.n = 2;
           return waitForSyncIdle();
         case 2:
-          _context57.n = 3;
+          _context58.n = 3;
           return syncWithCloud(true, false);
         case 3:
-          if (_context57.v) {
-            _context57.n = 4;
+          if (_context58.v) {
+            _context58.n = 4;
             break;
           }
-          return _context57.a(2, {
+          return _context58.a(2, {
             ok: false,
             message: 'Could not sync with the cloud'
           });
@@ -12364,7 +12584,7 @@ function _dailyScheduleCheck() {
           now = zonedNow(timeZone);
           _parseDailyTime5 = parseDailyTime(), _parseDailyTime6 = _slicedToArray(_parseDailyTime5, 2), h = _parseDailyTime6[0], m = _parseDailyTime6[1];
           due = !!(cfg.dailyEnabled && now && cfg.dailyLastDate !== now.date && now.min >= h * 60 + m);
-          return _context57.a(2, {
+          return _context58.a(2, {
             ok: true,
             due: due,
             timeZone: timeZone,
@@ -12374,7 +12594,7 @@ function _dailyScheduleCheck() {
             today: now && now.date
           });
       }
-    }, _callee54);
+    }, _callee55);
   }));
   return _dailyScheduleCheck.apply(this, arguments);
 } // ---- js/boot.js ----

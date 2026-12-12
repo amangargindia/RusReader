@@ -236,6 +236,8 @@ function mergeRemoteData(remoteParsed, skipWords = false) {
     shouldPush = true;
   }
 
+  if (mergeKindleApplied(remoteParsed.kindleApplied)) shouldPush = true;
+
   if (remoteParsed.rules && typeof remoteParsed.rules === 'object') {
     if (mergeRemoteRules(remoteParsed)) shouldPush = true;
   } else {
@@ -281,8 +283,103 @@ function buildDataPayload() {
     wordCount: words.filter(w => !w.deleted).length,
     activity: activityLog,
     forms: formJudgements,
+    kindleApplied: { ...kindleApplied() },
     packed: packWords(words)
   };
+}
+
+// ---- Kindle outbox ("kobox" doc) ------------------------------------------------------------------------------
+// The KOReader plugin (kindle/rusreader.koplugin) never rewrites your word list. It appends events to its own doc:
+//   { v: 1, ev: [{ id, at, k: 's' (status) | 'f' (not this word) | 'd' (story finished), l: lemma, to, m, f, sid }] }
+// Every sync here applies the ones not applied yet and records their ids in the data doc (kindleApplied), so each
+// event is applied once, by whichever device syncs first (the GitHub story job included).
+const STORAGE_KOBOX_APPLIED = 'leximeter_kobox_applied_v1';
+const KOBOX_APPLIED_KEEP_DAYS = 120;
+let koboxApplied = null;
+
+function kindleApplied() {
+  if (!koboxApplied) {
+    try { koboxApplied = JSON.parse(safeGet(STORAGE_KOBOX_APPLIED) || '{}') || {}; } catch (_) { koboxApplied = {}; }
+    if (typeof koboxApplied !== 'object' || Array.isArray(koboxApplied)) koboxApplied = {};
+  }
+  return koboxApplied;
+}
+
+function saveKindleApplied() {
+  const cutoff = new Date(Date.now() - KOBOX_APPLIED_KEEP_DAYS * 86400000).toISOString();
+  const a = kindleApplied();
+  Object.keys(a).forEach(id => { if (!a[id] || String(a[id]) < cutoff) delete a[id]; });
+  safeSet(STORAGE_KOBOX_APPLIED, JSON.stringify(a));
+}
+
+// Union with the cloud copy. Returns true if this device knows ids the cloud does not.
+function mergeKindleApplied(remote) {
+  const a = kindleApplied();
+  let localMore = false;
+  if (remote && typeof remote === 'object') {
+    Object.keys(remote).forEach(id => { if (remote[id] && !a[id]) a[id] = String(remote[id]); });
+    Object.keys(a).forEach(id => { if (!remote[id]) localMore = true; });
+  } else if (Object.keys(a).length) {
+    localMore = true;
+  }
+  saveKindleApplied();
+  return localMore;
+}
+
+async function fetchKindleBox() {
+  try {
+    const r = await cloudRequest('GET', 'kobox');
+    const ev = r && r.content && r.content.ev;
+    return Array.isArray(ev) ? ev : [];
+  } catch (err) {
+    console.log('[kobox] not read:', err && err.message);
+    return [];
+  }
+}
+
+// Applies Kindle events that no device has applied yet. Returns { words: n, reader: n }.
+function applyKindleBox(events) {
+  const res = { words: 0, reader: 0 };
+  const applied = kindleApplied();
+  const list = (events || []).filter(e => e && typeof e === 'object' && e.id && e.at && !applied[e.id])
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  list.forEach(e => {
+    const at = String(e.at);
+    if (e.k === 's' && e.l && ['new', 'learning', 'known', 'ignored'].indexOf(e.to) >= 0) {
+      const w = wordForLemma(e.l);
+      // A status you changed on another device on a later day, after the Kindle event, wins over it
+      const laterHere = w && w.statusAt && w.statusAt > at.slice(0, 10) && (Date.parse(w.updatedAt || '') || 0) > (Date.parse(at) || 0);
+      if (!laterHere) {
+        const before = w ? readerStatusOfWord(w) : 'new';
+        setLemmaStatus(e.l, e.to, String(e.m || ''), 'kindle');
+        if (before !== e.to) res.words++;
+      }
+    } else if (e.k === 'f' && e.f && e.l && typeof readerDoc !== 'undefined') {
+      const f = normForm(e.f);
+      const cur = readerDoc.fix[f];
+      if (!cur || (cur.t || '') < at) {
+        readerDoc.fix = Object.assign({}, readerDoc.fix);
+        readerDoc.fix[f] = { l: normForm(e.l), t: at };
+        res.reader++;
+      }
+    } else if (e.k === 'd' && e.sid && typeof readerDoc !== 'undefined') {
+      if (!readerDoc.done[e.sid]) {
+        readerDoc.done[e.sid] = at;
+        res.reader++;
+      }
+    }
+    applied[e.id] = at;
+  });
+  if (list.length) {
+    saveKindleApplied();
+    if (res.reader) {
+      pruneReaderDoc(readerDoc);
+      touchReaderDoc();
+    }
+    console.log(`[kobox] applied ${list.length} Kindle events (${res.words} word statuses, ${res.reader} story changes)`);
+  }
+  res.count = list.length;
+  return res;
 }
 
 async function syncWithCloud(silent = false, forceReplaceRemote = false) {
@@ -298,6 +395,8 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
 
   try {
     let shouldPushData = false;
+    let kindleEvents = null;
+    let kindleReader = 0;
     for (let attempt = 1; ; attempt++) {
       shouldPushData = forceReplaceRemote || hasUnsyncedCloud;
       const remoteParsed = await fetchRemoteData();
@@ -317,6 +416,10 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
       } else if (!forceReplaceRemote) {
         if (mergeRemoteData(remoteParsed)) shouldPushData = true;
       }
+      if (kindleEvents === null) kindleEvents = await fetchKindleBox();
+      const kb = applyKindleBox(kindleEvents);
+      if (kb.count) shouldPushData = true;
+      kindleReader += kb.reader;
       if (!shouldPushData) break;
       try {
         await pushRemoteData(buildDataPayload());
@@ -331,6 +434,7 @@ async function syncWithCloud(silent = false, forceReplaceRemote = false) {
     if (!(typeof window !== 'undefined' && window.__LEXI_READER)) await syncPromptCloud(true);
     await flushStoryOutbox();
     await flushEventOutbox();
+    if (kindleReader && typeof syncReaderDoc === 'function') await syncReaderDoc();
 
     hasUnsyncedCloud = false;
     saveLocal(false);

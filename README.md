@@ -7,7 +7,7 @@ A Russian reading app built on comprehensible input, LingQ-style: **open it and 
 
 ## Kindle plugin (KOReader)
 
-A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.1 is a test build with a working cloud update button.
+A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.2 is the reader: tap or long press a word for its meaning and status, untapped words become known when you turn the page, PIN unlock, sync through its own outbox (`kobox`), cloud update button.
 
 ## Setup: GitHub secrets and Actions (do this once)
 

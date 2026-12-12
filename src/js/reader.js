@@ -61,62 +61,6 @@ function statusClass(st) {
   return st === 'new' ? 'w wn' : st === 'learning' ? 'w wl' : st === 'ignored' ? 'w wi' : 'w';
 }
 
-// Words you tap while reading jump the Do Not Know queue: they are the ones your next stories should teach
-function frontOfQueueIso() {
-  let min = '';
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (w && !w.deleted && w.status === 'dont_know' && w.queuedAt && (!min || w.queuedAt < min)) min = w.queuedAt;
-  }
-  const t = min ? Date.parse(min) - 1000 : Date.now();
-  return new Date(isFinite(t) ? t : Date.now()).toISOString();
-}
-
-// Sets a dictionary word to a reader status (new | learning | known | ignored). A word that is not in your list
-// yet is added as a custom word (with the story's meaning). Logged like any other status change (via 'reader').
-function setLemmaStatus(lemma, target, meaningHint) {
-  return withEventVia('reader', () => {
-    let w = wordForLemma(lemma);
-    const today = todayStr();
-    if (!w) {
-      if (target === 'new') return null;   // not in your list already means new
-      w = normalizeWord({ id: genWordId(), word: normForm(lemma), meaning: meaningHint || '', source: 'custom', status: 'new', createdAt: today, updatedAt: nowIso() });
-      words.push(w);
-      invalidateLexIndex();
-      statusShadow.set(w.id, 'new');
-      logWordEvent(w, 'add', { to: target, detail: { source: 'reader' } });
-      bumpActivity('added');
-    }
-    if (readerStatusOfWord(w) === target) return w;
-    const prev = w.status;
-    if (target === 'known') {
-      w.status = 'known';
-      w.reps = Math.max(w.reps || 0, cfg.gradReps);
-      w.interval = Math.max(w.interval || 0, 7);
-      w.nextReview = addDays(today, w.interval);
-      w.lastReviewed = today;
-      w.graduatedAt = w.graduatedAt || today;
-      w.queuedAt = '';
-      if (prev === 'learning' && w.learningStartedAt) stampGraduation(w, today);
-      touchWord(w);
-    } else if (target === 'learning') {
-      w.queuedAt = frontOfQueueIso();
-      queueAsDontKnow(w);
-    } else {
-      w.status = target === 'ignored' ? 'ignored' : 'new';
-      w.reps = 0;
-      w.interval = 0;
-      w.nextReview = '';
-      w.lastReviewed = '';
-      w.graduatedAt = '';
-      w.queuedAt = '';
-      touchWord(w);
-    }
-    refillLearningQueueFromDontKnow();
-    return w;
-  });
-}
-
 // ---- story text → HTML ----------------------------------------------------------------------------------
 function sentenceHtml(si) {
   const text = String(rdStory.s[si].ru || '');

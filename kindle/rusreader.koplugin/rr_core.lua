@@ -1,0 +1,589 @@
+-- RusReader for KOReader: the reader's logic in plain Lua (no KOReader modules, so it is tested off the device).
+-- It mirrors the website (src/js/lemma.js, reader.js, readerstore.js):
+--   • every word form of a story maps to a dictionary word through the story's own table (story.f, made by
+--     pymorphy3 in the GitHub job) and your corrections ("not this word", reader doc fix);
+--   • status lives on the dictionary word: new (dotted line) / learning (solid line) / known / ignored;
+--   • a tap on a NEW word makes it LEARNING, tapping the same word again cycles LEARNING → KNOWN → NEW;
+--   • turning the page makes every NEW word on the page you leave KNOWN unless you tapped it (LingQ-style).
+-- What the Kindle changes is written only to its own outbox, the cloud doc "kobox" (a list of events). The website
+-- and the GitHub story job apply those events to your word list (sync.js applyKindleBox) and record their ids in
+-- the data doc (kindleApplied), so the Kindle never rewrites your word list itself.
+local Core = {}
+
+Core.CYCLE = { new = "learning", learning = "known", known = "new", ignored = "new" }
+Core.LABEL = { new = "New", learning = "Learning", known = "Known", ignored = "Ignore" }
+Core.KEEP_APPLIED_DAYS = 3     -- applied events stay in the outbox this long (other Kindles still see them)
+Core.KEEP_MAX_DAYS = 90        -- nothing older than this is kept
+Core.MAX_EVENTS = 6000
+
+-- ---- text -----------------------------------------------------------------------------------------------
+-- Length in bytes of the Russian letter at i (А-Я, а-я, Ё, ё: the same letters as RU_WORD_SRC in lemma.js), else nil
+local function ru_letter(s, i)
+    local b1, b2 = s:byte(i, i + 1)
+    if not b2 then return nil end
+    if b1 == 0xD0 then
+        if b2 == 0x81 or (b2 >= 0x90 and b2 <= 0xBF) then return 2 end
+    elseif b1 == 0xD1 then
+        if (b2 >= 0x80 and b2 <= 0x8F) or b2 == 0x91 then return 2 end
+    end
+    return nil
+end
+Core.ru_letter = ru_letter
+
+-- Every Russian word of a text, hyphenated words kept whole (кто-то): { {form, i, j}, ... } (byte positions)
+function Core.tokenize(text)
+    local out, i, n = {}, 1, #text
+    while i <= n do
+        local l = ru_letter(text, i)
+        if l then
+            local j = i
+            while true do
+                while j <= n and ru_letter(text, j) do j = j + 2 end
+                if text:byte(j) == 0x2D and ru_letter(text, j + 1) then j = j + 1 else break end
+            end
+            out[#out + 1] = { form = text:sub(i, j - 1), i = i, j = j - 1 }
+            i = j
+        else
+            i = i + 1
+        end
+    end
+    return out
+end
+
+-- Lower case, ё → е, no stress marks, trimmed (normForm in lemma.js)
+function Core.norm(s)
+    s = tostring(s or "")
+    local out, i, n = {}, 1, #s
+    while i <= n do
+        local b1, b2 = s:byte(i, i + 1)
+        if b1 == 0xD0 and b2 then
+            if b2 == 0x81 then out[#out + 1] = "\208\181"                                   -- Ё → е
+            elseif b2 >= 0x90 and b2 <= 0x9F then out[#out + 1] = string.char(0xD0, b2 + 0x20)   -- А-П → а-п
+            elseif b2 >= 0xA0 and b2 <= 0xAF then out[#out + 1] = string.char(0xD1, b2 - 0x20)   -- Р-Я → р-я
+            else out[#out + 1] = s:sub(i, i + 1) end
+            i = i + 2
+        elseif b1 == 0xD1 and b2 then
+            if b2 == 0x91 then out[#out + 1] = "\208\181" else out[#out + 1] = s:sub(i, i + 1) end   -- ё → е
+            i = i + 2
+        elseif b1 == 0xCC and b2 == 0x81 then
+            i = i + 2                                                                            -- stress mark
+        elseif b1 >= 0x41 and b1 <= 0x5A then
+            out[#out + 1] = string.char(b1 + 32); i = i + 1
+        else
+            out[#out + 1] = string.char(b1); i = i + 1
+        end
+    end
+    return (table.concat(out):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function Core.escape(s)
+    return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+local function str(v) return type(v) == "string" and v or nil end
+
+-- ---- time -----------------------------------------------------------------------------------------------
+function Core.iso_now(t)
+    return os.date("!%Y-%m-%dT%H:%M:%S.000Z", t or os.time())
+end
+
+-- "2026-12-12T03:04:05.000Z" → seconds since 1970 (UTC), nil if unreadable
+function Core.iso_epoch(s)
+    local y, m, d, H, M, S = tostring(s or ""):match("^(%d%d%d%d)-(%d%d)-(%d%d)T?(%d?%d?):?(%d?%d?):?(%d?%d?)")
+    if not y then return nil end
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    H, M, S = tonumber(H) or 0, tonumber(M) or 0, tonumber(S) or 0
+    if m <= 2 then y = y - 1 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local mp = (m + 9) % 12
+    local doy = math.floor((153 * mp + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    local days = era * 146097 + doe - 719468
+    return days * 86400 + H * 3600 + M * 60 + S
+end
+
+-- ---- your word list (the "data" doc) -----------------------------------------------------------------------
+function Core.reader_status(st)
+    if st == "known" then return "known" end
+    if st == "learning" or st == "dont_know" then return "learning" end
+    if st == "ignored" then return "ignored" end
+    return "new"
+end
+
+-- data doc content → { [dictionary word] = { s = status, m = meaning } }, the same choice as lexIndex() in lemma.js
+function Core.word_index(content)
+    local idx, prio, count = {}, {}, 0
+    local packed = type(content) == "table" and content.packed or nil
+    if type(packed) ~= "table" or type(packed.rows) ~= "table" then return idx, 0 end
+    local col = {}
+    if type(packed.k) == "table" then
+        for i, k in ipairs(packed.k) do if type(k) == "string" then col[k] = i end end
+    end
+    local cw, cs, cm, cd, cr, cid = col.word, col.status, col.meaning, col.deleted, col.rank, col.id
+    if not cw then return idx, 0 end
+    for _i, row in ipairs(packed.rows) do
+        if type(row) == "table" then
+            local word = str(row[cw])
+            local del = cd and row[cd]
+            if word and word ~= "" and not (del == 1 or del == true) then
+                local status = cs and str(row[cs]) or "new"
+                local key = Core.norm(word)
+                local rank = cr and tonumber(row[cr]) or nil
+                local p = (status == "new" and 1 or 0) * 1e7 + (rank or 1e6)
+                if not idx[key] or p < prio[key] then
+                    if not idx[key] then count = count + 1 end
+                    idx[key] = { s = status, m = cm and str(row[cm]) or "", id = cid and str(row[cid]) or nil }
+                    prio[key] = p
+                end
+            end
+        end
+    end
+    return idx, count
+end
+
+-- ---- state ------------------------------------------------------------------------------------------------
+-- st = { words = word index, applied = { [event id] = true }, reader = reader doc, events = [outbox events],
+--        rules = { readerAutoKnown = bool } }
+function Core.new_state()
+    local st = { words = {}, applied = {}, reader = { stories = {}, done = {}, fix = {} }, events = {}, rules = {} }
+    Core.rebuild_overlay(st)
+    return st
+end
+
+-- What your own not-yet-applied changes look like on top of the cloud copy
+function Core.rebuild_overlay(st)
+    st.ov_status, st.ov_fix, st.ov_done, st.ov_meaning = {}, {}, {}, {}
+    table.sort(st.events, function(a, b) return (a.at or "") < (b.at or "") end)
+    for _i, ev in ipairs(st.events) do
+        if ev.k == "s" and not st.applied[ev.id] then
+            st.ov_status[ev.l] = ev.to
+            if ev.m and ev.m ~= "" then st.ov_meaning[ev.l] = ev.m end
+        elseif ev.k == "f" then
+            st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
+        elseif ev.k == "d" then
+            st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at
+        end
+    end
+end
+
+function Core.fix_for(st, form)
+    local f = Core.norm(form)
+    local a = st.reader.fix and st.reader.fix[f]
+    local b = st.ov_fix[f]
+    if a and b then return ((b.t or "") >= (a.t or "")) and b.l or a.l end
+    return (b and b.l) or (a and a.l) or nil
+end
+
+local function form_entry(story, f)
+    local e = story and type(story.f) == "table" and story.f[f] or nil
+    if type(e) == "table" then return e end
+    if type(e) == "string" then return { e } end
+    return nil
+end
+
+function Core.lemma_of(st, story, form)
+    local f = Core.norm(form)
+    local fx = Core.fix_for(st, f)
+    if fx then return Core.norm(fx) end
+    local e = form_entry(story, f)
+    if e and type(e[1]) == "string" and e[1] ~= "" then return Core.norm(e[1]) end
+    return f
+end
+
+function Core.readings_of(story, form)
+    local f = Core.norm(form)
+    local out, seen = {}, {}
+    for _i, x in ipairs(form_entry(story, f) or { f }) do
+        if type(x) == "string" then
+            local nx = Core.norm(x)
+            if nx ~= "" and not seen[nx] then seen[nx] = true; out[#out + 1] = nx end
+        end
+    end
+    return out
+end
+
+function Core.is_name(st, story, form)
+    local f = Core.norm(form)
+    if Core.fix_for(st, f) then return false end
+    for _i, n in ipairs((story and story.n) or {}) do if n == f then return true end end
+    return false
+end
+
+function Core.status_of(st, lemma, story, form)
+    local ov = st.ov_status[lemma]
+    if ov then return ov end
+    local w = st.words[lemma]
+    if not w and form and story and Core.is_name(st, story, form) then return "ignored" end
+    return Core.reader_status(w and w.s)
+end
+
+function Core.meaning_of(st, story, lemma)
+    local w = st.words[lemma]
+    if w and w.m and w.m ~= "" then return w.m end
+    local g = story and type(story.g) == "table" and story.g[lemma]
+    if type(g) == "string" and g ~= "" then return g end
+    return st.ov_meaning[lemma] or ""
+end
+
+-- ---- changes (each one is an outbox event) -------------------------------------------------------------------
+local function push(st, ev)
+    st.events[#st.events + 1] = ev
+    if ev.k == "s" then
+        st.ov_status[ev.l] = ev.to
+        if ev.m and ev.m ~= "" then st.ov_meaning[ev.l] = ev.m end
+    elseif ev.k == "f" then st.ov_fix[ev.f] = { l = ev.l, t = ev.at }
+    elseif ev.k == "d" then st.ov_done[ev.sid] = st.ov_done[ev.sid] or ev.at end
+    return ev
+end
+
+-- clock = { now = function() return ISO time end, id = function() return unique id end }
+function Core.set_status(st, clock, lemma, target, meaning, story, form)
+    if Core.status_of(st, lemma, story, form) == target then return false end
+    push(st, { id = clock.id(), k = "s", at = clock.now(), l = lemma, to = target, m = meaning or "" })
+    return true
+end
+
+function Core.set_fix(st, clock, form, lemma)
+    push(st, { id = clock.id(), k = "f", at = clock.now(), f = Core.norm(form), l = Core.norm(lemma) })
+end
+
+function Core.mark_done(st, clock, story_id)
+    if Core.is_done(st, story_id) then return false end
+    push(st, { id = clock.id(), k = "d", at = clock.now(), sid = story_id })
+    return true
+end
+
+function Core.is_done(st, id)
+    return (st.reader.done and st.reader.done[id]) or st.ov_done[id] or nil
+end
+
+function Core.unread(st)
+    local out = {}
+    for _i, s in ipairs(st.reader.stories or {}) do
+        if type(s) == "table" and s.id and not Core.is_done(st, s.id) then out[#out + 1] = s end
+    end
+    table.sort(out, function(a, b) return (a.createdAt or "") < (b.createdAt or "") end)
+    return out
+end
+
+function Core.story_by_id(st, id)
+    for _i, s in ipairs(st.reader.stories or {}) do if s.id == id then return s end end
+    return nil
+end
+
+-- ---- a story ----------------------------------------------------------------------------------------------
+-- Every word of the story in order: { form, s = sentence index (1-based) }. The n-th one is the link "rr:n".
+local token_cache = setmetatable({}, { __mode = "k" })   -- not stored on the story: it would be saved with it
+function Core.story_tokens(story)
+    if token_cache[story] then return token_cache[story] end
+    local out = {}
+    for si, sent in ipairs(story.s or {}) do
+        for _i, t in ipairs(Core.tokenize(tostring(sent.ru or ""))) do out[#out + 1] = { form = t.form, s = si } end
+    end
+    token_cache[story] = out
+    return out
+end
+
+local function starts_with_dash(s)
+    s = tostring(s or ""):gsub("^%s+", "")
+    return s:sub(1, 1) == "-" or s:sub(1, 3) == "\226\128\148" or s:sub(1, 3) == "\226\128\147"
+end
+
+-- A new paragraph for each line of dialogue and every 3 sentences otherwise (readerParagraphs in reader.js)
+function Core.paragraphs(story)
+    local paras, cur = {}, {}
+    local sents = story.s or {}
+    for i, sent in ipairs(sents) do
+        local dialogue = starts_with_dash(sent.ru)
+        if #cur > 0 and (dialogue or #cur >= 3 or starts_with_dash(sents[cur[1]].ru)) then
+            paras[#paras + 1] = cur
+            cur = {}
+        end
+        cur[#cur + 1] = i
+    end
+    if #cur > 0 then paras[#paras + 1] = cur end
+    return paras
+end
+
+-- The words of this story you are learning and the ones still new (dictionary words, in story order)
+function Core.story_word_lists(st, story)
+    local seen, learning, fresh = {}, {}, {}
+    for _i, t in ipairs(Core.story_tokens(story)) do
+        local lemma = Core.lemma_of(st, story, t.form)
+        if not seen[lemma] then
+            seen[lemma] = true
+            local s = Core.status_of(st, lemma, story, t.form)
+            if s == "learning" then learning[#learning + 1] = lemma
+            elseif s == "new" then fresh[#fresh + 1] = lemma end
+        end
+    end
+    return learning, fresh
+end
+
+local CSS = [[
+body { margin: 0; line-height: 1.55; text-align: left; }
+p { margin: 0 0 0.7em 0; text-indent: 0; }
+a { color: black; text-decoration: none; }
+span.n { border-bottom: 1px dotted black; }
+span.l { text-decoration: underline; }
+h1 { font-size: 1.25em; margin: 0 0 0.3em 0; }
+h2 { font-size: 1.1em; margin: 0 0 0.5em 0; page-break-before: always; }
+p.info { font-size: 0.8em; margin-bottom: 1.2em; }
+li { margin-bottom: 0.3em; }
+p.next { margin-top: 1.5em; font-weight: bold; }
+p.next span { border-bottom: 2px solid black; }
+]]
+
+-- The story as one HTML page. opts.ready = how many other stories are ready.
+function Core.story_html(st, story, opts)
+    opts = opts or {}
+    local esc = Core.escape
+    local html = { '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head>',
+        '<meta http-equiv="Content-Type" content="text/html; charset=utf-8"/><title>', esc(story.title or "Story"),
+        "</title><style>", CSS, "</style></head><body>" }
+    local learning, fresh = Core.story_word_lists(st, story)
+    local info = {}
+    info[#info + 1] = #fresh .. (#fresh == 1 and " new word" or " new words")
+    info[#info + 1] = #learning .. " learning"
+    local pct = type(story.cov) == "table" and tonumber(story.cov.pct) or nil
+    if pct then info[#info + 1] = "made for you at " .. string.format("%g", pct) .. "% known" end
+    if opts.ready then info[#info + 1] = opts.ready .. (opts.ready == 1 and " more story ready" or " more stories ready") end
+    html[#html + 1] = "<h1>" .. esc(story.title or "Story") .. "</h1><p class=\"info\">" .. esc(table.concat(info, " · ")) .. "</p>"
+
+    -- token numbers follow Core.story_tokens: sentences in order, words in order
+    local first = {}
+    local count = 0
+    for si, sent in ipairs(story.s or {}) do
+        first[si] = count + 1
+        count = count + #Core.tokenize(tostring(sent.ru or ""))
+    end
+    local function sentence_html(si)
+        local text = tostring(story.s[si].ru or "")
+        local out, last, n = {}, 1, first[si]
+        for _i, t in ipairs(Core.tokenize(text)) do
+            out[#out + 1] = esc(text:sub(last, t.i - 1))
+            local lemma = Core.lemma_of(st, story, t.form)
+            local s = Core.status_of(st, lemma, story, t.form)
+            local cls = s == "new" and "n" or (s == "learning" and "l" or nil)
+            local inner = cls and ('<span class="' .. cls .. '">' .. esc(t.form) .. "</span>") or esc(t.form)
+            out[#out + 1] = '<a href="rr:' .. n .. '">' .. inner .. "</a>"
+            n = n + 1
+            last = t.j + 1
+        end
+        out[#out + 1] = esc(text:sub(last))
+        return table.concat(out)
+    end
+    for _i, p in ipairs(Core.paragraphs(story)) do
+        local parts = {}
+        for _j, si in ipairs(p) do parts[#parts + 1] = sentence_html(si) end
+        html[#html + 1] = "<p>" .. table.concat(parts, " ") .. "</p>"
+    end
+
+    -- the words page
+    local function row(l)
+        local m = Core.meaning_of(st, story, l)
+        return "<li><b>" .. esc(l) .. "</b>" .. (m ~= "" and (" &#8212; " .. esc(m)) or "") .. "</li>"
+    end
+    html[#html + 1] = "<h2>Words in this story</h2>"
+    if #learning > 0 then
+        html[#html + 1] = "<p>Learning (" .. #learning .. ")</p><ul>"
+        for _i, l in ipairs(learning) do html[#html + 1] = row(l) end
+        html[#html + 1] = "</ul>"
+    else
+        html[#html + 1] = "<p>No learning words in this story.</p>"
+    end
+    if #fresh > 0 then
+        html[#html + 1] = "<p>Still new (" .. #fresh .. ")</p><ul>"
+        for _i, l in ipairs(fresh) do html[#html + 1] = row(l) end
+        html[#html + 1] = "</ul>"
+    end
+    if type(story.sum) == "table" and #story.sum > 0 then
+        html[#html + 1] = "<p>Grammar</p><ul>"
+        for i = 1, math.min(6, #story.sum) do html[#html + 1] = "<li>" .. esc(story.sum[i]) .. "</li>" end
+        html[#html + 1] = "</ul>"
+    end
+    html[#html + 1] = '<p class="next"><a href="rr:next"><span>Finished: open the next story &#187;</span></a></p>'
+    html[#html + 1] = "</body></html>\n"
+    return table.concat(html)
+end
+
+-- A tap on word n. last = the dictionary word tapped just before (tapping it again cycles its status).
+-- Returns lemma, form, sentence index, changed
+function Core.tap(st, clock, story, n, last)
+    local t = Core.story_tokens(story)[n]
+    if not t then return nil end
+    local lemma = Core.lemma_of(st, story, t.form)
+    local s = Core.status_of(st, lemma, story, t.form)
+    local meaning = Core.meaning_of(st, story, lemma)
+    local changed = false
+    if last == lemma then
+        changed = Core.set_status(st, clock, lemma, Core.CYCLE[s] or "learning", meaning, story, t.form)
+    elseif s == "new" then
+        changed = Core.set_status(st, clock, lemma, "learning", meaning, story, t.form)
+    end
+    return lemma, t.form, t.s, changed
+end
+
+-- The page you are leaving: every NEW word you did not tap becomes KNOWN. token_numbers = link numbers on it.
+function Core.auto_known(st, clock, story, token_numbers, touched)
+    local toks = Core.story_tokens(story)
+    local seen, n = {}, 0
+    for _i, k in ipairs(token_numbers) do
+        local t = toks[k]
+        if t then
+            local lemma = Core.lemma_of(st, story, t.form)
+            if not seen[lemma] and not touched[lemma] then
+                seen[lemma] = true
+                if Core.status_of(st, lemma, story, t.form) == "new" then
+                    if Core.set_status(st, clock, lemma, "known", Core.meaning_of(st, story, lemma), story, t.form) then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- The first word of the story with this form (for a long press, which gives text, not a link)
+function Core.token_for_form(story, form)
+    local f = Core.norm(form)
+    for i, t in ipairs(Core.story_tokens(story)) do if Core.norm(t.form) == f then return i end end
+    return nil
+end
+
+-- ---- key vault ----------------------------------------------------------------------------------------------
+local function hex_to_bytes(hex)
+    if type(hex) ~= "string" or #hex % 2 ~= 0 or hex:find("[^%x]") then return nil end
+    return (hex:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
+end
+Core.hex_to_bytes = hex_to_bytes
+
+local function bxor(a, b)
+    local r, bit = 0, 1
+    for _i = 1, 8 do
+        local x, y = a % 2, b % 2
+        if x ~= y then r = r + bit end
+        a, b, bit = (a - x) / 2, (b - y) / 2, bit * 2
+    end
+    return r
+end
+
+local function xor_with(data, keyfn)
+    local out = {}
+    for i = 1, #data do out[i] = string.char(bxor(data:byte(i), keyfn(i))) end
+    return table.concat(out)
+end
+
+-- sha256hex(s) → hex digest of s (KOReader: ffi/sha2.sha256). Only needed for "v2:" vaults.
+function Core.vault_decrypt(vault, pin, sha256hex)
+    vault, pin = tostring(vault or ""), tostring(pin or "")
+    if vault == "" or pin == "" then return nil end
+    if vault:sub(1, 3) ~= "v2:" then
+        local data = hex_to_bytes(vault)
+        if not data then return nil end
+        return xor_with(data, function(i) return pin:byte((i - 1) % #pin + 1) end)
+    end
+    if not sha256hex then return nil end
+    local salt_hex, check, cipher_hex = vault:match("^v2:(%x+):(%x+):(%x+)$")
+    local salt, cipher = hex_to_bytes(salt_hex), hex_to_bytes(cipher_hex)
+    if not (salt and cipher) then return nil end
+    local function sha(s) return hex_to_bytes(sha256hex(s)) end
+    local key = sha(salt .. pin)
+    for _i = 1, 2500 do key = sha(key .. salt .. pin) end
+    if sha256hex(key .. "check"):sub(1, 16) ~= check then return nil end
+    local block
+    return xor_with(cipher, function(i)
+        local k = (i - 1) % 32
+        if k == 0 then block = sha(key .. "s" .. tostring((i - 1) / 32)) end
+        return block:byte(k + 1)
+    end)
+end
+
+-- ---- cloud sync ----------------------------------------------------------------------------------------------
+-- cloud = { get = function(doc) → content, updatedAt | nil, err, code ; put = function(doc, content, base) → updatedAt | nil, err, code }
+function Core.merge_events(a, b)
+    local by, out = {}, {}
+    for _i, list in ipairs({ a or {}, b or {} }) do
+        for _j, ev in ipairs(list) do
+            if type(ev) == "table" and type(ev.id) == "string" and type(ev.at) == "string" and not by[ev.id] then
+                by[ev.id] = true
+                out[#out + 1] = ev
+            end
+        end
+    end
+    table.sort(out, function(x, y) return x.at < y.at end)
+    return out
+end
+
+function Core.prune_events(list, applied, now_epoch)
+    local out = {}
+    for _i, ev in ipairs(list) do
+        local t = Core.iso_epoch(ev.at) or now_epoch
+        local age = (now_epoch - t) / 86400
+        if age <= Core.KEEP_MAX_DAYS and not (applied[ev.id] and age > Core.KEEP_APPLIED_DAYS) then out[#out + 1] = ev end
+    end
+    while #out > Core.MAX_EVENTS do table.remove(out, 1) end
+    return out
+end
+
+local function same_ids(a, b)
+    if #a ~= #b then return false end
+    for i = 1, #a do if a[i].id ~= b[i].id then return false end end
+    return true
+end
+
+-- Reads your words and stories, sends the outbox. Returns summary table or nil, error.
+-- opts.skip_words: keep the word index already on the device (quick sync after finishing a story)
+function Core.sync(st, cloud, now_epoch, opts)
+    opts = opts or {}
+    local res = { sent = 0 }
+    if not opts.skip_words then
+        local data, _u, err = cloud.get("data")
+        if err then return nil, "words: " .. tostring(err) end
+        if type(data) == "table" then
+            local idx, count = Core.word_index(data)
+            if count > 0 then st.words = idx; res.words = count end
+            st.applied = {}
+            if type(data.kindleApplied) == "table" then
+                for id, v in pairs(data.kindleApplied) do if v then st.applied[id] = true end end
+            end
+            if type(data.rules) == "table" then st.rules = { readerAutoKnown = data.rules.readerAutoKnown ~= false } end
+        end
+    end
+    local reader, _u2, err2 = cloud.get("reader")
+    if err2 then return nil, "stories: " .. tostring(err2) end
+    if type(reader) == "table" then
+        st.reader = {
+            stories = type(reader.stories) == "table" and reader.stories or {},
+            done = type(reader.done) == "table" and reader.done or {},
+            fix = type(reader.fix) == "table" and reader.fix or {},
+        }
+    end
+    for attempt = 1, 4 do
+        local box, stamp, err3 = cloud.get("kobox")
+        if err3 then return nil, "outbox: " .. tostring(err3) end
+        local remote = type(box) == "table" and type(box.ev) == "table" and box.ev or {}
+        local merged = Core.prune_events(Core.merge_events(st.events, remote), st.applied, now_epoch)
+        if same_ids(merged, remote) and box ~= nil then
+            st.events = merged
+            break
+        end
+        local _ok, perr, code = cloud.put("kobox", { v = 1, ev = merged, at = Core.iso_now(now_epoch) }, stamp)
+        if _ok then
+            st.events = merged
+            local had = {}
+            for _i, ev in ipairs(remote) do had[ev.id] = true end
+            for _i, ev in ipairs(merged) do if not had[ev.id] then res.sent = res.sent + 1 end end
+            break
+        end
+        if code ~= 409 or attempt == 4 then return nil, "outbox: " .. tostring(perr) end
+    end
+    Core.rebuild_overlay(st)
+    local pending = 0
+    for _i, ev in ipairs(st.events) do if not st.applied[ev.id] then pending = pending + 1 end end
+    res.pending = pending
+    res.unread = #Core.unread(st)
+    return res
+end
+
+return Core

@@ -2,6 +2,7 @@
 -- A fake cloud serves the real kindle/ folder; the "device" is a temp folder.
 package.path = "tests/kindle/?.lua;" .. package.path
 local Updater = dofile("kindle/rusreader.koplugin/rr_updater.lua")
+local CURRENT = io.open("kindle/rusreader.koplugin/_meta.lua"):read("*a"):match('version%s*=%s*"([^"]+)"')
 local json = require("minijson")
 
 local failed = 0
@@ -60,15 +61,15 @@ ok(Updater.is_newer("0.1.1", "0.1.0") and Updater.is_newer("0.2.0", "0.1.9") and
 ok(not Updater.is_newer("0.1.0", "0.1.0") and not Updater.is_newer("0.0.9", "0.1.0") and not Updater.is_newer("0.10.0", "0.10.1"), "same or older is not an update")
 ok(Updater.is_newer("0.10.0", "0.9.0"), "0.10.0 is newer than 0.9.0 (numbers, not text)")
 ok(not Updater.is_newer("garbage", "0.1.0") and Updater.is_newer("0.1.0", "?"), "unreadable versions are handled")
-ok(Updater.read_version("kindle/rusreader.koplugin/_meta.lua") == "0.1.0", "version is read from _meta.lua")
+ok(Updater.read_version("kindle/rusreader.koplugin/_meta.lua") == CURRENT, "version is read from _meta.lua")
 ok(Updater.safe_path("main.lua") and Updater.safe_path("sub/a_b-c.lua") and not Updater.safe_path("../x.lua") and not Updater.safe_path("/etc/passwd")
     and not Updater.safe_path("a//b") and not Updater.safe_path("a b.lua") and not Updater.safe_path("a/"), "file names: only plain relative paths")
 
 -- ---- check ----
 local ctx = fresh_device()
 local m, msg = Updater.check(ctx.manifest_url, "0.0.9", deps)
-ok(m and m.version == "0.1.0", "check finds the update list and a newer version", msg)
-local m2, msg2 = Updater.check(ctx.manifest_url, "0.1.0", deps)
+ok(m and m.version == CURRENT, "check finds the update list and a newer version", msg)
+local m2, msg2 = Updater.check(ctx.manifest_url, CURRENT, deps)
 ok(m2 == nil and msg2 == "up to date", "check says up to date when versions match", msg2)
 ok(select(2, Updater.check("http://example.com/manifest.json", "0.0.1", deps)):match("https"), "an http update address is refused")
 status[BASE .. "manifest.json"] = 500
@@ -111,7 +112,7 @@ end
 ok(same, "every installed file equals the published file")
 ok(read(ctx.plugin_dir .. ".old/main.lua") == "-- old version", "the old version is kept as a backup")
 ok(not exists(ctx.plugin_dir .. ".new"), "no half-finished folder is left behind")
-ok(Updater.read_version(ctx.plugin_dir .. "/_meta.lua") == "0.1.0", "the installed plugin reports the new version")
+ok(Updater.read_version(ctx.plugin_dir .. "/_meta.lua") == CURRENT, "the installed plugin reports the new version")
 
 -- ---- rollback ----
 local rb, rmsg = Updater.rollback(ctx, deps)
@@ -158,12 +159,12 @@ ctx = fresh_device()
 local broken = "this is not ( lua"
 local bm = json.decode(read("kindle/manifest.json"))
 for _, f in ipairs(bm.files) do
-    if f.path == "rr_probe_page.lua" then f.size = #broken; f.sha256 = sha256(broken); f.md5 = md5(broken) end
+    if f.path == "rr_core.lua" then f.size = #broken; f.sha256 = sha256(broken); f.md5 = md5(broken) end
 end
-overrides[BASE .. "rusreader.koplugin/rr_probe_page.lua"] = broken
+overrides[BASE .. "rusreader.koplugin/rr_core.lua"] = broken
 local r4, e4 = Updater.apply(bm, ctx, deps)
 ok(not r4 and e4:match("error") and untouched(ctx), "a file with a Lua error is rejected before it is installed", e4)
-overrides[BASE .. "rusreader.koplugin/rr_probe_page.lua"] = nil
+overrides[BASE .. "rusreader.koplugin/rr_core.lua"] = nil
 
 -- a device that can compute no checksum must refuse
 ctx = fresh_device()

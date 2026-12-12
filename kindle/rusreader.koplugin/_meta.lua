@@ -2,6 +2,6 @@ local _ = require("gettext")
 return {
     name = "rusreader",
     fullname = _("RusReader"),
-    description = _([[Russian reader with word statuses. This is the test build: it checks what KOReader lets a plugin do on this Kindle, and updates itself from the cloud.]]),
-    version = "0.1.0",
+    description = _([[Read your RusReader stories in KOReader: tap or long press a word for its meaning and status. Syncs with the website and updates itself from the cloud.]]),
+    version = "0.2.0",
 }

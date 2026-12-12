@@ -22,7 +22,7 @@ if (lj.error || lj.status !== 0) {
     const r = run('luajit', ['-bl', path.join('kindle', 'rusreader.koplugin', f)]);
     ok(r.status === 0, `${f} compiles`, (r.stderr || '').trim());
   }
-  for (const t of ['updater_test.lua', 'main_smoke.lua']) {
+  for (const t of ['core_test.lua', 'updater_test.lua', 'main_smoke.lua']) {
     const r = run('luajit', [path.join('tests', 'kindle', t)]);
     process.stdout.write(r.stdout);
     ok(r.status === 0, `tests/kindle/${t} passes`, r.status === 0 ? '' : (r.stderr || '').trim());

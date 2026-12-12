@@ -24,7 +24,8 @@ local function rmtree(path)
     return os.remove(path)
 end
 
-local function http_get(url)
+-- One HTTP request: returns status code, body (or nil, error). headers and body are optional.
+local function http_request(method, url, headers, body)
     local ok_l, ltn12 = pcall(require, "ltn12")
     local ok_s, socket = pcall(require, "socket")
     if not (ok_l and ok_s) then return nil, "no network library" end
@@ -38,13 +39,17 @@ local function http_get(url)
     end
     local ok_su, socketutil = pcall(require, "socketutil")
     local chunks = {}
+    local h = { ["User-Agent"] = "RusReader-KOReader-plugin" }
+    for k, v in pairs(headers or {}) do h[k] = v end
+    if body then h["Content-Length"] = tostring(#body) end
     if ok_su and socketutil.set_timeout then socketutil:set_timeout(15, 60) end
     local ok, code = pcall(function()
         return socket.skip(1, requester.request({
             url = url,
-            method = "GET",
+            method = method,
             sink = ltn12.sink.table(chunks),
-            headers = { ["User-Agent"] = "RusReader-KOReader-plugin" },
+            source = body and ltn12.source.string(body) or nil,
+            headers = h,
         }))
     end)
     if ok_su and socketutil.reset_timeout then socketutil:reset_timeout() end
@@ -53,12 +58,27 @@ local function http_get(url)
     return code, table.concat(chunks)
 end
 
+local function http_get(url)
+    return http_request("GET", url)
+end
+
 local function json_decode(s)
-    for _i, name in ipairs({ "json", "rapidjson" }) do
+    for _i, name in ipairs({ "rapidjson", "json" }) do
         local ok, lib = pcall(require, name)
         if ok and type(lib) == "table" and lib.decode then
             local ok2, res = pcall(lib.decode, s)
             if ok2 and res ~= nil then return res end
+        end
+    end
+    return nil
+end
+
+local function json_encode(v)
+    for _i, name in ipairs({ "rapidjson", "json" }) do
+        local ok, lib = pcall(require, name)
+        if ok and type(lib) == "table" and lib.encode then
+            local ok2, res = pcall(lib.encode, v)
+            if ok2 and type(res) == "string" then return res end
         end
     end
     return nil
@@ -92,6 +112,9 @@ end
 Deps.write_file = write_file
 Deps.rmtree = rmtree
 Deps.http_get = http_get
+Deps.http_request = http_request
+Deps.json_encode = json_encode
+Deps.hasher = hasher
 Deps.json_decode = json_decode
 Deps.updater_deps = updater_deps
 return Deps

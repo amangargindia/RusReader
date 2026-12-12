@@ -485,6 +485,41 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   });
   ok(rules.effort === 'low' && rules.topic === 'cafe' && rules.push && rules.effort2 === 'high' && rules.payloadTs, 'Settings merge one by one (old effort from another device is ignored, newer topic taken)', JSON.stringify(rules));
 
+  // ---- Kindle outbox (kobox): the KOReader plugin's events are applied once, by whichever device syncs first
+  const kb = await p.evaluate(() => {
+    words = window.__savedWords;
+    invalidateLexIndex();
+    const fresh = words.find(w => !w.deleted && w.status === 'new' && w.word);
+    const later = words.find(w => !w.deleted && w.status === 'known' && w.word && w !== fresh);
+    const lemma = normForm(fresh.word);
+    later.statusAt = '2099-01-01';
+    later.updatedAt = '2099-01-01T00:00:00.000Z';   // changed on another device after the Kindle event
+    const ev = [
+      { id: 'kt1', k: 's', at: '2026-12-12T01:00:00.000Z', l: lemma, to: 'known', m: '' },
+      { id: 'kt2', k: 's', at: '2026-12-12T01:00:01.000Z', l: 'кошечка', to: 'learning', m: 'kitty' },
+      { id: 'kt3', k: 's', at: '2026-12-12T01:00:02.000Z', l: normForm(later.word), to: 'new', m: '' },
+      { id: 'kt4', k: 'd', at: '2026-12-12T01:00:03.000Z', sid: 'story-x' },
+      { id: 'kt5', k: 'f', at: '2026-12-12T01:00:04.000Z', f: 'стали', l: 'стать' },
+      { junk: true }
+    ];
+    const r1 = applyKindleBox(ev);
+    const custom = wordForLemma('кошечка');
+    const r2 = applyKindleBox(ev);
+    const payload = buildDataPayload();
+    const more = mergeKindleApplied({ other: '2026-12-12T00:00:00.000Z' });
+    return {
+      r1, r2, freshStatus: fresh.status, laterStatus: later.status,
+      custom: custom ? [custom.status, custom.meaning, custom.source] : null,
+      done: readerDoc.done['story-x'], fix: readerDoc.fix['стали'] && readerDoc.fix['стали'].l,
+      applied: Object.keys(payload.kindleApplied).filter(k => /^kt/.test(k)).length,
+      merged: !!kindleApplied().other, more
+    };
+  });
+  ok(kb.r1.count === 5 && kb.r2.count === 0 && kb.freshStatus === 'known' && kb.laterStatus === 'known' &&
+     kb.custom && kb.custom[1] === 'kitty' && kb.custom[2] === 'custom' && ['learning', 'dont_know'].includes(kb.custom[0]) &&
+     kb.done === '2026-12-12T01:00:03.000Z' && kb.fix === 'стать' && kb.applied === 5 && kb.merged && kb.more,
+     'Kindle outbox: events applied once (status, new word, story done, correction), a later change elsewhere wins, ids synced', JSON.stringify(kb));
+
   ok(errors.length === 0, 'No page errors', errors.join(' | '));
   // ---- A model that refuses the cache parameters (run last: it generates another story)
   rejectCache = true;
