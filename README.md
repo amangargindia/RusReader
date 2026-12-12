@@ -1,13 +1,14 @@
 # LexiMeter / RusReader
 
-A Russian reading app built on comprehensible input, LingQ-style: **open it and read**. The front page shows the next story, written ahead of time from words you mostly know. Tap any word for its meaning and status. Turning the page marks the words you didn't tap as known. Everything else (SRS flashcards, Kindle EPUB delivery, word list, prompt studio, stats) is on the settings page. It's plain HTML, CSS and JavaScript with no framework and no CDN. It runs on GitHub Pages, on phones, and in the Kindle's old browser.
+A Russian reading app built on comprehensible input, LingQ-style: **open it and read**. The front page shows the next story, written ahead of time from words you mostly know. Tap any word for its meaning and status (turning the page can also mark the words you didn't tap as known: a setting, off by default). Everything else (SRS flashcards, Kindle EPUB delivery, word list, prompt studio, stats) is on the settings page. It's plain HTML, CSS and JavaScript with no framework and no CDN. It runs on GitHub Pages, on phones, and in the Kindle's old browser.
 
 - Reader: https://amangargindia.github.io/RusReader/
 - Settings and every tool: https://amangargindia.github.io/RusReader/settings.html (the **Settings** link on the reader)
+- **The full handbook, About Rus Reader**: [`docs/about-rus-reader.md`](docs/about-rus-reader.md): every part of the project, every feature, design decision and procedure, in numbered sections. It also ships inside the Kindle plugin (RusReader tab → About Rus Reader). Keep it current with every change.
 
 ## Kindle plugin (KOReader)
 
-A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`). Version 0.3: tap or long press a word for its meaning and status, untapped words become known when you turn the page, its own tab in KOReader's menu bar with the website's settings (synced both ways), Make a story now, error codes and detailed logs, PIN unlock, sync through its own outbox (`kobox`), cloud update button.
+A native RusReader for jailbroken Kindles running KOReader is in `kindle/` (install and update guide: `kindle/README.md`; plan: `docs/kindle-native-feasibility.md`; everything in detail: section 18 of the handbook). Version 0.9: tap or long press a word for its meaning and status, its own tab in KOReader's menu bar with the website's settings (synced both ways), flashcards (in the tab and in every story), a story library with dates, read/unread and tags, a choosable story folder, Make a story now with live job progress, error codes and detailed logs, PIN unlock, sync through its own outbox (`kobox`), a cloud update button, and the handbook About Rus Reader.
 
 ## Setup: GitHub secrets and Actions (do this once)
 

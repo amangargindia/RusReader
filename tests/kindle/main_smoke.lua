@@ -511,6 +511,21 @@ local n_open = #opened
 list.item_table[2].callback()
 ok(#opened == n_open + 1 and opened[#opened]:find("st-1.html", 1, true), "tapping a story opens it")
 
+-- ---- About Rus Reader: the project handbook opens as a book, from a copy outside the plugin folder ----
+ok(items.rusreader_about and items.rusreader_about.text == "About Rus Reader", "the tab has About Rus Reader")
+local n_about = #opened
+items.rusreader_about.callback()
+ok(#opened == n_about + 1 and opened[#opened] == DATA .. "/about_rus_reader.html", "About Rus Reader opens the handbook", opened[#opened])
+local about = read(DATA .. "/about_rus_reader.html")
+ok(about and about == read("kindle/rusreader.koplugin/about_rus_reader.html"), "the handbook is copied out of the plugin folder, so its reading position survives updates")
+ok(about and about:find("<title>About Rus Reader</title>", 1, true) and about:find('href="#s-18-the-kindle-plugin-koreader"', 1, true), "the handbook has its title and a contents list linking to its parts")
+local hb = RusReader:new{ ui = reader_ui(DATA .. "/about_rus_reader.html") }
+ok(not hb.story and not (hb.ui.zones and hb.ui.zones.rusreader_word_tap), "the handbook is not a story: KOReader's own taps work in it")
+os.rename(PLUGIN_DIR .. "/about_rus_reader.html", PLUGIN_DIR .. "/about_rus_reader.html.away")
+items.rusreader_about.callback()
+ok(last().text and last().text:find("RR-DOC-01", 1, true), "a missing handbook gives RR-DOC-01", last().text)
+os.rename(PLUGIN_DIR .. "/about_rus_reader.html.away", PLUGIN_DIR .. "/about_rus_reader.html")
+
 -- ---- the story folder ----
 local more = items.rusreader_set_more.sub_item_table
 local folder_item = more[3]

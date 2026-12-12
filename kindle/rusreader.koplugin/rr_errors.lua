@@ -26,6 +26,7 @@ Errors.CATALOGUE = {
     ["RR-STORY-02"] = { "The story page could not be written on the Kindle.", "The Kindle may be full. Free some space and try again." },
     ["RR-STORY-03"] = { "KOReader could not open the story.", "Try again; if it keeps happening, send the log." },
     ["RR-STORY-04"] = { "The page could not be redrawn with the new word statuses.", "Your change is saved. Turn the page or reopen the story." },
+    ["RR-DOC-01"] = { "The About Rus Reader document could not be opened.", "Update the plugin (Updates and help → Check for updates) and try again; if it keeps happening, send the log." },
     ["RR-SAVE-01"] = { "Your changes could not be saved on the Kindle.", "The Kindle may be full. Free some space; until then changes are kept only until KOReader closes." },
     ["RR-LOAD-01"] = { "The saved RusReader data on this Kindle could not be read.", "It was set aside; sync again to get your stories and words back." },
     ["RR-SET-01"] = { "That setting could not be changed.", "Send the log." },

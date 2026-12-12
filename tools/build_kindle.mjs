@@ -1,6 +1,8 @@
 // Builds the update files for the Kindle plugin from kindle/rusreader.koplugin/:
 //   kindle/manifest.json            what the plugin's "Check for updates" reads (version, files, checksums)
 //   kindle/rusreader.koplugin.zip   for the very first install (copy into koreader/plugins/ once)
+// and, first, two generated plugin files: rr_vault.lua (from src/js/vault.js) and about_rus_reader.html (from
+// docs/about-rus-reader.md, by tools/about_doc.mjs).
 // Both are deterministic: running the build twice gives identical bytes, so git only changes when the plugin does.
 // GitHub Pages serves the kindle/ folder as it is (the .nojekyll file at the repo root keeps files that start
 // with "_" such as _meta.lua). Usage: node tools/build_kindle.mjs [--check]
@@ -9,6 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { renderAboutHtml } from './about_doc.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KINDLE = path.join(ROOT, 'kindle');
@@ -30,6 +33,20 @@ if (check) {
   }
 } else if (!fs.existsSync(vaultFile) || fs.readFileSync(vaultFile, 'utf8') !== vaultLua) {
   fs.writeFileSync(vaultFile, vaultLua);
+}
+
+// about_rus_reader.html: the project handbook (docs/about-rus-reader.md) as one page the plugin opens from its tab
+// ("About Rus Reader"). A build output too: it ships with every plugin update like the other files.
+const aboutHtml = renderAboutHtml(fs.readFileSync(path.join(ROOT, 'docs', 'about-rus-reader.md'), 'utf8'));
+const aboutFile = path.join(PLUGIN, 'about_rus_reader.html');
+const aboutCurrent = fs.existsSync(aboutFile) && fs.readFileSync(aboutFile, 'utf8') === aboutHtml;
+if (check) {
+  if (!aboutCurrent) {
+    console.error('out of date: kindle/rusreader.koplugin/about_rus_reader.html (run npm run build)');
+    process.exit(1);
+  }
+} else if (!aboutCurrent) {
+  fs.writeFileSync(aboutFile, aboutHtml);
 }
 
 function listFiles(dir, rel = '') {

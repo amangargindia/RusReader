@@ -4,7 +4,8 @@
 --     pymorphy3 in the GitHub job) and your corrections ("not this word", reader doc fix);
 --   • status lives on the dictionary word: new (dotted line) / learning (solid line) / known / ignored;
 --   • a tap on a NEW word makes it LEARNING, tapping the same word again cycles LEARNING → KNOWN → NEW;
---   • turning the page makes every NEW word on the page you leave KNOWN unless you tapped it (LingQ-style).
+--   • turning the page can make every NEW word on the page you leave KNOWN unless you tapped it (LingQ-style; the
+--     synced setting readerAutoKnown, off by default).
 -- What the Kindle changes is written only to its own outbox, the cloud doc "kobox" (a list of events). The website
 -- and the GitHub story job apply those events to your word list (sync.js applyKindleBox) and record their ids in
 -- the data doc (kindleApplied), so the Kindle never rewrites your word list itself.

@@ -1,14 +1,20 @@
 {
   "name": "rusreader",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "dir": "rusreader.koplugin",
-  "notes": "Make a story now no longer starts a second story: if one is already being made (by the button, by the 20-minute clock, or before KOReader restarted) it takes you back to that progress box, with the real time it has been running. The menu entry says Story is being made: show progress while one runs.",
+  "notes": "New: About Rus Reader, the complete handbook of the project, in the RusReader tab. It opens as a book with a table of contents and covers every part: the reader, the website, how stories are written and checked, flashcards, sync, the cloud, the story job, keys, this plugin, error codes, design decisions, tests and how to maintain it all. It comes with every update, and your place in it is kept.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "6015be4eafd5467adf936a00a6c582d9842534d96f8c8ddd16c72041dbd1bb49",
-      "md5": "1c75d41a1feac468b740e5c4d54be2c8"
+      "sha256": "b38717cbae2425225676c299431736adf7c544a4e44d213fa6969842a033175b",
+      "md5": "a40dce553af7f1b43980bfa9a0e0e2da"
+    },
+    {
+      "path": "about_rus_reader.html",
+      "size": 204708,
+      "sha256": "26b5fd21982e630c4906e1f6e4f8495057154cb80ff75533ec1d20efc182ccd2",
+      "md5": "7e7a64c21d6a1025ab1c75337f3b0f47"
     },
     {
       "path": "main.lua",
@@ -18,9 +24,9 @@
     },
     {
       "path": "rr_core.lua",
-      "size": 47878,
-      "sha256": "c37fe4f7fa7c88f91e29db79a087481d1c728290813a964ca885d61767b37c65",
-      "md5": "c5561582a736afda919c0c1b333e58d0"
+      "size": 47940,
+      "sha256": "1715b93b8295eace389adad7303f3179263ad30443cebc2001bd5c39a3e8b144",
+      "md5": "e4860a4910f3ddfa667bec2f081e4627"
     },
     {
       "path": "rr_deps.lua",
@@ -30,9 +36,9 @@
     },
     {
       "path": "rr_errors.lua",
-      "size": 6494,
-      "sha256": "e683d71b2a0c4f039858101da3e3cabf4bd15fba46b1a4f8ea4daa74d4b8da04",
-      "md5": "27933802aa72e35524b37c4d30251635"
+      "size": 6686,
+      "sha256": "660269d04306281f10d14ce53396b985725ac1cfe6d095e82eda3ad15d754d65",
+      "md5": "d95c9c9ebe87729455a8577337ebd37c"
     },
     {
       "path": "rr_icon.svg",
@@ -42,9 +48,9 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 78108,
-      "sha256": "0951d176f1aa4ebc60d1fb5c6878a865d739cc6ecc486aecde321626111c011d",
-      "md5": "488dfc8739cb3d521c8d54a9d01896f5"
+      "size": 79380,
+      "sha256": "c774c7ce85482a498448ff25c5ce6ff3a27b301e69fc9860636d4b4559a0b943",
+      "md5": "011aa9f158a7e94720c607d2b692f9cb"
     },
     {
       "path": "rr_updater.lua",

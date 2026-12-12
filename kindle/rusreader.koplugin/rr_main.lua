@@ -3,10 +3,12 @@
 --   • tap a word: popup with its dictionary form, meaning and New / Learning / Known / Ignore (a NEW word becomes
 --     LEARNING; tap the same word again to cycle); Not this word, the sentence's translation, KOReader's dictionary
 --   • long press a word: the same popup (instead of KOReader's highlight menu, only in RusReader stories)
---   • turning the page makes the NEW words you did not tap KNOWN; "Finished: open the next story" at the end
+--   • turning the page can make the NEW words you did not tap KNOWN (a setting, off by default); "Finished: open the
+--     next story" at the end
 --   • flashcards: warm-up cards at the start of each story, the story's words and all due cards at the end, and
 --     "Flashcards" in the RusReader tab (graded on the website with the Flashcards page's own rules)
--- It has its own tab in KOReader's top menu bar, with the website's settings (synced both ways).
+-- It has its own tab in KOReader's top menu bar, with the website's settings (synced both ways), and opens the
+-- project handbook "About Rus Reader" (about_rus_reader.html, built from docs/about-rus-reader.md).
 -- Changes are saved on the Kindle at once (works offline) and go to the cloud outbox when Wi-Fi is on: by themselves
 -- a minute after your last change, when you close a story or finish flashcards, and with Sync now.
 -- Every failure shows an error code (rr_errors.lua) and is written, with timings, to koreader/rusreader/rusreader.log.
@@ -484,7 +486,7 @@ local TAB_ITEMS = {
     "----------------------------",
     "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
     "----------------------------",
-    "rusreader_account", "rusreader_help",
+    "rusreader_account", "rusreader_help", "rusreader_about",
 }
 
 -- KOReader shows icons from koreader/icons/ only if that folder existed when it started; our icon is copied
@@ -811,19 +813,37 @@ function RusReader:openStory(story)
     if not write_story(story) then return show_error(Errors.new("RR-STORY-02", story_path(story))) end
     local file = story_path(story)
     S.fresh_file = file
-    local ok, err = pcall(function()
-        -- the live reader first: this plugin instance may belong to a story that was closed since
-        local RUI = require("apps/reader/readerui")
-        local live = RUI.instance
-        if live and live.document and live.switchDocument then
-            live:switchDocument(file)
-        elseif self.ui.document and self.ui.switchDocument then
-            self.ui:switchDocument(file)
-        else
-            RUI:showReader(file)
-        end
-    end)
+    local ok, err = pcall(function() self:openFile(file) end)
     if not ok then show_error(Errors.new("RR-STORY-03", err)) end
+end
+
+-- Opens a file in KOReader's reader: the live reader first (this plugin instance may belong to a book closed since)
+function RusReader:openFile(file)
+    local RUI = require("apps/reader/readerui")
+    local live = RUI.instance
+    if live and live.document and live.switchDocument then
+        live:switchDocument(file)
+    elseif self.ui.document and self.ui.switchDocument then
+        self.ui:switchDocument(file)
+    else
+        RUI:showReader(file)
+    end
+end
+
+-- "About Rus Reader": the project handbook (docs/about-rus-reader.md in the repository, built into
+-- about_rus_reader.html), opened as a normal book. It is copied out of the plugin folder first, so KOReader's
+-- position and notes for it (its .sdr folder) survive updates, which replace the whole plugin folder.
+local ABOUT_NAME = "about_rus_reader.html"
+function RusReader:openAbout()
+    local src = read_file(PLUGIN_DIR .. "/" .. ABOUT_NAME)
+    if not src or src == "" then return show_error(Errors.new("RR-DOC-01", "missing " .. ABOUT_NAME)) end
+    local file = DATA_DIR .. "/" .. ABOUT_NAME
+    if read_file(file) ~= src and not Deps.write_file(file, src) then
+        return show_error(Errors.new("RR-DOC-01", "could not write " .. file))
+    end
+    info("opening About Rus Reader,", #src, "bytes")
+    local ok, err = pcall(function() self:openFile(file) end)
+    if not ok then show_error(Errors.new("RR-DOC-01", err)) end
 end
 
 function RusReader:nextStory(skip_id)
@@ -1677,6 +1697,7 @@ function RusReader:menuItems()
                 { text = _("Version ") .. self.version, keep_menu_open = true, callback = function() end },
             },
         },
+        rusreader_about = { text = _("About Rus Reader"), callback = guarded("about", function() self:openAbout() end) },
     }
 end
 

@@ -1,13 +1,13 @@
 # RusReader for KOReader (Kindle plugin)
 
-**Version 0.4: the reader, with its own tab, the website's settings, error codes and live story-job progress.** Your RusReader stories open as KOReader books:
+**Version 0.9: the reader, with its own tab, the website's settings, flashcards, a story library with tags, error codes, live story-job progress and the project handbook (About Rus Reader).** Everything is described in detail in section 18 of `docs/about-rus-reader.md`. Your RusReader stories open as KOReader books:
 - **Tap a word**: popup with its dictionary form and meaning, and **New / Learning / Known / Ignore**. A new word
   becomes learning on the first tap; tap the same word again to cycle (learning → known → new). The popup also has
   **Not this word** (the other dictionary word for that form), **Translate the sentence** and **Dictionary**
   (KOReader's own).
 - **Long press a word**: the same popup instead of KOReader's highlight menu (only in RusReader stories).
 - Lines under words: **dotted = new**, **solid = learning**, none = known.
-- **Turning the page** makes the new words you did not tap known (Reader settings can turn it off).
+- **Turning the page** can make the new words you did not tap known (Reader settings; off by default).
 - At the end: **Words in this story**, then **Finished: open the next story**.
 - Everything is saved on the Kindle at once and works offline; with Wi-Fi on, changes go to the cloud.
   Your word list changes the next time the website or the story job (every 15 minutes) syncs.
@@ -15,9 +15,10 @@
 
 **Its own tab** in KOReader's top menu bar (the RusReader icon, just left of the ☰ menu; on the first start after
 installing it shows a book icon, the Я icon from the next start):
-Continue reading • Stories • Sync now • Make a story now • Story settings • Reader settings • More settings
-(story fine-tuning, learning rules) • Unlock / Lock • Updates and help (Check for updates, Go back to the previous
-version, Show log, Send log to the cloud, version).
+Continue reading • Stories • Flashcards • Sync now • Make a story now • Story settings • Reader settings • More settings
+(story fine-tuning, learning rules, story folder) • Unlock / Lock • Updates and help (Check for updates, Go back to the
+previous version, Show log, Send log to the cloud, version) • **About Rus Reader** (the project handbook, opened as a
+book; it ships with every update and is built from `docs/about-rus-reader.md`).
 - **Settings are the website's** (story length, new words, topic, AI effort, proofreading, stories kept ready, known
   words needed, auto-known, known words sent, new-word %, which known words, prompt caching, learning cap, reviews,
   word list size). They come down with each sync; a change on the Kindle is sent at once (or when Wi-Fi is back) and
