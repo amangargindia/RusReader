@@ -25,6 +25,9 @@
 //   POST { doc: "events", content: [...] } -> { saved }  word events (leximeter_word_events); malformed rows are skipped,
 //                                          ids already stored are ignored, so retries are safe
 //   GET  ?doc=events                     -> { content: [events, oldest first] }
+//   GET  ?stats=summary|daily|words|stories|events&key=<stats key> -> text/csv, read-only, for the Google Sheet
+//        (IMPORTDATA can send no headers, so the key goes in the URL). The key is made by migration
+//        20261212100000, kept in Supabase Vault and read with leximeter_stats_key(); it opens nothing else.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").toLowerCase();
@@ -209,6 +212,117 @@ async function tick() {
   return { ok: d.ok, action: d.ok ? "started" : "failed", github: d.status, message: d.message, ...info };
 }
 
+// ---- Read-only stats as CSV (for the Google Sheet's IMPORTDATA) ----------------------------------
+// Must match ACTIVITY_KEYS in src/js/progress.js (per-device daily counters, one array per day)
+const ACTIVITY_KEYS = ["reviews", "again", "learned", "started", "sorted", "stories", "storyWords", "delivered", "offList", "added"];
+const STATS = ["summary", "daily", "words", "stories", "events"];
+
+function csvCell(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  let s = typeof v === "number" ? (Number.isFinite(v) ? String(v) : "") : String(v);
+  s = s.replace(/[\r\n]+/g, " ");
+  if (/^[=+\-@]/.test(s) && !/^-?\d/.test(s)) s = "'" + s;   // never let a value run as a formula in the sheet
+  return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function csv(header: string[], rows: unknown[][]) {
+  const body = [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
+  return new Response(body, { headers: { ...CORS, "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+function unpackRows(packed: { k?: string[]; rows?: unknown[][] } | null) {
+  if (!packed || !Array.isArray(packed.rows)) return [];
+  const keys = Array.isArray(packed.k) ? packed.k : [];
+  return packed.rows.map((row) => {
+    const o: Record<string, unknown> = {};
+    keys.forEach((k, i) => { if (Array.isArray(row) && row[i] !== null && row[i] !== undefined) o[k] = row[i]; });
+    return o;
+  }).filter((w) => !w.deleted && w.id);
+}
+
+const day = (v: unknown) => (typeof v === "string" && v.length >= 10 ? v.slice(0, 10) : "");
+const gloss = (v: unknown) => String(v || "").split(/[;,]/)[0].trim().slice(0, 60);
+
+async function statsCsv(kind: string) {
+  if (kind === "daily") {
+    const r = await db.from("leximeter_docs").select("activity:content->activity").eq("id", "data").maybeSingle();
+    if (r.error) throw r.error;
+    const act = (r.data?.activity || {}) as Record<string, Record<string, number[]>>;
+    const byDay: Record<string, number[]> = {};
+    Object.values(act).forEach((days) => Object.entries(days || {}).forEach(([d, arr]) => {
+      if (!DAY_RE.test(d) || !Array.isArray(arr)) return;
+      const t = byDay[d] || (byDay[d] = ACTIVITY_KEYS.map(() => 0));
+      ACTIVITY_KEYS.forEach((_, i) => { t[i] += Number(arr[i]) || 0; });
+    }));
+    const rows = Object.keys(byDay).sort().map((d) => [d, ...byDay[d]]);
+    return csv(["Date", "Reviews", "Again", "Learned", "Started learning", "Sorted", "Stories", "Story words", "Delivered to Kindle", "Off-list words", "Words added"], rows);
+  }
+  if (kind === "words" || kind === "summary") {
+    const r = await db.from("leximeter_docs").select("packed:content->packed, updated_at").eq("id", "data").maybeSingle();
+    if (r.error) throw r.error;
+    const words = unpackRows(r.data?.packed || null);
+    if (kind === "summary") {
+      const rd = await db.from("leximeter_docs").select("stories:content->stories, done:content->done, updated_at").eq("id", "reader").maybeSingle();
+      if (rd.error) throw rd.error;
+      const ready = Array.isArray(rd.data?.stories) ? rd.data!.stories as { id?: string }[] : [];
+      const done = (rd.data?.done && typeof rd.data.done === "object" ? rd.data.done : {}) as Record<string, unknown>;
+      const total = await db.from("leximeter_stories").select("id", { count: "exact", head: true });
+      const ev = await db.from("leximeter_word_events").select("id", { count: "exact", head: true });
+      return csv(["Item", "Value"], [
+        ["Data pulled at (UTC)", new Date().toISOString().slice(0, 16).replace("T", " ")],
+        ["Words last synced (UTC)", String(r.data?.updated_at || "").slice(0, 16).replace("T", " ")],
+        ["Words in list", words.length],
+        ["Reader stories ready", ready.filter((s) => s && s.id && !done[s.id]).length],
+        ["Reader stories finished", Object.keys(done).length],
+        ["Stories saved in history", total.count ?? ""],
+        ["Word events logged", ev.count ?? ""],
+      ]);
+    }
+    const order: Record<string, number> = { learning: 0, dont_know: 1, known: 2, ignored: 3, new: 4 };
+    const rows = words
+      .map((w): Record<string, unknown> & { status: string } => ({ ...w, status: String(w.status || "new") }))
+      .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || (Number(a.rank) || 999999) - (Number(b.rank) || 999999))
+      .map((w) => [w.word, gloss(w.meaning), w.pos || "", w.rank ?? "", w.status, day(w.statusAt), day(w.learningStartedAt),
+        day(w.firstKnownAt), day(w.matureAt), w.reviewCount || 0, w.lapses || 0, w.relapses || 0,
+        Math.round((Number(w.easeFactor) || 2.5) * 100) / 100, w.interval || 0, w.maxInterval || 0, day(w.nextReview),
+        w.storyUses || 0, w.storyHits || 0, w.daysToLearn || 0, w.storiesToLearn || 0, w.source || "core"]);
+    return csv(["Word", "Meaning", "Part of speech", "Rank", "Status", "Status since", "Started learning", "First known",
+      "Mature", "Reviews", "Lapses", "Relapses", "Ease", "Interval (days)", "Longest interval", "Next review",
+      "Story uses", "Story hits", "Days to learn", "Stories to learn", "Source"], rows);
+  }
+  if (kind === "stories") {
+    const { data, error } = await db.from("leximeter_stories")
+      .select("id, created_at, story_date, source, title, model, topic, target_word_count, learning_words, known_words, off_list_rate, usage")
+      .order("created_at", { ascending: true }).limit(20000);
+    if (error) throw error;
+    const len = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+    const rows = (data || []).map((s) => {
+      const u = (s.usage || {}) as Record<string, number>;
+      const learn = Array.isArray(s.learning_words) ? s.learning_words as { isNew?: boolean }[] : [];
+      return [s.id, String(s.created_at).slice(0, 16).replace("T", " "), day(s.created_at), s.source, s.title || "", s.model || "",
+        s.topic || "", s.target_word_count ?? "", learn.length, learn.filter((w) => w && w.isNew).length, len(s.known_words),
+        s.off_list_rate ?? "", u.calls ?? "", u.prompt_tokens ?? "", u.cached_tokens ?? "", u.cache_write_tokens ?? "",
+        u.completion_tokens ?? "", u.reasoning_tokens ?? ""];
+    });
+    return csv(["Story id", "Created (UTC)", "Date", "Source", "Title", "Model", "Topic", "Target length", "Learning words",
+      "New learning words", "Known words", "Off-list %", "API calls", "Input tokens", "Cached tokens", "Cache write tokens",
+      "Output tokens", "Reasoning tokens"], rows);
+  }
+  // events
+  const rows = (await readAll("leximeter_word_events", "at", true, 500000) as Record<string, unknown>[]).map((e) => [
+    String(e.at).slice(0, 16).replace("T", " "), e.day, e.word, e.type, e.via ?? "", e.from_status ?? "", e.to_status ?? "",
+    e.grade ?? "", e.outcome ?? "", e.interval_after ?? "", e.ease ?? ""]);
+  return csv(["Time (UTC)", "Date", "Word", "Type", "Via", "From", "To", "Grade", "Outcome", "Interval after", "Ease"], rows);
+}
+
+// Constant-time compare for the stats key
+function sameKey(a: string, b: string) {
+  if (!a || !b || a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
@@ -220,6 +334,14 @@ Deno.serve(async (req) => {
       const result = await tick();
       console.log("tick", JSON.stringify(result));
       return json(result);
+    }
+    const statsKind = req.method === "GET" ? new URL(req.url).searchParams.get("stats") : null;
+    if (statsKind !== null) {
+      const { data: expected, error } = await db.rpc("leximeter_stats_key");
+      if (error) throw error;
+      if (!sameKey(new URL(req.url).searchParams.get("key") || "", String(expected || ""))) return json({ error: "Bad stats key" }, 401);
+      if (!STATS.includes(statsKind)) return json({ error: "Unknown stats table" }, 400);
+      return await statsCsv(statsKind);
     }
     const authErr = await checkToken(req.headers.get("x-lexi-token") || "");
     if (authErr) return json({ error: authErr }, 401);
