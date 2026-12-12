@@ -292,7 +292,7 @@ function hydrateReaderSettings() {
   if (!el('cfgReaderBuffer')) return;
   el('cfgReaderBuffer').value = cfg.readerBuffer || 4;
   el('cfgReaderTarget').value = comprehensionTarget();
-  el('cfgReaderAutoKnown').checked = cfg.readerAutoKnown !== false;
+  el('cfgReaderAutoKnown').checked = cfg.readerAutoKnown === true;
   el('cfgReaderColor').value = cfg.readerColor || '';
   el('cfgReaderFont').value = cfg.readerFont ? String(cfg.readerFont) : '0';
   renderReaderBufferStatus();

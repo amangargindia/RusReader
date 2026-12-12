@@ -28,7 +28,7 @@ Core.SETTINGS = {
     { group = "story", key = "proofreadEffort", label = "Proofread effort", type = "choice", choices = EFFORTS, default = "medium" },
     { group = "reader", key = "readerBuffer", label = "Stories kept ready", type = "int", min = 1, max = 10, step = 1, default = 4 },
     { group = "reader", key = "readerTarget", label = "Known words a story needs (%)", type = "int", min = 50, max = 100, step = 1, default = 95 },
-    { group = "reader", key = "readerAutoKnown", label = "Turning the page makes untapped new words known", type = "bool", default = true },
+    { group = "reader", key = "readerAutoKnown", label = "Turning the page makes untapped new words known", type = "bool", default = false, help = "Off: a word is known only when you mark it." },
     { group = "tuning", key = "promptKnownCount", label = "Known words sent with each story", type = "int", min = 1, max = 200, step = 5, default = 35 },
     { group = "tuning", key = "promptTargetPct", label = "New words in the text (%)", type = "int", min = 1, max = 30, step = 1, default = 7 },
     { group = "tuning", key = "promptKnownMode", label = "Which known words", type = "choice", default = "rotate",

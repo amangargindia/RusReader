@@ -531,14 +531,14 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
     const r = applyKindleBox([
       { id: 'kr1', k: 'r', at: kr1At, key: 'storyLengthWords', v: 700 },
       { id: 'kr2', k: 'r', at: '2026-12-12T04:00:00.000Z', key: 'promptTopic', v: 'kindle' },
-      { id: 'kr3', k: 'r', at: later(1), key: 'readerAutoKnown', v: false },
+      { id: 'kr3', k: 'r', at: later(1), key: 'readerAutoKnown', v: true },
       { id: 'kr4', k: 'r', at: later(2), key: 'language', v: 'de' }
     ]);
     const payload = buildDataPayload();
     return { r, len: cfg.storyLengthWords, topic: cfg.promptTopic, auto: payload.rules.readerAutoKnown,
       ts: payload.rulesTs.storyLengthWords === kr1At, lang: cfg.language, applied: !!payload.kindleApplied.kr4 };
   });
-  ok(kr.r.rules === 2 && kr.len === 700 && kr.topic === 'here' && kr.auto === false && kr.ts === true && kr.lang !== 'de' && kr.applied,
+  ok(kr.r.rules === 2 && kr.len === 700 && kr.topic === 'here' && kr.auto === true && kr.ts === true && kr.lang !== 'de' && kr.applied,
     'Kindle settings: newer changes taken with their time, older ones lose, unknown keys ignored', JSON.stringify(kr));
 
   // Kindle flashcards ('v' events): graded with the Flashcards page's own rules, once; a later review here wins

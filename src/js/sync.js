@@ -527,7 +527,7 @@ function buildRulesPayload() {
     vocabLimit: vocabLimit(),
     readerBuffer: cfg.readerBuffer,
     readerTarget: cfg.readerTarget,
-    readerAutoKnown: cfg.readerAutoKnown !== false
+    readerAutoKnown: cfg.readerAutoKnown === true
   };
 }
 

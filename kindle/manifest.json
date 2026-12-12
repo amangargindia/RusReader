@@ -1,14 +1,14 @@
 {
   "name": "rusreader",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "dir": "rusreader.koplugin",
   "notes": "Make a story now no longer starts a second story: if one is already being made (by the button, by the 20-minute clock, or before KOReader restarted) it takes you back to that progress box, with the real time it has been running. The menu entry says Story is being made: show progress while one runs.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "d9d2e11efd1b0a983e7ee42a3e1da2e129a4dc332a69b86582a06a7bc2d275be",
-      "md5": "b0c0249bfa157a5c48f0741c65963e52"
+      "sha256": "6015be4eafd5467adf936a00a6c582d9842534d96f8c8ddd16c72041dbd1bb49",
+      "md5": "1c75d41a1feac468b740e5c4d54be2c8"
     },
     {
       "path": "main.lua",
@@ -18,9 +18,9 @@
     },
     {
       "path": "rr_core.lua",
-      "size": 47823,
-      "sha256": "abcc3a1ecf8cfd564c9420765d327a5570fc3e947a9ac4cdb65a7f333d953ab0",
-      "md5": "12dc09969d50dc6bd7988b367bb207de"
+      "size": 47878,
+      "sha256": "c37fe4f7fa7c88f91e29db79a087481d1c728290813a964ca885d61767b37c65",
+      "md5": "c5561582a736afda919c0c1b333e58d0"
     },
     {
       "path": "rr_deps.lua",

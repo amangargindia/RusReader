@@ -461,7 +461,7 @@ function onPageTap(e) {
 // ---- navigation -----------------------------------------------------------------------------------------
 // Every new word on the page you are leaving that you did not tap becomes Known (Setup → Reader can turn it off)
 function autoMarkPageKnown() {
-  if (cfg.readerAutoKnown === false || !rdStory || isWordsPage()) return 0;
+  if (cfg.readerAutoKnown !== true || !rdStory || isWordsPage()) return 0;
   const r = rdPages[rdPage];
   const seen = {};
   let n = 0;

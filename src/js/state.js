@@ -140,7 +140,7 @@ const DEFAULT_CFG = {
   // Reader (the front page, index.html). Synced with the rules, so the GitHub story job uses the same values.
   readerBuffer: 4,        // stories kept ready to read
   readerTarget: 95,       // comprehension target: % of a story's words you know or are learning
-  readerAutoKnown: true,  // turning the page marks every untapped new word on it Known (LingQ-style)
+  readerAutoKnown: false, // off: a word is Known only when you mark it (popup or flashcards). On: turning the page marks every untapped new word on it Known (LingQ-style)
   readerColor: '',        // '' = auto (colour off on a Kindle), 'on', 'off'; this device only
   readerFont: 0           // reader font size in px (0 = auto); this device only
 };
