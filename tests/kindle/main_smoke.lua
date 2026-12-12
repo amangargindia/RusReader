@@ -67,7 +67,10 @@ package.preload["ssl.https"] = function()
                 if r.method == "GET" then
                     local doc = r.url:match("doc=(%w+)")
                     local since = r.url:match("since=([^&]+)")
-                    if doc == "jobstatus" then return reply(200, json.encode(job_state)) end
+                    if doc == "jobstatus" then
+                        if not r.url:find("after=", 1, true) and job_state.status == "completed" then return reply(200, json.encode({ found = false })) end
+                        return reply(200, json.encode(job_state))
+                    end
                     if since and since == stamps[doc] then return reply(200, json.encode({ unchanged = true, updatedAt = stamps[doc] })) end
                     if doc == "data" then data_downloads = data_downloads + 1 end
                     return reply(200, json.encode({ content = docs[doc], updatedAt = stamps[doc] }))
@@ -326,9 +329,11 @@ link_at[30] = "rr:next"
 rd2.ui.zones.rusreader_word_tap.handler({ pos = { x = 30, y = 1 } })
 ok(last().ok_text == "Make a story", "after the last story it offers to make a story")
 last().ok_callback()
-local q = requests[#requests]
-ok(q.url == CLOUD and json.decode(q.body).doc == "refill" and q.headers["x-lexi-token"], "Make a story asks the cloud function, which starts the story job")
-ok(last().text:find("Making your story", 1, true) and last().dismiss_callback, "a progress box appears (tap to hide)")
+local refill_posts = 0
+local sample
+for _, r in ipairs(requests) do if r.body and r.body:find('"refill"', 1, true) then refill_posts = refill_posts + 1; sample = r end end
+ok(refill_posts == 1 and sample.url == CLOUD and sample.headers["x-lexi-token"], "finishing the story asked the cloud function once, which starts the story job")
+ok(last().text:find("Making your story", 1, true) and last().dismiss_callback, "Make a story now (a job was already started) goes back to its progress box, starting nothing new")
 local function run_poll()   -- the plugin always keeps exactly one next check scheduled
     local t = table.remove(scheduled)
     ok(t ~= nil, "a next check is scheduled")
@@ -379,13 +384,37 @@ items.rusreader_make.callback()
 job_state = { found = true, id = 79, status = "completed", conclusion = "failure" }
 run_poll()
 ok(last().text:find("RR-GH-JOB", 1, true) and last().text:find("79", 1, true), "a failed job gives RR-GH-JOB with the run number")
--- a job already running (started by the 20-minute clock): watch that one
+-- a job is already running (started by the 20-minute clock, or before KOReader restarted): go back to it, start nothing
+local function count_refills() local n = 0 for _, r in ipairs(requests) do if r.body and r.body:find('"refill"', 1, true) then n = n + 1 end end return n end
 job_running = true
+job_state = { found = true, id = 80, status = "in_progress", step = "Refill the reader's story buffer", done = 8, total = 12, runAge = 125,
+    createdAt = "2026-12-12T05:11:08Z",
+    progress = { stage = "The AI is writing the story", story = 1, of = 2, attempt = 1, attempts = 3, ageSeconds = 3, log = {} } }
+local refills = count_refills()
 items.rusreader_make.callback()
-ok(last().text:find("Making your story", 1, true), "a running job is shown, not started twice")
-job_state = { found = true, id = 80, status = "completed", conclusion = "success", story = "success" }
+ok(count_refills() == refills, "a job already running: no new job is started")
+ok(last().text:find("Making your story", 1, true) and last().text:find("The AI is writing the story", 1, true) and last().text:find("2:05", 1, true),
+    "it shows that job's real stage and how long it has really been running, at once", last().text)
+ok(items.rusreader_make.text_func() == "Story is being made: show progress", "the menu entry says so while a story is being made")
+last().dismiss_callback()   -- hide it, then ask again
+local hidden_shown = #shown
+items.rusreader_make.callback()
+ok(#shown == hidden_shown + 1 and last().text:find("The AI is writing the story", 1, true) and count_refills() == refills, "tapping again brings the same box back, still nothing new started")
+job_state = { found = true, id = 80, status = "completed", conclusion = "success", story = "success", runAge = 400 }
 run_poll()
 job_running = false
+ok(items.rusreader_make.text_func() == "Make a story now", "when the job ends the entry is Make a story now again")
+-- KOReader restarted while a job ran: the plugin forgot it, asks the cloud, and still attaches
+do
+    job_running = true
+    job_state = { found = true, id = 81, status = "in_progress", step = "Install Playwright", done = 4, total = 12, runAge = 40, createdAt = "2026-12-12T06:00:00Z" }
+    local r0 = count_refills()
+    items.rusreader_make.callback()
+    ok(count_refills() == r0 and last().text:find("Installing the tools", 1, true) and last().text:find("0:40", 1, true), "after a restart: attaches to the running job, shows its age", last().text)
+    job_state = { found = true, id = 81, status = "completed", conclusion = "success", story = "success", runAge = 300 }
+    run_poll()
+    job_running = false
+end
 -- GitHub refuses: an error code with the fix
 github_code = 403
 items.rusreader_make.callback()

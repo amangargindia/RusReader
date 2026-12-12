@@ -1,1 +1,1 @@
-Make a story now shows what the job is doing in small steps: which story and try, the AI writing, proofreading, checking every word against your list, the percent you know, saving. It also shows what just finished and when the job last reported, and says so if it goes quiet.
+Make a story now no longer starts a second story: if one is already being made (by the button, by the 20-minute clock, or before KOReader restarted) it takes you back to that progress box, with the real time it has been running. The menu entry says Story is being made: show progress while one runs.

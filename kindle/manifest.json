@@ -1,14 +1,14 @@
 {
   "name": "rusreader",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "dir": "rusreader.koplugin",
-  "notes": "Make a story now shows what the job is doing in small steps: which story and try, the AI writing, proofreading, checking every word against your list, the percent you know, saving. It also shows what just finished and when the job last reported, and says so if it goes quiet.",
+  "notes": "Make a story now no longer starts a second story: if one is already being made (by the button, by the 20-minute clock, or before KOReader restarted) it takes you back to that progress box, with the real time it has been running. The menu entry says Story is being made: show progress while one runs.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 296,
-      "sha256": "7e0fef092b2896842b3205fd5bd643ca1739f54a845109431eb342afa96f38fc",
-      "md5": "0594bb6134282797bb063f8eb0a970f1"
+      "sha256": "efc59f6f637fe1273307aace7d8aeb2f3d900cf1627ce4070f5592a13b38b912",
+      "md5": "8f5de3da6f32d08d1abbc8e308001543"
     },
     {
       "path": "main.lua",
@@ -42,9 +42,9 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 51320,
-      "sha256": "56e18b74f463bf6a3dfc818a230db787acddcc987a2156dce87a9d74b2fe0dd5",
-      "md5": "9c0ffa6382465d77f65c5b60b038ee1a"
+      "size": 52890,
+      "sha256": "539692d52581d97d395ad4102fe2690f6893eeaec9c53e97212cdca1c1694949",
+      "md5": "baf10952523355b6689786a4fe867dd4"
     },
     {
       "path": "rr_updater.lua",

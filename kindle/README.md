@@ -23,7 +23,7 @@ version, Show log, Send log to the cloud, version).
   word list size). They come down with each sync; a change on the Kindle is sent at once (or when Wi-Fi is back) and
   the website takes it if it is newer than the website's own change of that setting.
 - **Make a story now** asks the cloud function (`refill`), which starts the GitHub story job with the
-  `GITHUB_DISPATCH_TOKEN` secret (or follows the job already running). A progress box then shows what the job is
+  `GITHUB_DISPATCH_TOKEN` secret (or follows the job already running). Pressing it while a story is already being made (by the button, the 20-minute clock, or before KOReader restarted) goes back to that box and starts nothing new; the menu entry then reads "Story is being made: show progress". A progress box shows what the job is
   doing in small steps, updated every 10 s from `?doc=jobstatus`: which story and try ("Story 1 of 2 · try 2 of 3"),
   the AI writing, proofreading, looking up words, the percent you know, saving; what just finished (✓); and when the
   job last reported. The job reports itself every 8 s to the doc `jobprogress` (`jobStage` in `src/js/readergen.js`);

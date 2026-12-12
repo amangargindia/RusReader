@@ -234,11 +234,13 @@ Deno.serve(async (req) => {
       }
       if (doc === "jobstatus") {
         const token = Deno.env.get("GITHUB_DISPATCH_TOKEN") || req.headers.get("x-lexi-token") || "";
-        const after = Date.parse(new URL(req.url).searchParams.get("after") || "") || 0;
+        const afterParam = new URL(req.url).searchParams.get("after");
+        const after = Date.parse(afterParam || "") || 0;
         const runs = await recentRuns(token);
         if (runs === null) return json({ found: false, error: "GitHub refused to list the story job's runs" });
+        // Without "after": only a job that is running now (the Kindle asks this to go back to a job in progress)
         const run = runs.find((r) => ACTIVE.includes(r.status)) ||
-          runs.find((r) => Date.parse(r.created_at) >= after - 120000);
+          (afterParam ? runs.find((r) => Date.parse(r.created_at) >= after - 120000) : undefined);
         if (!run) return json({ found: false });
         let step = "", doneSteps = 0, total = 0, story = "";
         let progress: Record<string, unknown> | null = null;
@@ -259,6 +261,7 @@ Deno.serve(async (req) => {
         }
         return json({
           found: true, id: run.id, status: run.status, conclusion: run.conclusion, event: run.event, step, done: doneSteps, total, story, progress,
+          runAge: Math.max(0, Math.round((Date.now() - Date.parse(run.created_at)) / 1000)),
           createdAt: run.created_at, startedAt: run.run_started_at || null, updatedAt: run.updated_at,
         });
       }

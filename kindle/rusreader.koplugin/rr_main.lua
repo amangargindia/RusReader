@@ -838,6 +838,14 @@ function RusReader:pollJob(job)
         return show_error(e)
     end
     local js, err = cloud().get_raw("jobstatus", job.after)
+    self:handleJobStatus(job, js, err)
+end
+
+-- One answer of ?doc=jobstatus: update the box, finish, or give up. Schedules the next look.
+function RusReader:handleJobStatus(job, js, err)
+    if S.job ~= job then return end
+    if js and tonumber(js.runAge) then job.started = os.time() - tonumber(js.runAge) end   -- GitHub's clock, not the Kindle's
+    local elapsed = os.time() - job.started
     if not js then
         job.fails = job.fails + 1
         warn("story job status failed (" .. job.fails .. "):", Errors.line(err))
@@ -872,7 +880,8 @@ function RusReader:pollJob(job)
         if stage.quiet then lines[#lines + 1] = _("No news for a while: GitHub may be busy. Still waiting.") end
         lines[#lines + 1] = ""
         lines[#lines + 1] = _("Tap to hide. RusReader tells you when it is ready.")
-        self:showProgress(table.concat(lines, "\n"))
+        job.last_box = table.concat(lines, "\n")
+        self:showProgress(job.last_box)
     end
     UIManager:scheduleIn(JOB_POLL_SECONDS, function() guarded("story job", function() self:pollJob(job) end)() end)
 end
@@ -912,17 +921,26 @@ function RusReader:jobFinished(job, stage, js)
     end
 end
 
-function RusReader:watchJob(quiet, asked_epoch)
-    if S.job then   -- already watching: just show it again
-        if not quiet then S.job.hidden = false; S.job.quiet = false; self:showProgress(_("Making your story") .. "…") end
+-- js = the job's status when attaching to a job that is already running (its real age and stage show at once)
+function RusReader:watchJob(quiet, asked_epoch, js)
+    if S.job then   -- already watching: show the same box again, with the time it has really been running
+        if not quiet then
+            S.job.hidden = false
+            S.job.quiet = false
+            self:showProgress(S.job.last_box or (_("Making your story") .. "…"))
+        end
         return
     end
     local known = {}   -- stories already on the Kindle: any other one is the new story
     for _i, st in ipairs(S.st.reader.stories or {}) do known[st.id] = true end
-    S.job = { started = os.time(), after = Core.iso_now(asked_epoch or os.time()), known = known, quiet = quiet,
+    S.job = { started = os.time(), after = js and js.createdAt or Core.iso_now(asked_epoch or os.time()), known = known, quiet = quiet,
               hidden = quiet, fails = 0 }
-    if not quiet then self:showProgress(_("Making your story") .. "\n\n" .. _("Asking GitHub to start the story job") .. "…") end
     local job = S.job
+    if js then   -- attached to a running job: show where it is now, not "starting"
+        info("watching the story job that is already running (run", tostring(js.id) .. ", " .. Core.clock_text(tonumber(js.runAge) or 0) .. " so far)")
+        return self:handleJobStatus(job, js)
+    end
+    if not quiet then self:showProgress(_("Making your story") .. "\n\n" .. _("Asking GitHub to start the story job") .. "…") end
     UIManager:scheduleIn(JOB_FIRST_POLL, function() guarded("story job", function() self:pollJob(job) end)() end)
 end
 
@@ -930,6 +948,13 @@ function RusReader:makeStory(quiet)
     ensure()
     if not S.token then return self:askPin(function() self:makeStory() end) end
     local function go()
+        -- A story is already being made (by this button, by the 20-minute clock, or before KOReader restarted):
+        -- go back to its progress box. Nothing new is started.
+        if S.job then return self:watchJob(quiet) end
+        local running = cloud().get_raw("jobstatus")   -- no "after": only a job that is running now
+        if type(running) == "table" and running.found and running.status ~= "completed" then
+            return self:watchJob(quiet, nil, running)
+        end
         local asked = os.time()
         local r, err = cloud().post("refill", { doc = "refill" })
         if not r then
@@ -1103,7 +1128,10 @@ function RusReader:menuItems()
         rusreader_continue = { text = _("Continue reading"), callback = guarded("continue", function() self:continueReading() end) },
         rusreader_stories = { text = _("Stories"), callback = guarded("stories", function() self:storyList() end) },
         rusreader_sync = { text = _("Sync now"), callback = guarded("sync", function() self:syncNow(false) end) },
-        rusreader_make = { text = _("Make a story now"), callback = guarded("make", function() self:makeStory() end) },
+        rusreader_make = {
+            text_func = function() return S.job and _("Story is being made: show progress") or _("Make a story now") end,
+            callback = guarded("make", function() self:makeStory() end),
+        },
         rusreader_set_story = { text = _("Story settings"), sub_item_table_func = function() return self:settingGroup("story") end },
         rusreader_set_reader = { text = _("Reader settings"), sub_item_table_func = function() return self:settingGroup("reader") end },
         rusreader_set_more = {
