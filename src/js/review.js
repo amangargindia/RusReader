@@ -53,15 +53,6 @@ function getDueQueue() {
   }));
 }
 
-function computeNextSm2Interval(w) {
-  const cur = Number(w.interval) || 0;
-  const ef = Math.max(1.3, Number(w.easeFactor) || 2.5);
-  if (cur < 1) return 1;
-  if (cur === 1) return (w.lapses || 0) >= 3 ? 2 : 3;
-  const next = Math.round(cur * ef);
-  return Math.max(cur + 1, Math.min(365, next));
-}
-
 function renderReviewCard() {
   const queue = getDueQueue();
   document.getElementById('reviewCount').textContent = `${queue.length} left`;
@@ -159,77 +150,6 @@ function revealCard() {
   document.getElementById('fcButtons').classList.remove('hidden');
   document.getElementById('fcRevealWrap').classList.add('hidden');
   document.getElementById('fcTapHint').classList.add('hidden');
-}
-
-function applyCardRating(w, rating, today, isPracticeAhead) {
-  w.lastSeen = today;
-  w.reviewCount = (w.reviewCount || 0) + 1;
-  if (rating === 'again') {
-    w.lapses = (w.lapses || 0) + 1;
-    w.lastLapseAt = today;
-    w.easeFactor = Math.max(1.3, +((Number(w.easeFactor) || 2.5) - 0.2).toFixed(2));
-    w.interval = 0;
-    w.lastReviewed = '';
-    w.nextReview = today;
-    if (w.status === 'known') {
-      const learningCount = activeWords().filter(x => x.status === 'learning' && x.id !== w.id).length;
-      if (learningCount >= cfg.learningCap) {
-        // Learning queue is full: keep it Known (no extra slot) but restart its interval from 1 day
-        touchWord(w);
-        return 'again_kept_known';
-      }
-    }
-    stampLearningStart(w, today);
-    w.reps = 0;
-    w.status = 'learning';
-    w.graduatedAt = '';
-    touchWord(w);
-    return 'again';
-  }
-
-  if (rating === 'graduate') {
-    w.status = 'known';
-    w.reps = Math.max(w.reps || 0, cfg.gradReps);
-    w.interval = Math.max(w.interval || 0, (w.lapses || 0) >= 3 ? 4 : 7);
-    w.nextReview = addDays(today, w.interval);
-    w.lastReviewed = today;
-    w.graduatedAt = w.graduatedAt || today;
-    stampGraduation(w, today);
-    touchWord(w);
-    return 'graduated';
-  }
-
-  if (w.status === 'learning') {
-    if (w.lastReviewed !== today) {
-      w.reps = (w.reps || 0) + 1;
-      w.lastReviewed = today;
-    }
-    if (w.reps >= cfg.gradReps) {
-      w.status = 'known';
-      w.interval = (w.lapses || 0) >= 3 ? 2 : 3;
-      w.nextReview = addDays(today, w.interval);
-      w.graduatedAt = today;
-      stampGraduation(w, today);
-      touchWord(w);
-      return 'graduated';
-    }
-    w.interval = 1;
-    w.nextReview = addDays(today, 1);
-    touchWord(w);
-    return 'learning_step';
-  }
-
-  if (w.lastReviewed !== today) {
-    w.reps = (w.reps || 0) + 1;
-    w.easeFactor = Math.min(3.0, +((Number(w.easeFactor) || 2.5) + 0.05).toFixed(2));
-    w.interval = computeNextSm2Interval(w);
-    w.nextReview = addDays(today, w.interval);
-    w.lastReviewed = today;
-    touchWord(w);
-    return 'known_advanced';
-  }
-  touchWord(w);
-  return isPracticeAhead ? 'known_practiced_same_day' : 'known_same_day';
 }
 
 function rateCard(rating) {
