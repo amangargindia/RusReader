@@ -72,3 +72,12 @@ Otherwise ease = max(1.3, ease + 0.1 − (5 − g) × (0.08 + (5 − g) × 0.02)
 round(interval × ease); reps += 1. Due date = today + interval days.
 
 Newsletters are not part of this document: each Kindle fetches them from its own mailbox.
+
+## The Android app's side (Singular Goals, "Kindle sync" in Settings)
+
+* Its cards are `a:<id>` and its notes `a:<id>` with kind `"a"` (title in `b`, body in `t`); the Kindle makes no cards
+  from kind `"a"` notes. The app deck name is the card's `b`.
+* Kindle items it imports are kept under the Kindle's own id (stored on the phone as `kc:` / `kn:` + that id) in decks
+  `Kindle · <book>`, and written back under the Kindle's id, so nothing is duplicated.
+* The app compares `ts` in whole seconds and adopts a newer Kindle review (`i`, `r`, `d`). It does not replay Kindle
+  answers through its FSRS scheduler, so a card reviewed on both devices keeps the newer device's schedule.
