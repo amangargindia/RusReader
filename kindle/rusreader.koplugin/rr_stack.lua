@@ -1,268 +1,515 @@
--- RusReader for KOReader: KindleStack client (no KOReader code, testable on a computer).
--- KindleStack is a small self-hosted server (https://github.com/amangargindia/Test, folder KindleStack/). This module
--- is the Kindle side of it, so its features live in the RusReader tab next to the stories and flashcards:
---   • Notes sync: uploads the Kindle's "My Clippings.txt" (highlights, notes, bookmarks). The server parses it, keeps
---     it without duplicates and turns highlights into flashcards (a note written "question :: answer" becomes a card).
---   • Flashcards: the server's due cards come down as a list (graded here with again/hard/good/easy; a grade that
---     cannot be sent right now waits in a small outbox), and the whole deck can be saved as an EPUB book.
---   • Newsletters: the server signs in to your mailbox (IMAP), turns newsletters into EPUB files; this downloads the
---     new ones into a folder of the library and tells the server each one arrived (so an interrupted download is
---     offered again next time).
--- It is separate from RusReader's own cloud (Supabase) and sync key: it has its own server address and token, kept in
--- koreader/rusreader/stack.json.
+-- RusReader for KOReader: KindleStack, all on the Kindle (no KOReader code, tested on a computer).
+--   • Notes: reads the Kindle's "My Clippings.txt" (highlights, notes, bookmarks), keeps each clipping once.
+--   • Flashcards: a highlight becomes a fill-in-the-blank card; a note written "question :: answer" becomes a
+--     question/answer card. Reviewed here with spaced repetition (SM-2).
+--   • Sync with the owner's other apps (the Android app "Singular Goals"): notes and cards live in the shared cloud
+--     document "stack" in RusReader's Supabase (format: docs/kindlestack-sync.md). Each side merges by id; the
+--     newest change of an item wins. Same sign-in as the rest of RusReader (the PIN), no server of your own.
+--   • Newsletters: signs in to your mailbox over IMAP from the Kindle itself and saves each newsletter as an EPUB
+--     in the library (rr_mail.lua, rr_epub.lua). The mail password stays on the Kindle.
 
 local Stack = {}
 Stack.__index = Stack
 
-local GRADES = { again = true, hard = true, good = true, easy = true }
+local GRADES = { again = 0, hard = 3, good = 4, easy = 5 }
+local STOPWORDS = {}
+for w in ([[a about above after again all also am an and any are as at be because been before being below between both but by
+can did do does doing down during each few for from further had has have having he her here hers him his how i if in into is
+it its just me more most my no nor not now of off on once only or other our out over own same she should so some such than
+that the their them then there these they this those through to too under until up very was we were what when where which
+while who whom why will with would you your]]):gmatch("%a+") do STOPWORDS[w] = true end
 
--- ctx = { dir, documents_dir, http, json_encode, json_decode, read_file, write_file, exists, mkdir, rename, remove,
---         Errors, info, warn }
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function utf8_len(s) return select(2, s:gsub("[^\128-\191]", "")) end
+local function iso(t) return os.date("!%Y-%m-%dT%H:%M:%SZ", t) end
+
+-- ctx = { dir, documents_dir, read_file, write_file, json_encode, json_decode, rename, remove, mkdir, exists,
+--         Errors, Epub, Mail, hash(str) -> hex, now() -> seconds, connect(host, port) -> conn | nil, err,
+--         cloud() -> { get, put } | nil (locked), info, warn }
 function Stack.new(ctx)
-    local self = setmetatable({ ctx = ctx, cfg = {}, outbox = {} }, Stack)
+    local self = setmetatable({ ctx = ctx, cfg = {}, data = { notes = {}, cards = {} } }, Stack)
     self:load()
     return self
 end
 
-local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
-
--- "192.168.1.5:8765/" → "http://192.168.1.5:8765"
-function Stack.normalize_server(s)
-    s = trim(s)
-    if s == "" then return "" end
-    if not s:match("^https?://") then s = "http://" .. s end
-    return (s:gsub("/+$", ""))
-end
-
--- Only plain EPUB names the server made are accepted as file names (the server's answer is never trusted as a path).
-function Stack.safe_epub_name(name)
-    name = trim(name)
-    if name:match("^[%w%-_%.]+%.epub$") and not name:find("..", 1, true) and not name:match("^%.") then return name end
-    return nil
-end
-
 function Stack:path(name) return self.ctx.dir .. "/" .. name end
 
-function Stack:load()
+function Stack:now() return (self.ctx.now or os.time)() end
+
+-- ---- files ---------------------------------------------------------------------------------------------------
+local function read_json(self, name)
+    local raw = self.ctx.read_file(self:path(name))
+    if not raw or raw == "" then return nil end
+    return self.ctx.json_decode(raw)
+end
+
+local function write_json(self, name, value)
     local c = self.ctx
-    local raw = c.read_file(self:path("stack.json"))
-    local v = raw and raw ~= "" and c.json_decode(raw) or nil
-    if type(v) == "table" then
-        self.cfg = {
-            server = Stack.normalize_server(v.server),
-            token = trim(v.token),
-            news_dir = type(v.news_dir) == "string" and v.news_dir ~= "" and v.news_dir or nil,
-            clippings = type(v.clippings) == "string" and v.clippings ~= "" and v.clippings or nil,
-        }
-        self.last = type(v.last) == "table" and v.last or {}
-    else
-        self.last = {}
+    local s = c.json_encode(value)
+    local tmp = self:path(name .. ".tmp")
+    if not (s and c.write_file(tmp, s) and c.rename(tmp, self:path(name))) then
+        c.warn("KindleStack: could not save " .. name)
+        return false
     end
-    local ob = c.read_file(self:path("stack_outbox.json"))
-    local o = ob and ob ~= "" and c.json_decode(ob) or nil
-    self.outbox = type(o) == "table" and type(o.grades) == "table" and o.grades or {}
+    return true
 end
 
-function Stack:save()
-    local c = self.ctx
-    local s = c.json_encode({ v = 1, server = self.cfg.server, token = self.cfg.token, news_dir = self.cfg.news_dir,
-        clippings = self.cfg.clippings, last = self.last })
-    local ok = s and c.write_file(self:path("stack.json.tmp"), s) and c.rename(self:path("stack.json.tmp"), self:path("stack.json"))
-    if not ok then c.warn("KindleStack: could not save stack.json") end
-    return ok and true or false
+function Stack:load()
+    local v = read_json(self, "stack.json")
+    if type(v) == "table" then
+        self.cfg = type(v.cfg) == "table" and v.cfg or {}
+    end
+    local d = read_json(self, "stack_data.json")
+    if type(d) == "table" then
+        self.data = { notes = type(d.notes) == "table" and d.notes or {}, cards = type(d.cards) == "table" and d.cards or {},
+            stamp = d.stamp }
+    end
+    self.cfg.mail = type(self.cfg.mail) == "table" and self.cfg.mail or {}
+    self.cfg.last = type(self.cfg.last) == "table" and self.cfg.last or {}
+    if self.cfg.auto == nil then self.cfg.auto = true end
 end
 
-function Stack:save_outbox()
-    local c = self.ctx
-    local s = c.json_encode({ v = 1, grades = self.outbox })
-    local ok = s and c.write_file(self:path("stack_outbox.json.tmp"), s) and c.rename(self:path("stack_outbox.json.tmp"), self:path("stack_outbox.json"))
-    if not ok then c.warn("KindleStack: could not save the grade outbox") end
-end
+function Stack:save() return write_json(self, "stack.json", { v = 2, cfg = self.cfg }) end
+function Stack:save_data() return write_json(self, "stack_data.json", { v = 1, notes = self.data.notes, cards = self.data.cards, stamp = self.data.stamp }) end
 
-function Stack:configured() return (self.cfg.server or "") ~= "" and (self.cfg.token or "") ~= "" end
-
-function Stack:set_config(server, token)
-    self.cfg.server = Stack.normalize_server(server)
-    self.cfg.token = trim(token)
-    return self:save()
-end
-
+function Stack:documents_dir() return self.ctx.documents_dir end
 function Stack:news_dir() return self.cfg.news_dir or (self.ctx.documents_dir .. "/Newsletters") end
 function Stack:deck_dir() return self.ctx.documents_dir .. "/KindleStack" end
 function Stack:clippings_path() return self.cfg.clippings or (self.ctx.documents_dir .. "/My Clippings.txt") end
 
 function Stack:remember(what, text)
-    self.last[what] = { at = os.time(), text = text }
+    self.cfg.last[what] = { at = self:now(), text = text }
     self:save()
 end
 
--- One request to the server. Returns code, body on any answer; nil, error when it could not be reached.
-function Stack:request(method, path, body, json)
-    local c = self.ctx
-    if not self:configured() then return nil, c.Errors.new("RR-STACK-01") end
-    local headers = { Authorization = "Bearer " .. self.cfg.token }
-    if body then headers["Content-Type"] = json and "application/json" or "text/plain; charset=utf-8" end
-    local code, res = c.http(method, self.cfg.server .. path, headers, body)
-    if not code then
-        c.warn("KindleStack " .. method .. " " .. path .. " failed: " .. tostring(res))
-        return nil, c.Errors.new("RR-STACK-03", res)
-    end
-    c.info(string.format("KindleStack %s %s -> HTTP %d, %d bytes", method, path, code, res and #res or 0))
-    return code, res
+function Stack:last_line(what)
+    local l = self.cfg.last[what]
+    if not l then return nil end
+    local age = self:now() - (l.at or 0)
+    local ago = age < 90 and "just now" or age < 5400 and (math.floor(age / 60 + 0.5) .. " min ago")
+        or age < 172800 and (math.floor(age / 3600 + 0.5) .. " h ago") or (math.floor(age / 86400) .. " days ago")
+    return tostring(l.text) .. " (" .. ago .. ")"
 end
 
--- Turns a non-200 answer into an error table
-function Stack:http_error(code, body)
-    local E = self.ctx.Errors
-    if code == 401 then return E.new("RR-STACK-04", "HTTP 401") end
-    local msg
-    local parsed = body and body ~= "" and self.ctx.json_decode(body) or nil
-    if type(parsed) == "table" and parsed.error then msg = tostring(parsed.error) end
-    return E.new("RR-STACK-05", "HTTP " .. tostring(code) .. (msg and (": " .. msg) or ""))
-end
-
--- Like request, but only 200 is success; the parsed JSON (if any) comes back as the third value
-function Stack:ok_request(method, path, body, json)
-    local code, res = self:request(method, path, body, json)
-    if not code then return nil, res end
-    if code ~= 200 then return nil, self:http_error(code, res) end
-    return res
-end
-
--- ---- notes ---------------------------------------------------------------------------------------------------
--- Returns { parsed, new, new_cards } or nil, error
-function Stack:sync_notes()
-    local c = self.ctx
-    if not self:configured() then return nil, c.Errors.new("RR-STACK-01") end
-    local path = self:clippings_path()
-    local text = c.read_file(path)
-    if not text then return nil, c.Errors.new("RR-STACK-02", path) end
-    local res, err = self:ok_request("POST", "/api/clippings", text, false)
-    if not res then return nil, err end
-    local r = c.json_decode(res)
-    if type(r) ~= "table" then return nil, c.Errors.new("RR-STACK-06", (res or ""):sub(1, 100)) end
-    self:remember("notes", string.format("%d clippings read, %d new, %d new flashcards", r.parsed or 0, r.new or 0, r.new_cards or 0))
-    return r
-end
-
--- ---- flashcards ----------------------------------------------------------------------------------------------
--- Returns the list of due cards ({ id, book, front, back, ... }) or nil, error. Waiting grades are sent first.
-function Stack:due_cards()
-    self:flush()
-    local res, err = self:ok_request("GET", "/api/flashcards/due")
-    if not res then return nil, err end
-    local list = self.ctx.json_decode(res)
-    if type(list) ~= "table" then return nil, self.ctx.Errors.new("RR-STACK-06", (res or ""):sub(1, 100)) end
-    return list
-end
-
--- Grades one card. Returns "sent", "queued" (server not reachable: it waits in the outbox), or nil, error.
-function Stack:grade(id, grade)
-    local c = self.ctx
-    if not GRADES[grade] or type(id) ~= "number" then return nil, c.Errors.new("RR-BUG-01", "bad grade " .. tostring(grade)) end
-    local body = c.json_encode({ grade = grade })
-    local code, res = self:request("POST", "/api/flashcards/" .. string.format("%d", id) .. "/review", body, true)
-    if not code then
-        if not self:configured() then return nil, res end
-        self.outbox[#self.outbox + 1] = { id = id, grade = grade, at = os.time() }
-        self:save_outbox()
-        return "queued"
-    end
-    if code == 200 then return "sent" end
-    if code == 400 then return "sent" end   -- the card no longer exists on the server: nothing to retry
-    return nil, self:http_error(code, res)
-end
-
--- Sends the waiting grades; returns how many were sent
-function Stack:flush()
-    if #self.outbox == 0 or not self:configured() then return 0 end
-    local c = self.ctx
-    local sent, keep = 0, {}
-    for i, g in ipairs(self.outbox) do
-        local code = self:request("POST", "/api/flashcards/" .. string.format("%d", g.id) .. "/review",
-            c.json_encode({ grade = g.grade }), true)
-        if code == 200 or code == 400 then
-            sent = sent + 1
-        elseif code == nil then            -- unreachable: keep this one and everything after it, in order
-            for j = i, #self.outbox do keep[#keep + 1] = self.outbox[j] end
-            break
-        else
-            keep[#keep + 1] = g            -- refused (e.g. 401): keep it until the token is fixed
-        end
-    end
-    self.outbox = keep
-    self:save_outbox()
-    if sent > 0 then c.info("KindleStack: sent " .. sent .. " waiting flashcard grades") end
-    return sent
-end
-
--- Saves the whole deck as an EPUB book in the library. Returns the file path or nil, error.
-function Stack:download_deck()
-    local c = self.ctx
-    local res, err = self:ok_request("GET", "/flashcards.epub")
-    if not res then return nil, err end
-    if #res < 200 or res:sub(1, 2) ~= "PK" then return nil, c.Errors.new("RR-STACK-06", "not an EPUB") end
-    c.mkdir(self:deck_dir())
-    local final = self:deck_dir() .. "/Flashcards.epub"
-    if not (c.write_file(final .. ".tmp", res) and c.rename(final .. ".tmp", final)) then
-        return nil, c.Errors.new("RR-STACK-07", final)
-    end
-    self:remember("deck", "deck saved (" .. math.floor(#res / 1024) .. " KB)")
-    return final
-end
-
--- ---- newsletters ---------------------------------------------------------------------------------------------
--- Asks the server to check the mailbox, then downloads every EPUB not yet delivered.
--- Returns { downloaded = n, failed = n, files = {...}, mail_error = "text" or nil } or nil, error.
-function Stack:sync_newsletters()
-    local c = self.ctx
-    local out = { downloaded = 0, failed = 0, files = {} }
-    local code, res = self:request("POST", "/api/newsletters/fetch", "{}", true)
-    if not code and not self:configured() then return nil, res end
-    if not code then   -- checking a big mailbox can outlast our timeout: the server goes on, so look at what it has
-        out.mail_error = "the mailbox check did not finish in time"
-    elseif code == 401 then
-        return nil, self:http_error(code, res)
-    elseif code ~= 200 and code ~= 400 then   -- 400: the server has no mailbox set up: it may still hold earlier EPUBs
-        local e = self:http_error(code, res)
-        out.mail_error = e.detail
-    elseif code == 400 then
-        out.mail_error = "the server has no mailbox set up"
-    end
-    local list, err = self:ok_request("GET", "/api/newsletters/pending.txt")
-    if not list then return nil, err end
-    local dir = self:news_dir()
-    c.mkdir(dir)
-    for line in list:gmatch("[^\r\n]+") do
-        local name = Stack.safe_epub_name(line)
-        if not name then
-            c.warn("KindleStack: ignored an unsafe file name from the server")
-        else
-            local body = self:ok_request("GET", "/newsletters/" .. name)
-            local final = dir .. "/" .. name
-            if body and #body > 100 and body:sub(1, 2) == "PK" and c.write_file(final .. ".tmp", body) and c.rename(final .. ".tmp", final) then
-                -- only now tell the server it arrived; if this fails the file is offered again and just overwritten
-                self:request("POST", "/api/newsletters/" .. name .. "/delivered", "{}", true)
-                out.downloaded = out.downloaded + 1
-                out.files[#out.files + 1] = name
-            else
-                c.remove(final .. ".tmp")
-                out.failed = out.failed + 1
+-- ---- My Clippings.txt -----------------------------------------------------------------------------------------
+-- Returns a list of { book, author, kind = "h"|"n"|"b", page, ls, le, added, text }
+function Stack.parse_clippings(text)
+    local out = {}
+    text = text:gsub("^\239\187\191", ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+    for block in (text .. "\n"):gmatch("(.-)==========[ \t]*\n") do
+        local lines = {}
+        for line in (block .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+        while lines[1] and not lines[1]:find("%S") do table.remove(lines, 1) end
+        if #lines >= 2 then
+            local title = trim(lines[1]:gsub("^\239\187\191", ""))
+            local book, author = title:match("^(.-)%s*%(([^()]*)%)$")
+            if not book or book == "" then book, author = title, "" end
+            local meta = lines[2]
+            local kind_word = meta:match("[Yy]our%s+(%a+)")
+            local kind = kind_word and ({ highlight = "h", note = "n", bookmark = "b" })[kind_word:lower()]
+            if kind then
+                local body = trim(table.concat(lines, "\n", 3))
+                if kind == "b" or body ~= "" then
+                    local ls, le = meta:match("[Ll]ocation%s+(%d+)%-?(%d*)")
+                    out[#out + 1] = {
+                        book = trim(book), author = trim(author), kind = kind, page = meta:match("[Pp]age%s+([%w%-]+)") or "",
+                        ls = tonumber(ls), le = tonumber(le) or tonumber(ls), added = trim(meta:match("Added on%s+(.*)$") or ""), text = body,
+                    }
+                end
             end
         end
     end
+    return out
+end
+
+-- Adds clippings not seen before. Returns how many were new.
+function Stack:add_clippings(list)
+    local c, new = self.ctx, 0
+    local ts = iso(self:now())
+    for _i, cl in ipairs(list) do
+        local key = table.concat({ cl.book, cl.kind, tostring(cl.ls), tostring(cl.le), cl.text }, "|")
+        local id = "k:" .. (c.hash and c.hash(key) or key)
+        if not self.data.notes[id] then
+            self.data.notes[id] = { b = cl.book, a = cl.author, k = cl.kind, p = cl.page, l = { cl.ls, cl.le }, t = cl.text,
+                at = cl.added, src = "kindle", ts = ts }
+            new = new + 1
+        end
+    end
+    return new
+end
+
+-- ---- flashcards ---------------------------------------------------------------------------------------------------
+-- The longest non-stopword of at least 4 letters (the last one wins a tie)
+function Stack.pick_cloze_word(text)
+    local best, best_len
+    for w in text:gmatch("[%w\128-\255][%w\128-\255'%-]*") do
+        local n = utf8_len(w)
+        if n >= 4 and not STOPWORDS[w:lower()] and not w:match("^%d+$") and (not best or n >= best_len) then best, best_len = w, n end
+    end
+    return best
+end
+
+function Stack.make_cloze(text)
+    local word = Stack.pick_cloze_word(text)
+    if not word then return nil end
+    local from = 1
+    while true do
+        local s, e = text:find(word, from, true)
+        if not s then return nil end
+        local before, after = text:sub(s - 1, s - 1), text:sub(e + 1, e + 1)
+        if (s == 1 or not before:match("[%w\128-\255]")) and (after == "" or not after:match("[%w\128-\255]")) then
+            return text:sub(1, s - 1) .. "_____" .. text:sub(e + 1), word
+        end
+        from = e + 1
+    end
+end
+
+function Stack.card_for_note(text)
+    local q, a = text:match("^(.-)%s*::%s*(.+)$")
+    if q and trim(q) ~= "" and trim(a) ~= "" then return trim(q), trim(a) end
+    return nil
+end
+
+-- Makes a card for every highlight and "question :: answer" note that has none yet. Returns how many were made.
+function Stack:generate_cards()
+    local made, today = 0, os.date("%Y-%m-%d", self:now())
+    local ts = iso(self:now())
+    local ids = {}
+    for id in pairs(self.data.notes) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _i, id in ipairs(ids) do
+        local n = self.data.notes[id]
+        local cid = "c:" .. id
+        if not n.x and not self.data.cards[cid] and (n.k == "h" or n.k == "n") then
+            local front, back
+            if n.k == "n" then
+                front, back = Stack.card_for_note(n.t)
+            else
+                local cloze, word = Stack.make_cloze(n.t)
+                if cloze then
+                    front, back = cloze, word .. "\n\n" .. n.t
+                    -- a note written at the same place is shown with the answer
+                    for _j, oid in ipairs(ids) do
+                        local o = self.data.notes[oid]
+                        if o.k == "n" and o.b == n.b and o.l and n.l and o.l[1] and n.l[1] and o.l[1] >= n.l[1] and o.l[1] <= (n.l[2] or n.l[1])
+                            and not o.t:find("::", 1, true) then
+                            back = back .. "\n\nNote: " .. o.t
+                            break
+                        end
+                    end
+                end
+            end
+            if front then
+                self.data.cards[cid] = { b = n.b, f = front, k = back, n = 2.5, i = 0, r = 0, d = today, nid = id, ts = ts, src = "kindle" }
+                made = made + 1
+            end
+        end
+    end
+    return made
+end
+
+-- SuperMemo-2: grade 0..5 → ease, interval (days), reps
+function Stack.sm2(ease, interval, reps, grade)
+    if grade < 3 then return math.max(1.3, ease - 0.2), 1, 0 end   -- a failed recall also makes the card harder
+    ease = math.max(1.3, ease + 0.1 - (5 - grade) * (0.08 + (5 - grade) * 0.02))
+    if reps == 0 then interval = 1
+    elseif reps == 1 then interval = 6
+    else interval = math.max(1, math.floor(interval * ease + 0.5)) end
+    return ease, interval, reps + 1
+end
+
+function Stack:due_cards(limit)
+    local today = os.date("%Y-%m-%d", self:now())
+    local list = {}
+    for id, c in pairs(self.data.cards) do
+        if not c.x and (c.d or today) <= today then list[#list + 1] = { id = id, b = c.b, f = c.f, k = c.k, d = c.d } end
+    end
+    table.sort(list, function(a, b) if (a.d or "") ~= (b.d or "") then return (a.d or "") < (b.d or "") end return a.id < b.id end)
+    while #list > (limit or 50) do table.remove(list) end
+    return list
+end
+
+function Stack:counts()
+    local today, due, total = os.date("%Y-%m-%d", self:now()), 0, 0
+    for _id, c in pairs(self.data.cards) do
+        if not c.x then total = total + 1; if (c.d or today) <= today then due = due + 1 end end
+    end
+    local notes = 0
+    for _id, n in pairs(self.data.notes) do if not n.x then notes = notes + 1 end end
+    return { due = due, cards = total, notes = notes }
+end
+
+-- Grades one card. Returns true or nil, error.
+function Stack:grade(id, grade)
+    local c = self.data.cards[id]
+    local g = GRADES[grade]
+    if not c or not g then return nil, self.ctx.Errors.new("RR-BUG-01", "bad card or grade " .. tostring(id) .. "/" .. tostring(grade)) end
+    local ease, interval, reps = Stack.sm2(tonumber(c.n) or 2.5, tonumber(c.i) or 0, tonumber(c.r) or 0, g)
+    c.n, c.i, c.r = ease, interval, reps
+    c.d = os.date("%Y-%m-%d", self:now() + interval * 86400)
+    c.ts = iso(self:now())
+    c.src = "kindle"
+    if not self:save_data() then return nil, self.ctx.Errors.new("RR-STACK-07", "stack_data.json") end
+    return true
+end
+
+-- ---- merging with the cloud ----------------------------------------------------------------------------------------
+local function merge_map(a, b)
+    local out = {}
+    for id, v in pairs(a or {}) do out[id] = v end
+    for id, v in pairs(b or {}) do
+        local mine = out[id]
+        if type(v) == "table" and (not mine or tostring(v.ts or "") > tostring(mine.ts or "")) then out[id] = v end
+    end
+    return out
+end
+
+-- Both sides are { notes = {id -> note}, cards = {id -> card} }; the newest "ts" of each id wins
+function Stack.merge(a, b)
+    return { notes = merge_map(a and a.notes, b and b.notes), cards = merge_map(a and a.cards, b and b.cards) }
+end
+
+local function same(a, b)
+    for id, v in pairs(a) do if not b[id] or tostring(b[id].ts) ~= tostring(v.ts) then return false end end
+    for id in pairs(b) do if not a[id] then return false end end
+    return true
+end
+
+-- Pushes and pulls through the shared cloud document. Returns { pulled, pushed } or nil, error.
+-- Not signed in (no PIN yet): returns nil, nil (the caller says it only worked locally).
+function Stack:sync_cloud()
+    local c = self.ctx
+    local cloud = c.cloud and c.cloud()
+    if not cloud then return nil, nil end
+    for _attempt = 1, 3 do
+        local content, stamp, err = cloud.get("stack")
+        if err then return nil, err end
+        local remote = type(content) == "table" and { notes = content.notes, cards = content.cards } or { notes = {}, cards = {} }
+        local merged = Stack.merge(self.data, remote)
+        local pulled = 0
+        for id, v in pairs(merged.notes) do if not self.data.notes[id] or self.data.notes[id].ts ~= v.ts then pulled = pulled + 1 end end
+        for id, v in pairs(merged.cards) do if not self.data.cards[id] or self.data.cards[id].ts ~= v.ts then pulled = pulled + 1 end end
+        self.data.notes, self.data.cards = merged.notes, merged.cards
+        self:generate_cards()   -- cards for notes the other app added
+        if same(self.data.notes, remote.notes or {}) and same(self.data.cards, remote.cards or {}) then
+            self.data.stamp = stamp
+            self:save_data()
+            return { pulled = pulled, pushed = false }
+        end
+        local ok, perr = cloud.put("stack", { v = 1, notes = self.data.notes, cards = self.data.cards }, stamp)
+        if ok then
+            self.data.stamp = type(ok) == "string" and ok or stamp
+            self:save_data()
+            return { pulled = pulled, pushed = true }
+        end
+        if not (perr and perr.code == "RR-SYNC-409") then return nil, perr end   -- 409: someone wrote first, merge again
+    end
+    return nil, c.Errors.new("RR-SYNC-409", "stack")
+end
+
+-- ---- the three things the menu does ---------------------------------------------------------------------------------
+-- Reads My Clippings.txt, makes cards, syncs with the cloud when signed in.
+-- Returns { parsed, new, new_cards, cloud = { pulled, pushed } | nil, cloud_error = err | nil, signed_in = bool }
+function Stack:sync_notes()
+    local c = self.ctx
+    local text = c.read_file(self:clippings_path())
+    local res = { parsed = 0, new = 0, new_cards = 0 }
+    if text then
+        local list = Stack.parse_clippings(text)
+        res.parsed, res.new = #list, self:add_clippings(list)
+        res.new_cards = self:generate_cards()
+        if not self:save_data() then return nil, c.Errors.new("RR-STACK-07", "stack_data.json") end
+    elseif next(self.data.notes) == nil then
+        -- nothing on this Kindle yet and no file: still worth pulling what the other app has
+        local cl, cerr = self:sync_cloud()
+        if cl == nil and cerr == nil then return nil, c.Errors.new("RR-STACK-02", self:clippings_path()) end
+        res.cloud, res.cloud_error, res.signed_in = cl, cerr, true
+        res.new_cards = self:generate_cards()
+        self:save_data()
+        self:remember("notes", string.format("synced with the cloud (%d notes)", self:counts().notes))
+        return res
+    end
+    local cl, cerr = self:sync_cloud()
+    res.signed_in = cl ~= nil or cerr ~= nil
+    res.cloud, res.cloud_error = cl, cerr
+    local n = self:counts()
+    self:remember("notes", string.format("%d clippings read, %d new, %d flashcards%s", res.parsed, res.new, n.cards,
+        cl and ", synced" or ""))
+    return res
+end
+
+function Stack:deck_epub()
+    local c = self.ctx
+    local by_book, books = {}, {}
+    local ids = {}
+    for id, card in pairs(self.data.cards) do if not card.x then ids[#ids + 1] = id end end
+    table.sort(ids)
+    for _i, id in ipairs(ids) do
+        local card = self.data.cards[id]
+        local b = card.b or "KindleStack"
+        if not by_book[b] then by_book[b] = {}; books[#books + 1] = b end
+        table.insert(by_book[b], card)
+    end
+    table.sort(books)
+    local chapters = {}
+    for _i, b in ipairs(books) do
+        local parts = {}
+        for n, card in ipairs(by_book[b]) do
+            parts[#parts + 1] = "<h3>Card " .. n .. "</h3>" .. c.Epub.text_to_xhtml(card.f) .. "<p><strong>Answer:</strong></p>" .. c.Epub.text_to_xhtml(card.k) .. "<hr/>"
+        end
+        chapters[#chapters + 1] = { b, table.concat(parts) }
+    end
+    if #chapters == 0 then chapters = { { "No cards yet", "<p>Sync your notes first.</p>" } } end
+    return c.Epub.build("KindleStack Flashcards", "KindleStack", chapters, "kindlestack-deck", iso(self:now()))
+end
+
+function Stack:save_deck()
+    local c = self.ctx
+    local data = self:deck_epub()
+    c.mkdir(self:deck_dir())
+    local final = self:deck_dir() .. "/Flashcards.epub"
+    if not (c.write_file(final .. ".tmp", data) and c.rename(final .. ".tmp", final)) then
+        return nil, c.Errors.new("RR-STACK-07", final)
+    end
+    self:remember("deck", "deck saved (" .. math.floor(#data / 1024) .. " KB)")
+    return final
+end
+
+-- ---- newsletters ------------------------------------------------------------------------------------------------------
+function Stack:mail_configured()
+    local m = self.cfg.mail
+    return (m.host or "") ~= "" and (m.user or "") ~= "" and (m.pass or "") ~= ""
+end
+
+-- email + password; host is guessed from the address when not given
+function Stack:set_mail(email, password, host, senders)
+    local Mail = self.ctx.Mail
+    email, host = trim(email), trim(host)
+    local m = self.cfg.mail
+    if email ~= m.user or trim(password) ~= m.pass then m.last_uid, m.seen = nil, nil end   -- another account: start fresh
+    m.user, m.pass = email, trim(password)
+    m.host = host ~= "" and host or Mail.guess_host(email) or ""
+    m.port = tonumber(m.port) or 993
+    m.folder = m.folder or "INBOX"
+    if senders ~= nil then
+        m.senders = {}
+        for s in tostring(senders):gmatch("[^,;%s]+") do m.senders[#m.senders + 1] = s end
+    end
+    return self:save()
+end
+
+function Stack:clear_mail()
+    self.cfg.mail = {}
+    return self:save()
+end
+
+local function slug(s)
+    s = s:gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+    if s == "" then s = "newsletter" end
+    return s:sub(1, 50)
+end
+
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+local function imap_date(t)
+    local d = os.date("*t", t)
+    return string.format("%d-%s-%d", d.day, MONTHS[d.month], d.year)
+end
+
+-- Checks the mailbox and saves new newsletters as EPUB files. Returns { downloaded, files, checked, skipped } or nil, error.
+function Stack:sync_newsletters()
+    local c = self.ctx
+    local E, Mail = c.Errors, c.Mail
+    local m = self.cfg.mail
+    if not self:mail_configured() then return nil, E.new("RR-STACK-01") end
+    local conn, cerr = c.connect(m.host, m.port or 993)
+    if not conn then return nil, E.new("RR-STACK-03", cerr) end
+    local imap = Mail.Imap.new(conn)
+    local function fail(kind, detail)
+        imap:logout()
+        if kind == "login" then return nil, E.new("RR-STACK-04", detail) end
+        if kind == "server" then return nil, E.new("RR-STACK-05", detail) end
+        return nil, E.new("RR-STACK-03", detail)
+    end
+    local ok, kind, detail = imap:login(m.user, m.pass)
+    if not ok then return fail(kind, detail) end
+    ok, kind, detail = imap:select(m.folder or "INBOX")
+    if not ok then return fail(kind, detail) end
+
+    -- which messages: the first time the last 14 days; afterwards only ones newer than the last one looked at
+    local since = m.last_uid and (" UID " .. (m.last_uid + 1) .. ":*") or (" SINCE " .. imap_date(self:now() - 14 * 86400))
+    local uids = {}
+    local senders = m.senders or {}
+    if #senders > 0 then
+        local seen_uid = {}
+        for _i, s in ipairs(senders) do
+            local list, k, d = imap:search("FROM \"" .. s:gsub('"', "") .. "\"" .. since)
+            if not list then return fail(k, d) end
+            for _j, u in ipairs(list) do if not seen_uid[u] then seen_uid[u] = true; uids[#uids + 1] = u end end
+        end
+        table.sort(uids)
+    else
+        local list, k, d = imap:search("ALL" .. since)
+        if not list then return fail(k, d) end
+        uids = list
+    end
+    local fresh = {}
+    for _i, u in ipairs(uids) do if m.last_uid == nil or u > m.last_uid then fresh[#fresh + 1] = u end end
+    while #fresh > 15 do table.remove(fresh, 1) end   -- the 15 newest per check
+
+    local out = { downloaded = 0, files = {}, checked = #fresh, skipped = 0 }
+    m.seen = type(m.seen) == "table" and m.seen or {}
+    c.mkdir(self:news_dir())
+    for _i, uid in ipairs(fresh) do
+        local raw, k, d = imap:fetch(uid)
+        if raw == nil and k then return fail(k, d) end
+        if raw then
+            local msg = Mail.parse(raw)
+            local id = msg.message_id ~= "" and msg.message_id or (msg.from .. "|" .. msg.date .. "|" .. msg.subject)
+            if Mail.is_newsletter(msg, senders) and not m.seen[id] then
+                local title, _author, data = Mail.to_epub(msg, iso(self:now()))
+                if data then
+                    local name = slug(title) .. "-" .. uid .. ".epub"
+                    local final = self:news_dir() .. "/" .. name
+                    if not (c.write_file(final .. ".tmp", data) and c.rename(final .. ".tmp", final)) then
+                        c.remove(final .. ".tmp")
+                        imap:logout()
+                        return nil, E.new("RR-STACK-07", final)
+                    end
+                    m.seen[id] = self:now()
+                    out.downloaded = out.downloaded + 1
+                    out.files[#out.files + 1] = name
+                else
+                    out.skipped = out.skipped + 1
+                end
+            else
+                out.skipped = out.skipped + 1
+            end
+        end
+    end
+    if #uids > 0 then m.last_uid = math.max(m.last_uid or 0, uids[#uids]) end   -- nothing found: look at 14 days again next time
+    -- forget old message ids (keep the newest 500)
+    local keys = {}
+    for k2, t in pairs(m.seen) do keys[#keys + 1] = { k2, t } end
+    if #keys > 500 then
+        table.sort(keys, function(x, y) return x[2] > y[2] end)
+        m.seen = {}
+        for i = 1, 500 do m.seen[keys[i][1]] = keys[i][2] end
+    end
+    imap:logout()
     self:remember("newsletters", string.format("%d new newsletters", out.downloaded))
     return out
 end
 
--- One line per feature for the menu: "Notes: 3 new flashcards (2 h ago)"
-function Stack:last_line(what)
-    local l = self.last[what]
-    if not l then return nil end
-    local age = os.time() - (l.at or 0)
-    local ago = age < 90 and "just now" or age < 5400 and (math.floor(age / 60 + 0.5) .. " min ago")
-        or age < 172800 and (math.floor(age / 3600 + 0.5) .. " h ago") or (math.floor(age / 86400) .. " days ago")
-    return tostring(l.text) .. " (" .. ago .. ")"
+-- True when the Kindle should check the mailbox by itself (it just got Wi-Fi): set up, switched on, not checked for 3 hours
+function Stack:auto_due()
+    if not (self.cfg.auto and self:mail_configured()) then return false end
+    local l = self.cfg.last.newsletters
+    return not l or self:now() - (l.at or 0) > 3 * 3600
+end
+
+function Stack:set_auto(on)
+    self.cfg.auto = on and true or false
+    return self:save()
 end
 
 return Stack

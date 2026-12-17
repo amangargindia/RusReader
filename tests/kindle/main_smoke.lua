@@ -526,14 +526,18 @@ items.rusreader_about.callback()
 ok(last().text and last().text:find("RR-DOC-01", 1, true), "a missing handbook gives RR-DOC-01", last().text)
 os.rename(PLUGIN_DIR .. "/about_rus_reader.html.away", PLUGIN_DIR .. "/about_rus_reader.html")
 
--- ---- KindleStack: notes, flashcards and newsletters from the user's own server ----
+-- ---- KindleStack: notes, flashcards and newsletters, on the Kindle ----
 ok(items.rusreader_stack and items.rusreader_stack.text:find("KindleStack", 1, true), "the tab has a KindleStack entry")
 local ks = items.rusreader_stack.sub_item_table_func()
-ok(#ks == 6 and ks[1].text_func():find("not set", 1, true), "KindleStack menu: setup, notes, review, deck, newsletters, sync everything")
-ks[2].callback()
-ok(last().text and last().text:find("RR-STACK-01", 1, true), "syncing notes before the setup gives RR-STACK-01", last().text)
-ks[5].callback()
-ok(last().text and last().text:find("RR-STACK-01", 1, true), "fetching newsletters before the setup gives RR-STACK-01")
+ok(#ks == 8 and ks[1].text_func():find("Sync notes and flashcards", 1, true) and ks[2].text_func():find("Review flashcards (0 due)", 1, true), "KindleStack menu: sync notes, review, deck, newsletters, sync everything, mail account, auto, remove", #ks)
+ok(ks[6].text_func():find("not set", 1, true) and ks[7].text_func():find("on", 1, true) and ks[8].enabled_func() == false, "no mail account yet: it says so, and Remove is greyed out")
+local shown_before = #shown
+ks[4].callback()
+local texts = {}
+for i = shown_before + 1, #shown do texts[#texts + 1] = tostring(shown[i].text or shown[i].title or "") end
+ok(table.concat(texts, "|"):find("RR-STACK-01", 1, true), "fetching newsletters before a mail account is set gives RR-STACK-01", table.concat(texts, "|"):sub(1, 200))
+ks[1].callback()
+ok(last().text and last().text:find("RR-STACK-02", 1, true) or (last().text and last().text:find("clippings", 1, true)), "syncing notes with no My Clippings file says what is missing", last().text and last().text:sub(1, 120))
 
 -- ---- the story folder ----
 local more = items.rusreader_set_more.sub_item_table

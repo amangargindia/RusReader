@@ -6,7 +6,7 @@
 // (header x-lexi-token). It is checked against GitHub's /user endpoint and must belong to
 // ALLOWED_GITHUB_LOGIN. No new secret is needed on the devices.
 //
-//   GET  ?doc=data|prompt|reader|kobox|klog -> { content, updatedAt }   (content null if not written yet)
+//   GET  ?doc=data|prompt|reader|kobox|klog|stack -> { content, updatedAt }   (content null if not written yet)
 //        &since=<updatedAt>              -> { unchanged: true, updatedAt } when the doc has not changed (no download)
 //   POST { doc: "refill" }              -> { ok, status, message, using }  asks GitHub to run the story job now.
 //        Uses the GITHUB_DISPATCH_TOKEN secret (a token allowed to run Actions on the repo) when it is set,
@@ -35,7 +35,9 @@ const ALLOWED_LOGIN = (Deno.env.get("ALLOWED_GITHUB_LOGIN") || "amangargindia").
 // "reader": the story buffer for the reader page (stories ready to read, finished ones, lemma corrections)
 // "kobox": the Kindle plugin's outbox (word status events, applied by the website / story job: sync.js applyKindleBox)
 // "klog": the Kindle plugin's last sent log (RusReader → Updates and help → Send log)
-const DOCS = ["data", "prompt", "reader", "kobox", "klog"];
+// "stack": KindleStack notes and flashcards shared by the Kindle plugin and the owner's Android app
+//          (format: docs/kindlestack-sync.md; merged by the clients, this function only stores it with compare-and-set)
+const DOCS = ["data", "prompt", "reader", "kobox", "klog", "stack"];
 const REPO = Deno.env.get("GITHUB_REPO") || "amangargindia/RusReader";
 const WORKFLOW = `https://api.github.com/repos/${REPO}/actions/workflows/daily_kindle.yml`;
 const ACTIVE = ["queued", "in_progress", "waiting", "pending", "requested"];

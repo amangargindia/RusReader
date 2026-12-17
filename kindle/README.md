@@ -1,6 +1,6 @@
 # RusReader for KOReader (Kindle plugin)
 
-**Version 0.10: KindleStack (notes sync, flashcards from your highlights, newsletter EPUBs) joins the reader, with its own tab, the website's settings, flashcards, a story library with tags, error codes, live story-job progress and the project handbook (About Rus Reader).** Everything is described in detail in section 18 of `docs/about-rus-reader.md`. Your RusReader stories open as KOReader books:
+**Version 0.11: KindleStack (notes, flashcards from your highlights, newsletter EPUBs, shared with your Android app) joins the reader, with its own tab, the website's settings, flashcards, a story library with tags, error codes, live story-job progress and the project handbook (About Rus Reader).** Everything is described in detail in section 18 of `docs/about-rus-reader.md`. Your RusReader stories open as KOReader books:
 - **Tap a word**: popup with its dictionary form and meaning, and **New / Learning / Known / Ignore**. A new word
   becomes learning on the first tap; tap the same word again to cycle (learning → known → new). The popup also has
   **Not this word** (the other dictionary word for that form), **Translate the sentence** and **Dictionary**
@@ -37,13 +37,15 @@ book; it ships with every update and is built from `docs/about-rus-reader.md`).
 - **Fast**: nothing is loaded until RusReader is used (other books open as before); a sync downloads the 1.7 MB word
   list only when it changed; each change is appended to `events.jsonl` instead of rewriting files; the page is
   redrawn only when a popup closes after a change.
-**KindleStack** (RusReader tab → KindleStack): the Kindle side of the self-hosted KindleStack server
-(`amangargindia/Test`, folder `KindleStack/`). Run the server on a computer on your Wi-Fi
-(`python -m kindlestack serve --token SECRET`), then on the Kindle open KindleStack → **Server and token** once.
-Notes: uploads `My Clippings.txt`; highlights become flashcards (a note `question :: answer` makes a Q&A card).
-Flashcards: review on the Kindle (Again/Hard/Good/Easy; grades wait if the server is off) or save the deck as a book.
-Newsletters: the server reads your mailbox over IMAP and makes EPUBs; **Fetch newsletters** downloads them into
-`documents/Newsletters/`. Errors are `RR-STACK-xx`. Details: section 18.21 of the handbook.
+**KindleStack** (RusReader tab → KindleStack), everything on the Kindle, no server:
+- **Sync notes and flashcards** reads `My Clippings.txt`; highlights become fill-in-the-blank cards, a note written
+  `question :: answer` becomes a question/answer card. With your PIN unlocked and Wi-Fi on, notes and cards are shared
+  with your Android app through RusReader's cloud (format: `docs/kindlestack-sync.md`).
+- **Review flashcards** (Again / Hard / Good / Easy, spaced repetition) and **Save the deck as a book**.
+- **Mail account**: your email and an **app password** once (Gmail, Outlook, iCloud need one). **Fetch newsletters**
+  saves each new newsletter as an EPUB in `documents/Newsletters/`; it also happens by itself when the Kindle
+  connects to Wi-Fi (switch it off in the same menu). Your mail is read without marking it as read.
+- **Sync everything** does all of it in one tap. Errors are `RR-STACK-xx`. Details: handbook section 18.21.
 Tip: KOReader → Settings → Taps and gestures → Gesture manager → pick a gesture → General →
 **RusReader: continue reading** opens your story with one swipe.
 

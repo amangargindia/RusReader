@@ -1,20 +1,20 @@
 {
   "name": "rusreader",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "dir": "rusreader.koplugin",
-  "notes": "New: KindleStack in the RusReader tab. Sync your Kindle notes (My Clippings), review flashcards made from your highlights, save the deck as a book, and download newsletters from your mailbox as EPUB files, all from your own KindleStack server. Set the server address and token once under RusReader → KindleStack. Nothing changes for stories and flashcards.",
+  "notes": "New: KindleStack in the RusReader tab, all on the Kindle, no server. Sync your Kindle notes (My Clippings) into flashcards, review them with spaced repetition, and share notes and cards with your Android app. Sign in to your mail account once (email + app password) and your newsletters are saved as EPUB books, automatically whenever the Kindle connects to Wi-Fi.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 297,
-      "sha256": "1b394b8dab009cb94ae08bda989a7194726ac0fd6d283673f55e4c0556935dfe",
-      "md5": "d920831be5cae164956466bc0ead2817"
+      "sha256": "67208e1349a731de1a47df5e0db875183e0535d1bf35b5a361f4cb3207e5e946",
+      "md5": "e7a76e29905452b535bacd65e7083c09"
     },
     {
       "path": "about_rus_reader.html",
-      "size": 210392,
-      "sha256": "86301c583858d877e8ea91d4b410edb8b71f65ede36d7eacdedfcf9c6985fe6b",
-      "md5": "370f376cad1e30ad7c4b5d2771ad5d3d"
+      "size": 212256,
+      "sha256": "2e88fb67325c941aa264e4f6cad0c872c73745e0d2084d73a63b42131e356819",
+      "md5": "1bb7d8164203e975c8fcdd90a712cd77"
     },
     {
       "path": "main.lua",
@@ -35,10 +35,16 @@
       "md5": "aa0b8f3fd0f012125572b2c403134cd5"
     },
     {
+      "path": "rr_epub.lua",
+      "size": 10702,
+      "sha256": "5c4721c7d99d1749a7fde7855c62468ce2fc8b8aebdf153d25631b712d5ca637",
+      "md5": "1e25fc86a664864d3adff175e7e12028"
+    },
+    {
       "path": "rr_errors.lua",
-      "size": 7982,
-      "sha256": "9c77cb8742554c83a1cd98cbc433d55e2496a4f64eedb4786f5c411e96171d9a",
-      "md5": "4735c4a77d8bb02b3d833a2de6aefe47"
+      "size": 8113,
+      "sha256": "812fdc029e74a397341cb168e1e19324fab63adf50fd1bb0859e9cf5c808aa0d",
+      "md5": "c17936c0fdbb959aaa3f644934db4720"
     },
     {
       "path": "rr_icon.svg",
@@ -47,16 +53,22 @@
       "md5": "848f3f875786fe1f92a13723dea3751f"
     },
     {
+      "path": "rr_mail.lua",
+      "size": 10792,
+      "sha256": "efec39d24be3701598e7d590d2075228a7d943c6c02ca09331a94a66c944d0a1",
+      "md5": "fa59e23b931e7b780ded061ab1dc502f"
+    },
+    {
       "path": "rr_main.lua",
-      "size": 88155,
-      "sha256": "7880176cf02e865a111b8a81b429b844a281fd2822d33312a42b546cc258a4ba",
-      "md5": "e636983c4abee5a6c22494a1f6f8ec34"
+      "size": 92859,
+      "sha256": "793555a8ec874787ab154840e8e2ec75b001fffa86291a1f1d386326ef139390",
+      "md5": "44238267c3c9433623a0011bff804661"
     },
     {
       "path": "rr_stack.lua",
-      "size": 12931,
-      "sha256": "7d32608a1a652a681b93863c4f48de2a9f51d9af522b8e6b7e37c9b7c437cdbc",
-      "md5": "3e3b13ed46bbc5e08bfb11cf8a8ce569"
+      "size": 23720,
+      "sha256": "9a01851799bdcb040ab953a2d5767aa3a852255171bc726e38ae2c006697241a",
+      "md5": "9cf0df758bfa57c6e0a9f0999e4b8c50"
     },
     {
       "path": "rr_updater.lua",

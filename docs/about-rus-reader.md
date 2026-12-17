@@ -1346,7 +1346,7 @@ The key idea that made Route 1 work: **render each story as an HTML book in whic
 | `main.lua` | The safe starter (18.4). |
 | `rr_main.lua` | The plugin: UI, menus, stories, taps, popups, flashcards, library, sync, jobs, updates, logs. |
 | `rr_core.lua` | Pure logic with no KOReader modules (tested on a computer with LuaJIT): tokenizer, statuses, overlay of unsent changes, story HTML, taps, auto-known, tags and library, SRS mirror, settings table, vault decryption, sync. |
-| `rr_stack.lua` | The KindleStack client (18.21): notes upload, flashcards, newsletters. No KOReader code (tested on a computer). |
+| `rr_stack.lua`, `rr_mail.lua`, `rr_epub.lua` | KindleStack (18.21): clippings and flashcards, IMAP and email parsing, HTML cleaning and the EPUB/zip writer. No KOReader code (tested on a computer). |
 | `rr_updater.lua` | Pure updater (network, files and hashes injected through `deps`). |
 | `rr_deps.lua` | The real dependencies on the Kindle: files, HTTP(S) with timeouts, JSON, SHA-256/MD5. |
 | `rr_errors.lua` | Every error code with what happened and what to do. |
@@ -1382,7 +1382,7 @@ Items, top to bottom:
 | **Story settings** | New words per story, story length, topic, AI effort, proofread, proofread effort. |
 | **Reader settings** | Stories kept ready, known words a story needs (%), turning the page makes untapped new words known. |
 | **More settings** | Story fine-tuning (known words sent, new-word share, which known words, prompt caching) · Learning rules (words learning at once, reviews before known, word list size) · Story folder · Story folder: back to the standard one. |
-| **KindleStack: notes, flashcards, newsletters** | Server and token · Sync notes · Review flashcards · Save the flashcard deck as a book · Fetch newsletters · Sync everything (18.21). |
+| **KindleStack: notes, flashcards, newsletters** | Sync notes and flashcards · Review flashcards · Save the deck as a book · Fetch newsletters · Sync everything · Mail account · Fetch when Wi-Fi connects · Remove the mail account (18.21). |
 | **Unlock with your PIN** / **Lock (forget the sync key)** | The vault (17.3). |
 | **Updates and help** | Check for updates · Go back to the previous version · Show log · Send log to the cloud · Version X. |
 | **About Rus Reader** | Opens this document (18.19). |
@@ -1474,8 +1474,8 @@ The plugin shows the website's synced settings (`Core.SETTINGS` in `rr_core.lua`
 | `library.json` | Every story this Kindle has had (id, title, created, done). |
 | `archive/` | Copies of every story. |
 | `stories/` | The story HTML files (or the chosen folder). |
-| `stack.json` | KindleStack: server address, token, optional folder and clippings overrides, when each feature last ran (18.21). |
-| `stack_outbox.json` | KindleStack flashcard grades waiting for the server. |
+| `stack.json` | KindleStack settings: mail account (password in plain text), sender filter, last mail position, automatic fetching, when each feature last ran (18.21). |
+| `stack_data.json` | KindleStack notes and flashcards (the copy shared through the cloud document `stack`). |
 | `rusreader.log` (+ `.old`) | The log, rotated at 400 KB. |
 | `staging/`, `previous/` | The updater's folders. |
 | `about_rus_reader.html` (+ `.sdr`) | The copy of this document that KOReader opens. |
@@ -1525,31 +1525,34 @@ Every code the plugin uses must be listed in `rr_errors.lua` (a test checks this
 
 ### 18.20 Testing the plugin
 
-`npm run test:kindle` (part of `npm test`) needs LuaJIT (`apt install luajit`): it checks that the published manifest and zip are current (`build_kindle.mjs --check`), compiles every Lua file, and runs `tests/kindle/core_test.lua` (pure logic), `updater_test.lua` (updates with a fake network, including bad checksums and rollback), `stack_test.lua` (the KindleStack client against a fake server) and `main_smoke.lua` (the whole plugin against fake KOReader modules: menus, PIN, sync, taps, popups, flashcards, library, story folder, Make a story with job progress and its failure codes, bookshelf files, and this document's menu entry).
+`npm run test:kindle` (part of `npm test`) needs LuaJIT (`apt install luajit`): it checks that the published manifest and zip are current (`build_kindle.mjs --check`), compiles every Lua file, and runs `tests/kindle/core_test.lua` (pure logic), `updater_test.lua` (updates with a fake network, including bad checksums and rollback), `stack_test.lua` (KindleStack: clippings, flashcards, the shared cloud document, a fake IMAP mailbox, EPUB/zip validity) and `main_smoke.lua` (the whole plugin against fake KOReader modules: menus, PIN, sync, taps, popups, flashcards, library, story folder, Make a story with job progress and its failure codes, bookshelf files, and this document's menu entry).
 
 ### 18.21 KindleStack: notes, flashcards and newsletters
 
-**KindleStack** is a separate, small, self-hosted server (repository `amangargindia/Test`, folder `KindleStack/`, Python with no dependencies) that was built for Kindles in general: it parses the Kindle's `My Clippings.txt`, turns highlights into flashcards with spaced repetition, and signs in to a mailbox over IMAP to turn newsletters into EPUB files. This plugin is its Kindle client, so those features sit in the RusReader tab next to the stories instead of in a second add-on (the same KindleStack also has a KUAL add-on for Kindles without KOReader). It is independent of RusReader's own cloud: it has its **own server address and token**, never the vault's sync key, and its own error codes (`RR-STACK-01` to `RR-STACK-07`). Nothing about it is loaded until a KindleStack item is used.
-
-The logic is in `rr_stack.lua` (no KOReader code, tested by `tests/kindle/stack_test.lua`); the dialogs are in `rr_main.lua` (`stack*` methods).
+KindleStack is the Kindle's notes, flashcards and newsletters feature. It runs **entirely on the Kindle** (no server of your own) and shares its notes and flashcards with the owner's other apps (the Android app "Singular Goals") through RusReader's own Supabase. Nothing about it is loaded until a KindleStack item is used. Code: `rr_stack.lua` (logic), `rr_mail.lua` (IMAP and email parsing), `rr_epub.lua` (HTML → XHTML, zip, EPUB); none has KOReader code, all are tested on a computer by `tests/kindle/stack_test.lua`. The dialogs are in `rr_main.lua` (`stack*` methods). Error codes `RR-STACK-01` to `RR-STACK-07`.
 
 | Item (RusReader tab → KindleStack) | Does |
 |---|---|
-| **Server and token** | Two dialogs: the server address (`http://192.168.1.50:8765`; `http://` is added if missing) and the token (the `--token` the server was started with). Saved in `koreader/rusreader/stack.json`. |
-| **Sync notes (My Clippings)** | Uploads `/mnt/us/documents/My Clippings.txt` (`POST /api/clippings`). The server keeps each clipping once, so uploading again is safe. The menu line shows what the last sync found. KOReader's own highlights are not in that file. |
-| **Review flashcards** | Downloads the due cards (`GET /api/flashcards/due`), then per card: the front, **Show the answer**, **Again / Hard / Good / Easy** (`POST /api/flashcards/<id>/review`; spaced repetition runs on the server). If the server cannot be reached the grade waits in `stack_outbox.json` and is sent, in order, the next time cards are loaded. |
-| **Save the flashcard deck as a book** | Saves the whole deck as `documents/KindleStack/Flashcards.epub`, one chapter per source book, to read like any book. |
-| **Fetch newsletters** | Asks the server to check the mailbox (`POST /api/newsletters/fetch`; the server holds the mail sign-in, never the Kindle), then downloads every newsletter not yet delivered (`GET /api/newsletters/pending.txt`, `GET /newsletters/<name>`) into `documents/Newsletters/`. After each file is saved it tells the server (`POST /api/newsletters/<name>/delivered`), so an interrupted download is offered again. A mailbox problem is reported but does not stop downloading what the server already has. |
-| **Sync everything** | Notes, then the deck, then newsletters (also the gesture action `rusreader_stack_sync`). |
+| **Sync notes and flashcards** | Reads `/mnt/us/documents/My Clippings.txt` (every clipping is kept once), makes flashcards, then, if you are unlocked with your PIN and Wi-Fi is on, merges with the shared cloud document (18.21.1). Works offline too: it then only reads the file. |
+| **Review flashcards (N due)** | Front, **Show the answer**, then **Again / Hard / Good / Easy** (spaced repetition, SuperMemo-2). Grades are saved at once and shared with the cloud when you finish. |
+| **Save the flashcard deck as a book** | `documents/KindleStack/Flashcards.epub`, one chapter per source book. |
+| **Fetch newsletters** | Signs in to your mailbox from the Kindle and saves each new newsletter as an EPUB in `documents/Newsletters/` (18.21.2). |
+| **Sync everything** | Notes and cards, the deck, newsletters: one tap (also the gesture action `rusreader_stack_sync`). |
+| **Mail account** | Email address, app password, mail server (guessed from the address; just tap Next), optional sender filter. |
+| **Fetch newsletters when Wi-Fi connects: on/off** | When KOReader reports a network connection and the last check is over 3 hours old, the Kindle checks the mailbox and shares notes/cards by itself (quiet unless there is something new). On by default once a mail account is set. |
+| **Remove the mail account** | Forgets the address and password. |
 
-Design decisions:
-- **Separate token and server.** KindleStack runs on the owner's own computer on the home network, over plain HTTP with a bearer token; it must never share the vault's GitHub token.
-- **Server names are not trusted.** A file name from the server is used only if it is a plain `*.epub` name (letters, digits, `-`, `_`, `.`; no slash, no `..`); anything else is ignored and logged.
-- **Delivery is confirmed by the Kindle**, not by the download request, so an interrupted download is not lost.
-- **Files are written to a `.tmp` file and renamed**, so a half-downloaded EPUB never appears in the library.
-- **Grades are never lost**: unreachable server → outbox. A card the server no longer has (HTTP 400) is dropped from the outbox.
+**Flashcards.** A **highlight** becomes a fill-in-the-blank card: the longest content word (at least 4 letters, not an English stop word; works for any language) is replaced by `_____`; the back shows the word and the sentence, plus a note written at the same location. A **note** written `question :: answer` becomes a question/answer card. Card ids are `c:` plus the note id, so the Kindle and the app make the same card for the same note. SM-2: ease starts at 2.5; a failed answer (Again) resets the interval to 1 day and lowers the ease by 0.2 (minimum 1.3); good answers give 1 day, then 6 days, then interval × ease.
 
-Limits: plain HTTP on your home network only (it uses KOReader's LuaSocket); the newsletter check can outlast the 60 s request timeout on a big mailbox, in which case the server carries on and the next fetch finds the result; images in newsletters are dropped by the server.
+#### 18.21.1 Sharing with the Android app
+
+Notes and cards live in one document, `stack`, in the same `leximeter_docs` table and the same edge function as the rest of RusReader (the function's `DOCS` list has `stack`; deployed as version 14 on 2026-12-17). The format and the merge rules are in `docs/kindlestack-sync.md`; that file is also what the Android app is built against. In short: `notes` and `cards` are maps by id; every item has a `ts` (UTC ISO time of its last change); a side downloads the document, keeps the newer `ts` of each id, uploads with `baseUpdatedAt` and, on HTTP 409, merges again. Nothing is deleted without a tombstone (`x: true`). The same PIN sign-in as the rest of RusReader is used; without it KindleStack still works on the Kindle alone.
+
+#### 18.21.2 Newsletters
+
+`rr_mail.lua` speaks IMAP over TLS (port 993, LuaSocket + LuaSec): `LOGIN`, `SELECT`, `UID SEARCH`, `UID FETCH ... BODY.PEEK[]` (so mail is **not** marked as read and nothing is changed or deleted). The first check looks at the last 14 days, later ones only at messages newer than the last one seen (`last_uid`); at most the 15 newest per check. A message counts as a newsletter if it has a `List-Unsubscribe` or `List-Id` header, or, when you gave senders, if its `From` contains one of them. The message is decoded (multipart, base64, quoted-printable, encoded subjects, Latin-1/Windows-1252 → UTF-8), its HTML is cleaned (scripts, styles, forms and images removed; links kept) and written as `Subject-<uid>.epub`. Message ids already seen are remembered (the newest 500).
+
+Known limits and risks: TLS is used **without certificate checking** (like KOReader's own https; a Kindle has no certificate store), so the mail password could in theory be read by someone who can intercept your Wi-Fi traffic and impersonate the mail server; use an **app password** for the account, never the main one. The password is stored in plain text in `koreader/rusreader/stack.json` on the Kindle. Gmail, Outlook and iCloud require an app password and IMAP switched on. Images in newsletters are dropped. Highlights made inside KOReader are not in `My Clippings.txt`, so they are not synced. A big first mailbox check blocks the screen for a few seconds.
 
 ## 19. Kindle email delivery (hidden)
 
@@ -1833,4 +1836,4 @@ Not commitments: a parking place for ideas, with the thinking behind them, so th
 | Date | Plugin | Change |
 |---|---|---|
 | 2026-12-12 | 0.9.0 | First version: the whole project in 26 parts, shipped in the plugin as About Rus Reader. |
-| 2026-12-17 | 0.10.0 | New 18.21 KindleStack: notes sync (My Clippings), flashcards and newsletter EPUB delivery from the owner's KindleStack server, as one menu in the RusReader tab; `rr_stack.lua`, error codes RR-STACK-01..07, `stack.json` and `stack_outbox.json`, `tests/kindle/stack_test.lua`. |
+| 2026-12-17 | 0.11.0 | New 18.21 KindleStack, all on the Kindle: My Clippings notes, flashcards with spaced repetition, newsletters fetched from your own mailbox (IMAP) as EPUB files, automatic when Wi-Fi connects, and notes/cards shared with the Android app through the new cloud document `stack` (edge function version 14; `docs/kindlestack-sync.md`). `rr_stack.lua`, `rr_mail.lua`, `rr_epub.lua`, error codes RR-STACK-01..07, `tests/kindle/stack_test.lua`. |
