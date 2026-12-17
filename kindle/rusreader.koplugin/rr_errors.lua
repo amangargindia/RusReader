@@ -34,6 +34,13 @@ Errors.CATALOGUE = {
     ["RR-UPD-02"] = { "The update did not install. Nothing was changed.", "Try again; if it keeps happening, send the log." },
     ["RR-UPD-03"] = { "Could not go back to the previous version.", "There may be no previous version kept yet." },
     ["RR-LOG-01"] = { "The log could not be sent.", "Check Wi-Fi and try again." },
+    ["RR-STACK-01"] = { "KindleStack is not set up on this Kindle.", "RusReader tab → KindleStack → Server and token: type your KindleStack server address (for example http://192.168.1.50:8765) and its token." },
+    ["RR-STACK-02"] = { "The Kindle's My Clippings file was not found.", "Highlight something in a Kindle book first (KOReader's own highlights are not in it), or set another file in stack.json." },
+    ["RR-STACK-03"] = { "Could not reach the KindleStack server.", "Check that Wi-Fi is on, that the server is running and that the address is right. Grades wait on the Kindle until it answers." },
+    ["RR-STACK-04"] = { "The KindleStack server refused the token.", "Type the token again (KindleStack → Server and token); it is the --token the server was started with." },
+    ["RR-STACK-05"] = { "The KindleStack server had a problem.", "Look at the message below and at the server's own output. For newsletters, check the mailbox settings on the server." },
+    ["RR-STACK-06"] = { "The KindleStack server's answer could not be read.", "Is the address really a KindleStack server? Try again; if it keeps happening, send the log." },
+    ["RR-STACK-07"] = { "The KindleStack file could not be saved on the Kindle.", "The Kindle may be full. Free some space and try again." },
     ["RR-BUG-01"] = { "Something went wrong inside RusReader.", "Send the log so it can be fixed. Your data is safe." },
 }
 

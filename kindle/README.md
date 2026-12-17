@@ -1,6 +1,6 @@
 # RusReader for KOReader (Kindle plugin)
 
-**Version 0.9: the reader, with its own tab, the website's settings, flashcards, a story library with tags, error codes, live story-job progress and the project handbook (About Rus Reader).** Everything is described in detail in section 18 of `docs/about-rus-reader.md`. Your RusReader stories open as KOReader books:
+**Version 0.10: KindleStack (notes sync, flashcards from your highlights, newsletter EPUBs) joins the reader, with its own tab, the website's settings, flashcards, a story library with tags, error codes, live story-job progress and the project handbook (About Rus Reader).** Everything is described in detail in section 18 of `docs/about-rus-reader.md`. Your RusReader stories open as KOReader books:
 - **Tap a word**: popup with its dictionary form and meaning, and **New / Learning / Known / Ignore**. A new word
   becomes learning on the first tap; tap the same word again to cycle (learning → known → new). The popup also has
   **Not this word** (the other dictionary word for that form), **Translate the sentence** and **Dictionary**
@@ -16,7 +16,7 @@
 **Its own tab** in KOReader's top menu bar (the RusReader icon, just left of the ☰ menu; on the first start after
 installing it shows a book icon, the Я icon from the next start):
 Continue reading • Stories • Flashcards • Sync now • Make a story now • Story settings • Reader settings • More settings
-(story fine-tuning, learning rules, story folder) • Unlock / Lock • Updates and help (Check for updates, Go back to the
+(story fine-tuning, learning rules, story folder) • **KindleStack** (server and token, sync notes, review flashcards, save the deck, fetch newsletters, sync everything) • Unlock / Lock • Updates and help (Check for updates, Go back to the
 previous version, Show log, Send log to the cloud, version) • **About Rus Reader** (the project handbook, opened as a
 book; it ships with every update and is built from `docs/about-rus-reader.md`).
 - **Settings are the website's** (story length, new words, topic, AI effort, proofreading, stories kept ready, known
@@ -37,6 +37,13 @@ book; it ships with every update and is built from `docs/about-rus-reader.md`).
 - **Fast**: nothing is loaded until RusReader is used (other books open as before); a sync downloads the 1.7 MB word
   list only when it changed; each change is appended to `events.jsonl` instead of rewriting files; the page is
   redrawn only when a popup closes after a change.
+**KindleStack** (RusReader tab → KindleStack): the Kindle side of the self-hosted KindleStack server
+(`amangargindia/Test`, folder `KindleStack/`). Run the server on a computer on your Wi-Fi
+(`python -m kindlestack serve --token SECRET`), then on the Kindle open KindleStack → **Server and token** once.
+Notes: uploads `My Clippings.txt`; highlights become flashcards (a note `question :: answer` makes a Q&A card).
+Flashcards: review on the Kindle (Again/Hard/Good/Easy; grades wait if the server is off) or save the deck as a book.
+Newsletters: the server reads your mailbox over IMAP and makes EPUBs; **Fetch newsletters** downloads them into
+`documents/Newsletters/`. Errors are `RR-STACK-xx`. Details: section 18.21 of the handbook.
 Tip: KOReader → Settings → Taps and gestures → Gesture manager → pick a gesture → General →
 **RusReader: continue reading** opens your story with one swipe.
 

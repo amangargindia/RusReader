@@ -486,6 +486,8 @@ local TAB_ITEMS = {
     "----------------------------",
     "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
     "----------------------------",
+    "rusreader_stack",
+    "----------------------------",
     "rusreader_account", "rusreader_help", "rusreader_about",
 }
 
@@ -540,6 +542,9 @@ function RusReader:init()
     Dispatcher:registerAction("rusreader_review", {
         category = "none", event = "RusReaderReview", title = _("RusReader: flashcards"), general = true,
     })
+    Dispatcher:registerAction("rusreader_stack_sync", {
+        category = "none", event = "RusReaderStackSync", title = _("RusReader: KindleStack sync (notes, flashcards, newsletters)"), general = true,
+    })
     self.ui.menu:registerToMainMenu(self)
     local doc = self.ui.document
     if doc and is_story_file(doc.file) then   -- ordinary books: nothing is loaded, no cost
@@ -558,6 +563,7 @@ end
 
 function RusReader:onRusReaderContinue() guarded("continue", function() self:continueReading() end)(); return true end
 function RusReader:onRusReaderReview() guarded("flashcards", function() self:reviewDue() end)(); return true end
+function RusReader:onRusReaderStackSync() guarded("kindlestack", function() self:stackSyncAll() end)(); return true end
 function RusReader:onRusReaderSync() guarded("sync", function() self:syncNow(false) end)(); return true end
 
 -- Leaving a story: send what changed now if Wi-Fi is on (quietly; it waits on the Kindle otherwise)
@@ -1640,6 +1646,174 @@ function RusReader:rollback()
 end
 
 -- ---- menu -------------------------------------------------------------------------------------------------
+-- ---- KindleStack: notes sync, flashcards and newsletters from your own KindleStack server (rr_stack.lua) ------
+-- Loaded only when used. It has its own server address and token (koreader/rusreader/stack.json), separate from
+-- RusReader's cloud, and its own error codes (RR-STACK-xx).
+local stack_inst
+local function stack()
+    if not stack_inst then
+        local Stack = sibling("rr_stack")
+        local docs = "/mnt/us/documents"   -- the Kindle's library (where My Clippings.txt lives)
+        if lfs.attributes(docs, "mode") ~= "directory" then docs = DATA_DIR end
+        stack_inst = Stack.new({
+            dir = DATA_DIR, documents_dir = docs, http = Deps.http_request,
+            json_encode = Deps.json_encode, json_decode = Deps.json_decode,
+            read_file = read_file, write_file = Deps.write_file, exists = function(p) return lfs.attributes(p, "mode") ~= nil end,
+            mkdir = function(p) return lfs.mkdir(p) end, rename = os.rename, remove = os.remove,
+            Errors = Errors, info = info, warn = warn,
+        })
+    end
+    return stack_inst
+end
+
+local function stack_ready()
+    if stack():configured() then return true end
+    show_error(Errors.new("RR-STACK-01"))
+    return false
+end
+
+local function input_dialog(title, value, hint, password, on_ok)
+    local dlg
+    dlg = InputDialog:new{
+        title = title, input = value or "", input_hint = hint, text_type = password and "password" or nil,
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dlg) end },
+            { text = _("Save"), is_enter_default = true, callback = function()
+                local v = dlg:getInputText()
+                UIManager:close(dlg)
+                guarded("kindlestack", function() on_ok(v) end)()
+            end },
+        } },
+    }
+    UIManager:show(dlg)
+    pcall(function() dlg:onShowKeyboard() end)
+end
+
+function RusReader:stackSetup()
+    local st = stack()
+    input_dialog(_("KindleStack server address"), st.cfg.server, "http://192.168.1.50:8765", false, function(server)
+        input_dialog(_("KindleStack token"), "", _("the --token of the server"), true, function(token)
+            st:set_config(server, token)
+            info("KindleStack set up for", st.cfg.server)
+            say(_("KindleStack saved:") .. "\n" .. (st.cfg.server ~= "" and st.cfg.server or _("(no address)")), 3)
+        end)
+    end)
+end
+
+-- Runs fn(result) with a "working" box; shows the error code when it fails
+function RusReader:stackRun(what, work, done)
+    if not stack_ready() then return end
+    NetworkMgr:runWhenOnline(guarded("kindlestack " .. what, function()
+        local msg = InfoMessage:new{ text = _("KindleStack: ") .. what .. "..." }
+        UIManager:show(msg)
+        UIManager:forceRePaint()
+        local t0 = now_ms()
+        local res, err = work(stack())
+        UIManager:close(msg)
+        info("KindleStack", what, "in", since(t0), res and "ok" or Errors.line(Errors.is(err) and err or Errors.new("RR-BUG-01", err)))
+        if not res then return show_error(err) end
+        done(res)
+    end))
+end
+
+function RusReader:stackNotes(after)
+    self:stackRun(_("syncing notes"), function(st) return st:sync_notes() end, function(r)
+        say(string.format(_("Notes synced: %d clippings read, %d new, %d new flashcards."), r.parsed or 0, r.new or 0, r.new_cards or 0), after and 3 or nil)
+        if after then after() end
+    end)
+end
+
+function RusReader:stackNewsletters(after)
+    self:stackRun(_("fetching newsletters"), function(st) return st:sync_newsletters() end, function(r)
+        local text = string.format(_("%d new newsletters in %s."), r.downloaded, stack():news_dir())
+        if r.failed > 0 then text = text .. "\n" .. string.format(_("%d could not be downloaded; they are offered again next time."), r.failed) end
+        if r.mail_error then text = text .. "\n" .. _("Mailbox: ") .. r.mail_error end
+        say(text, after and 3 or nil)
+        if after then after() end
+    end)
+end
+
+function RusReader:stackDeck()
+    self:stackRun(_("saving the flashcard deck"), function(st) return st:download_deck() end, function(path)
+        say(_("Flashcard deck saved as a book:") .. "\n" .. path)
+    end)
+end
+
+-- Reviews the server's due cards: front, then "Show the answer", then Again / Hard / Good / Easy
+function RusReader:stackReview()
+    self:stackRun(_("loading flashcards"), function(st) return st:due_cards() end, function(cards)
+        if #cards == 0 then return say(_("No KindleStack flashcards are due right now.")) end
+        local i, done, queued = 0, 0, 0
+        local show_front
+        local function finish(stopped)
+            info(string.format("KindleStack flashcards: %d graded, %d waiting%s", done, queued, stopped and ", stopped" or ""))
+            say(string.format(_("%d flashcards done."), done) .. (queued > 0 and ("\n" .. string.format(_("%d grades wait for the server (no connection)."), queued)) or ""), 3)
+        end
+        local function answer(c)
+            local dlg
+            local function grade(g)
+                return guarded("kindlestack grade", function()
+                    UIManager:close(dlg)
+                    local r, err = stack():grade(c.id, g)
+                    if not r then return show_error(err) end
+                    done = done + 1
+                    if r == "queued" then queued = queued + 1 end
+                    show_front()
+                end)
+            end
+            dlg = ButtonDialog:new{
+                title = tostring(c.front or "") .. "\n\n— — —\n\n" .. tostring(c.back or ""), title_align = "center",
+                buttons = {
+                    { { text = _("Again"), callback = grade("again") }, { text = _("Hard"), callback = grade("hard") },
+                      { text = _("Good"), callback = grade("good") }, { text = _("Easy"), callback = grade("easy") } },
+                    { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
+                },
+            }
+            UIManager:show(dlg)
+        end
+        show_front = function()
+            i = i + 1
+            local c = cards[i]
+            if not c then return finish(false) end
+            local dlg
+            dlg = ButtonDialog:new{
+                title = string.format("%s · %d / %d", tostring(c.book or "KindleStack"), i, #cards) .. "\n\n" .. tostring(c.front or ""),
+                title_align = "center",
+                buttons = {
+                    { { text = _("Show the answer"), callback = guarded("kindlestack card", function() UIManager:close(dlg); answer(c) end) } },
+                    { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
+                },
+            }
+            UIManager:show(dlg)
+        end
+        show_front()
+    end)
+end
+
+-- Notes, then the deck, then newsletters (each reports itself; one failing does not stop the rest)
+function RusReader:stackSyncAll()
+    if not stack_ready() then return end
+    self:stackNotes(function()
+        self:stackDeck()
+        self:stackNewsletters()
+    end)
+end
+
+function RusReader:stackMenu()
+    local function last(what, fallback)
+        return function() local l = stack():last_line(what); return l and (fallback .. ": " .. l) or fallback end
+    end
+    return {
+        { text_func = function() return stack():configured() and _("Server and token (set)") or _("Server and token (not set)") end,
+          keep_menu_open = true, callback = guarded("kindlestack", function() self:stackSetup() end) },
+        { text_func = last("notes", _("Sync notes (My Clippings)")), callback = guarded("kindlestack", function() self:stackNotes() end) },
+        { text = _("Review flashcards"), callback = guarded("kindlestack", function() self:stackReview() end) },
+        { text_func = last("deck", _("Save the flashcard deck as a book")), callback = guarded("kindlestack", function() self:stackDeck() end) },
+        { text_func = last("newsletters", _("Fetch newsletters")), callback = guarded("kindlestack", function() self:stackNewsletters() end) },
+        { text = _("Sync everything"), callback = guarded("kindlestack", function() self:stackSyncAll() end) },
+    }
+end
+
 function RusReader:menuItems()
     return {
         rusreader_continue = { text = _("Continue reading"), callback = guarded("continue", function() self:continueReading() end) },
@@ -1669,6 +1843,7 @@ function RusReader:menuItems()
                   callback = guarded("story folder", function() self:setStoryFolder(nil) end) },
             },
         },
+        rusreader_stack = { text = _("KindleStack: notes, flashcards, newsletters"), sub_item_table_func = function() return self:stackMenu() end },
         rusreader_account = {
             text_func = function() ensure(); return S.token and _("Lock (forget the sync key)") or _("Unlock with your PIN") end,
             keep_menu_open = true,

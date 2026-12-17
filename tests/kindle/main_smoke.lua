@@ -526,6 +526,15 @@ items.rusreader_about.callback()
 ok(last().text and last().text:find("RR-DOC-01", 1, true), "a missing handbook gives RR-DOC-01", last().text)
 os.rename(PLUGIN_DIR .. "/about_rus_reader.html.away", PLUGIN_DIR .. "/about_rus_reader.html")
 
+-- ---- KindleStack: notes, flashcards and newsletters from the user's own server ----
+ok(items.rusreader_stack and items.rusreader_stack.text:find("KindleStack", 1, true), "the tab has a KindleStack entry")
+local ks = items.rusreader_stack.sub_item_table_func()
+ok(#ks == 6 and ks[1].text_func():find("not set", 1, true), "KindleStack menu: setup, notes, review, deck, newsletters, sync everything")
+ks[2].callback()
+ok(last().text and last().text:find("RR-STACK-01", 1, true), "syncing notes before the setup gives RR-STACK-01", last().text)
+ks[5].callback()
+ok(last().text and last().text:find("RR-STACK-01", 1, true), "fetching newsletters before the setup gives RR-STACK-01")
+
 -- ---- the story folder ----
 local more = items.rusreader_set_more.sub_item_table
 local folder_item = more[3]

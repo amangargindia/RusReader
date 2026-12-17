@@ -1,20 +1,20 @@
 {
   "name": "rusreader",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "dir": "rusreader.koplugin",
-  "notes": "New: About Rus Reader, the complete handbook of the project, in the RusReader tab. It opens as a book with a table of contents and covers every part: the reader, the website, how stories are written and checked, flashcards, sync, the cloud, the story job, keys, this plugin, error codes, design decisions, tests and how to maintain it all. It comes with every update, and your place in it is kept.",
+  "notes": "New: KindleStack in the RusReader tab. Sync your Kindle notes (My Clippings), review flashcards made from your highlights, save the deck as a book, and download newsletters from your mailbox as EPUB files, all from your own KindleStack server. Set the server address and token once under RusReader → KindleStack. Nothing changes for stories and flashcards.",
   "files": [
     {
       "path": "_meta.lua",
-      "size": 296,
-      "sha256": "b38717cbae2425225676c299431736adf7c544a4e44d213fa6969842a033175b",
-      "md5": "a40dce553af7f1b43980bfa9a0e0e2da"
+      "size": 297,
+      "sha256": "1b394b8dab009cb94ae08bda989a7194726ac0fd6d283673f55e4c0556935dfe",
+      "md5": "d920831be5cae164956466bc0ead2817"
     },
     {
       "path": "about_rus_reader.html",
-      "size": 204708,
-      "sha256": "26b5fd21982e630c4906e1f6e4f8495057154cb80ff75533ec1d20efc182ccd2",
-      "md5": "7e7a64c21d6a1025ab1c75337f3b0f47"
+      "size": 210392,
+      "sha256": "86301c583858d877e8ea91d4b410edb8b71f65ede36d7eacdedfcf9c6985fe6b",
+      "md5": "370f376cad1e30ad7c4b5d2771ad5d3d"
     },
     {
       "path": "main.lua",
@@ -36,9 +36,9 @@
     },
     {
       "path": "rr_errors.lua",
-      "size": 6686,
-      "sha256": "660269d04306281f10d14ce53396b985725ac1cfe6d095e82eda3ad15d754d65",
-      "md5": "d95c9c9ebe87729455a8577337ebd37c"
+      "size": 7982,
+      "sha256": "9c77cb8742554c83a1cd98cbc433d55e2496a4f64eedb4786f5c411e96171d9a",
+      "md5": "4735c4a77d8bb02b3d833a2de6aefe47"
     },
     {
       "path": "rr_icon.svg",
@@ -48,9 +48,15 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 79380,
-      "sha256": "c774c7ce85482a498448ff25c5ce6ff3a27b301e69fc9860636d4b4559a0b943",
-      "md5": "011aa9f158a7e94720c607d2b692f9cb"
+      "size": 88155,
+      "sha256": "7880176cf02e865a111b8a81b429b844a281fd2822d33312a42b546cc258a4ba",
+      "md5": "e636983c4abee5a6c22494a1f6f8ec34"
+    },
+    {
+      "path": "rr_stack.lua",
+      "size": 12931,
+      "sha256": "7d32608a1a652a681b93863c4f48de2a9f51d9af522b8e6b7e37c9b7c437cdbc",
+      "md5": "3e3b13ed46bbc5e08bfb11cf8a8ce569"
     },
     {
       "path": "rr_updater.lua",
