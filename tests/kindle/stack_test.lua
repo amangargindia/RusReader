@@ -182,6 +182,18 @@ local r4 = st:sync_notes()
 ok(r4.cloud and not r4.cloud_error and cloud_doc.cards["c:android-1"], "a write conflict (409) is merged and retried", r4.cloud_error and r4.cloud_error.code)
 local r5 = st:sync_notes()
 ok(r5.cloud and r5.cloud.pushed == false and r5.cloud.pulled == 0, "nothing changed: nothing is sent")
+-- every answer is logged on the card, so the phone can replay it through its own scheduler
+local logged = st.data.cards["c:android-1"].h
+ok(type(logged) == "table" and #logged >= 2 and logged[#logged][2] == 4 and logged[#logged - 1][2] == 5, "answers are logged on the card (time, grade)")
+local long = nil
+for k = 1, 50 do long = Stack.log_answer(long, k, 4) end
+ok(#long == 40 and long[1][1] == 11, "the answer log keeps the newest 40 answers")
+-- the phone's newer copy wins, but the Kindle's answers made meanwhile are kept
+local mc = Stack.merge({ notes = {}, cards = { k = { ts = "1", i = 1, h = { { 100, 4 } } } } },
+    { notes = {}, cards = { k = { ts = "2", i = 9, h = { { 50, 3 } } } } })
+ok(mc.cards.k.i == 9 and #mc.cards.k.h == 2 and mc.cards.k.h[1][1] == 50 and mc.cards.k.h[2][1] == 100, "merge: the newer card wins and both answer logs are kept")
+local mo = Stack.merge({ notes = {}, cards = { k = { ts = "3", h = { { 100, 4 } } } } }, { notes = {}, cards = { k = { ts = "2" } } })
+ok(mo.cards.k.ts == "3" and #mo.cards.k.h == 1, "merge: an older copy without a log does not drop the log")
 local m = Stack.merge({ notes = { x = { ts = "2" } }, cards = {} }, { notes = { x = { ts = "3" }, y = { ts = "1" } }, cards = {} })
 ok(m.notes.x.ts == "3" and m.notes.y, "merge: the newest copy of each item wins, nothing is dropped")
 signed_in = false

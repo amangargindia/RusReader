@@ -257,30 +257,78 @@ function Stack:grade(id, grade)
     local ease, interval, reps = Stack.sm2(tonumber(c.n) or 2.5, tonumber(c.i) or 0, tonumber(c.r) or 0, g)
     c.n, c.i, c.r = ease, interval, reps
     c.d = os.date("%Y-%m-%d", self:now() + interval * 86400)
+    -- The answer log: the phone replays these answers through its own scheduler (FSRS).
+    c.h = Stack.log_answer(c.h, self:now(), g)
     c.ts = iso(self:now())
     c.src = "kindle"
     if not self:save_data() then return nil, self.ctx.Errors.new("RR-STACK-07", "stack_data.json") end
     return true
 end
 
+-- Answer log of a card: { {unix seconds, grade 0..5}, ... }, oldest first, at most LOG_MAX entries.
+local LOG_MAX = 40
+
+function Stack.log_answer(h, at, grade)
+    local out = {}
+    for _, e in ipairs(type(h) == "table" and h or {}) do out[#out + 1] = e end
+    out[#out + 1] = { at, grade }
+    while #out > LOG_MAX do table.remove(out, 1) end
+    return out
+end
+
+-- Both logs together, each answer once, in time order (newest LOG_MAX kept).
+function Stack.union_log(a, b)
+    local seen, out = {}, {}
+    for _, h in ipairs({ a or {}, b or {} }) do
+        for _, e in ipairs(type(h) == "table" and h or {}) do
+            if type(e) == "table" and tonumber(e[1]) and tonumber(e[2]) then
+                local k = tostring(e[1]) .. "/" .. tostring(e[2])
+                if not seen[k] then seen[k] = true; out[#out + 1] = { tonumber(e[1]), tonumber(e[2]), #out } end
+            end
+        end
+    end
+    -- In time order; answers in the same second keep the order they were given.
+    table.sort(out, function(x, y) if x[1] ~= y[1] then return x[1] < y[1] end return x[3] < y[3] end)
+    for _, e in ipairs(out) do e[3] = nil end
+    while #out > LOG_MAX do table.remove(out, 1) end
+    return #out > 0 and out or nil
+end
+
 -- ---- merging with the cloud ----------------------------------------------------------------------------------------
-local function merge_map(a, b)
+local function merge_map(a, b, logs)
     local out = {}
     for id, v in pairs(a or {}) do out[id] = v end
     for id, v in pairs(b or {}) do
         local mine = out[id]
-        if type(v) == "table" and (not mine or tostring(v.ts or "") > tostring(mine.ts or "")) then out[id] = v end
+        if type(v) == "table" and (not mine or tostring(v.ts or "") > tostring(mine.ts or "")) then
+            -- The newer copy wins, but no answer is lost: a card answered on both sides keeps both logs.
+            if logs and type(mine) == "table" and (mine.h or v.h) then
+                local w = {}
+                for k, x in pairs(v) do w[k] = x end
+                w.h = Stack.union_log(mine.h, v.h)
+                v = w
+            end
+            out[id] = v
+        elseif logs and type(v) == "table" and type(mine) == "table" and (mine.h or v.h) then
+            local w = {}
+            for k, x in pairs(mine) do w[k] = x end
+            w.h = Stack.union_log(mine.h, v.h)
+            out[id] = w
+        end
     end
     return out
 end
 
 -- Both sides are { notes = {id -> note}, cards = {id -> card} }; the newest "ts" of each id wins
 function Stack.merge(a, b)
-    return { notes = merge_map(a and a.notes, b and b.notes), cards = merge_map(a and a.cards, b and b.cards) }
+    return { notes = merge_map(a and a.notes, b and b.notes), cards = merge_map(a and a.cards, b and b.cards, true) }
 end
 
+local function loglen(v) return type(v) == "table" and type(v.h) == "table" and #v.h or 0 end
+
 local function same(a, b)
-    for id, v in pairs(a) do if not b[id] or tostring(b[id].ts) ~= tostring(v.ts) then return false end end
+    -- A merged answer log counts as a change even when the time stamp stayed the same.
+    for id, v in pairs(a) do if not b[id] or tostring(b[id].ts) ~= tostring(v.ts) or loglen(b[id]) ~= loglen(v) then return false end end
     for id in pairs(b) do if not a[id] then return false end end
     return true
 end

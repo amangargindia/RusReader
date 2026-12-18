@@ -42,12 +42,17 @@ unlocked with the PIN; the function checks it belongs to the owner). No other lo
       "n": 2.5, "i": 6, "r": 2,    // ease, interval in days, repetitions (SM-2)
       "d": "2026-12-23",           // next due date, local "YYYY-MM-DD"
       "nid": "k:1a2b3c4d",         // the note it came from (optional)
+      "h": [[1766052300, 4]],      // answer log: [unix seconds, SM-2 grade 0/3/4/5], newest 40 (optional)
       "src": "android", "ts": "2026-12-17T10:05:00Z"
     }
   }
 }
 ```
 
+* **The answer log** (since plugin 0.14.0): every answer given on the Kindle is appended to the card's `h` as
+  `[unix seconds, grade]` (again 0, hard 3, good 4, easy 5); the newest 40 are kept. When two copies of a card meet, the
+  winning copy (newer `ts`) gets the union of both logs (duplicates dropped, sorted by time), so no answer is lost even
+  if the other copy's schedule loses. Writers that do not know `h` must keep it; the Android app does.
 * **The task of a note** (Android app, since plugin 0.13.0): a note of kind `"a"` that belongs to a task in the app carries
   `"tid"` (the app's task id), `"tk"` (task title), `"hb"` (habit name) and `"ph"` (phase name). The Kindle lists notes by
   task with these. A note written on the Kindle inside a task's list copies `tid`/`tk`/`hb`/`ph`; the app then files it under
@@ -89,5 +94,8 @@ Newsletters are not part of this document: each Kindle fetches them from its own
 * A kind `"a"` note from the Kindle becomes an ordinary note titled `b`; renaming it on either side updates `b`.
 * Kindle items it imports are kept under the Kindle's own id (stored on the phone as `kc:` / `kn:` + that id) in decks
   `Kindle · <book>`, and written back under the Kindle's id, so nothing is duplicated.
-* The app compares `ts` in whole seconds and adopts a newer Kindle review (`i`, `r`, `d`). It does not replay Kindle
-  answers through its FSRS scheduler, so a card reviewed on both devices keeps the newer device's schedule.
+* The app compares `ts` in whole seconds. It records each `h` answer it has not seen as a review (id
+  `kr:<card>:<seconds>:<n>`, grades mapped again 0 -> Again, hard 3 -> Hard, good 4 -> Good, easy 5 -> Easy) and replays
+  every answer of the card, from both devices in time order, through its FSRS scheduler. It then writes the card with the
+  FSRS schedule (`i`, `r`, `d`) and a newer `ts` in the same sync, so the Kindle shows the phone's schedule. A card from an
+  older plugin without `h` still has its newer Kindle schedule adopted as is.
