@@ -531,25 +531,23 @@ ok(items.rusreader_stack and items.rusreader_stack.text:find("KindleStack", 1, t
 local ks = items.rusreader_stack.sub_item_table_func()
 ok(#ks == 9 and ks[1].text_func():find("Sync notes and flashcards", 1, true) and ks[2].text_func():find("Review flashcards (0 due)", 1, true), "KindleStack menu: sync notes, review, deck, newsletters, sync everything, mail account, auto, remove, folders", #ks)
 local folders = ks[9].sub_item_table_func()
-ok(#folders == 3 and folders[1].text_func():find("Newsletters", 1, true) and folders[3].text_func():find("Notes book", 1, true), "folders for newsletters, the deck and notes are shown")
-folders[3].callback()
-ok(chooser and chooser.select_directory, "choosing the notes folder opens a folder chooser")
-sh("mkdir -p '" .. tmp .. "/books/Notes'")
-chooser.onConfirm(tmp .. "/books/Notes")
-ok(folders[3].text_func():find(tmp .. "/books/Notes", 1, true), "the chosen notes folder is used", folders[3].text_func())
-folders[3].hold_callback()
-ok(not folders[3].text_func():find("/books/Notes", 1, true), "holding it goes back to the standard folder")
+ok(#folders == 2 and folders[1].text_func():find("Newsletters", 1, true) and folders[2].text_func():find("Flashcard deck book", 1, true), "folders for newsletters and the deck are shown (notes are not a book any more)")
+folders[2].callback()
+ok(chooser and chooser.select_directory, "choosing the deck folder opens a folder chooser")
+sh("mkdir -p '" .. tmp .. "/books/Deck'")
+chooser.onConfirm(tmp .. "/books/Deck")
+ok(folders[2].text_func():find(tmp .. "/books/Deck", 1, true), "the chosen deck folder is used", folders[2].text_func())
+folders[2].hold_callback()
+ok(not folders[2].text_func():find("/books/Deck", 1, true), "holding it goes back to the standard folder")
 -- one tap from the tab: notes, Kindle flashcards, newsletters; and gestures for each
 ok(items.rusreader_stack_notes and items.rusreader_stack_review and items.rusreader_stack_news, "the tab has Notes, Kindle flashcards and Newsletters at the top level")
 ok(registered_actions.rusreader_stack_notes and registered_actions.rusreader_stack_review and registered_actions.rusreader_stack_news, "each can be put on a gesture")
 items.rusreader_stack_notes.callback()
 local nl = last()
-ok(nl._class == "menu" and nl.item_table[1].text == "Your notes", "the notes browser opens full screen with Your notes first", nl.item_table and nl.item_table[1] and nl.item_table[1].text)
-nl.item_table[1].callback()
-local book = last()
-ok(book._class == "menu" and book.item_table[1].text:find("Write a new note", 1, true), "Your notes offers to write a new note")
+ok(nl._class == "menu" and nl.title == "Notes by task" and nl.item_table[1].text:find("Write a new note", 1, true) and nl.item_table[2].text == "Search notes",
+    "the notes browser opens full screen: write, search, then the notes by task", nl.item_table and nl.item_table[1] and nl.item_table[1].text)
 pin_typed = "Shopping"
-book.item_table[1].callback()          -- title
+nl.item_table[1].callback()            -- title
 last().buttons[1][2].callback()
 pin_typed = "Milk and eggs"
 last().buttons[1][2].callback()        -- text
@@ -557,8 +555,13 @@ local data = json.decode(read(DATA .. "/stack_data.json"))
 local wrote
 for id, n in pairs(data.notes) do if n.b == "Shopping" and n.t == "Milk and eggs" and n.k == "a" then wrote = id end end
 ok(wrote, "a note written on the Kindle is saved", wrote)
+local list = last()
+local loose
+for _i, it in ipairs(list.item_table or {}) do if it.text == "Notes not on a task" then loose = it end end
+ok(list._class == "menu" and loose and loose.mandatory == "1", "the new note is under Notes not on a task", loose and loose.mandatory)
+loose.callback()
 local again = last()
-ok(again._class == "menu" and again.item_table[2] and again.item_table[2].text == "Shopping", "the notebook shows it again", again.item_table[2] and again.item_table[2].text)
+ok(again._class == "menu" and again.item_table[1].text:find("Write a note here", 1, true) and again.item_table[2] and again.item_table[2].text == "Shopping", "the group lists it", again.item_table[2] and again.item_table[2].text)
 again.item_table[2].callback()
 local view = last()
 ok(view.title == "Shopping" and view.text == "Milk and eggs" and view.buttons_table, "a note opens full screen with Edit, Rename, Delete", view.title)
@@ -572,6 +575,49 @@ v2.buttons_table[1][3].callback()     -- Delete
 last().ok_callback()
 data = json.decode(read(DATA .. "/stack_data.json"))
 ok(data.notes[wrote].x == true, "deleting it leaves a tombstone for the other apps")
+-- the formatted viewer (KOReader's HTML widget): Markdown shown as HTML, and a [[link]] opens the other note
+do
+    local html_seen
+    local function cls(name) return { extend = function(base, o) o = o or {}; o._class = name; o.new = function(c, x) x = x or {}; for k, v in pairs(c) do if x[k] == nil and k ~= "new" then x[k] = v end end; x._class = name; return x end; return o end,
+        new = function(c, x) x = x or {}; x._class = name; return x end } end
+    local stubs = {
+        ["device"] = function() return { screen = { getWidth = function() return 600 end, getHeight = function() return 800 end, scaleBySize = function(_, n) return n end },
+            hasKeys = function() return false end, input = { group = {} } } end,
+        ["ui/geometry"] = function() return { new = function(_, g) return g end } end,
+        ["ui/widget/container/inputcontainer"] = function() return cls("html") end,
+        ["ui/widget/container/framecontainer"] = function() return cls("frame") end,
+        ["ui/widget/verticalgroup"] = function() return cls("vgroup") end,
+        ["ui/widget/scrollhtmlwidget"] = function() return { new = function(_, o) html_seen = o; return o end } end,
+        ["ui/widget/buttontable"] = function() return { new = function(_, o) o.getSize = function() return { h = 60 } end; return o end } end,
+        ["ui/widget/titlebar"] = function() return { new = function(_, o) o.getHeight = function() return 50 end; return o end } end,
+        ["ffi/blitbuffer"] = function() return { COLOR_WHITE = 0 } end,
+    }
+    for k, f in pairs(stubs) do package.loaded[k] = nil; package.preload[k] = f end
+    local function write_one(title, text)
+        items.rusreader_stack_notes.callback()
+        pin_typed = title; last().item_table[1].callback(); last().buttons[1][2].callback()
+        pin_typed = text; last().buttons[1][2].callback()
+    end
+    write_one("Target", "# Here")
+    write_one("Start", "**Bold** and [[Target]]")
+    items.rusreader_stack_notes.callback()
+    local loose_item
+    for _i, it in ipairs(last().item_table or {}) do if it.text == "Notes not on a task" then loose_item = it end end
+    ok(loose_item and loose_item.mandatory == "2", "both notes are listed", loose_item and loose_item.mandatory)
+    loose_item.callback()
+    local grp = last()
+    local start_item
+    for _i, it in ipairs(grp.item_table) do if it.text == "Start" then start_item = it end end
+    ok(grp.item_table[1].text:find("Write a note here", 1, true) and start_item, "the group lists them, with Write a note here first")
+    start_item.callback()
+    ok(last()._class == "html" and html_seen and html_seen.html_body:find("<b>Bold</b>", 1, true) and html_seen.html_body:find('href="note:k:a:', 1, true),
+        "a note opens formatted, with its [[link]] ready to tap", html_seen and html_seen.html_body)
+    local target_id = html_seen.html_body:match('href="note:([^"]+)"')
+    html_seen.html_link_tapped_callback({ uri = "note:" .. target_id })
+    ok(last()._class == "html" and html_seen.html_body:find("<h1>Here</h1>", 1, true), "tapping the link opens the linked note", html_seen.html_body)
+    pin_typed = "1234"
+    for k in pairs(stubs) do package.loaded[k] = nil; package.preload[k] = nil end
+end
 pin_typed = "1234"
 items.rusreader_stack_news.callback()
 ok(last()._class == "menu" and last().item_table[1].text:find("No newsletters yet", 1, true), "the newsletter browser opens (empty for now)")
@@ -681,7 +727,7 @@ do
     package.preload["ui/elements/filemanager_menu_order"] = function() error("not here") end
     local fallback = {}
     fm:addToMainMenu(fallback)
-    ok(fallback.rusreader.sorting_hint == "tools" and fallback.rusreader.sub_item_table[1].text == "Continue reading", "fallback: an entry in the tools tab")
+    ok(fallback.rusreader.sorting_hint == "tools" and fallback.rusreader.sub_item_table[1].text:find("Notes", 1, true), "fallback: an entry in the tools tab, KindleStack notes first")
     package.preload["ui/elements/reader_menu_order"], package.preload["ui/elements/filemanager_menu_order"] = p1, p2
 end
 

@@ -451,15 +451,217 @@ function Stack:edit_note(id, title, text)
 end
 
 -- A new note written on the Kindle; it shows up in the app as a normal note. Returns its id.
-function Stack:new_note(title, text)
+-- task (optional): { tid, tk, hb, ph } of the task notebook it was written in, so the app files it under that task.
+function Stack:new_note(title, text, task)
     local c = self.ctx
     local ts = iso(self:now())
     local seed = table.concat({ tostring(title), tostring(text), ts, tostring(math.random(1, 1e9)) }, "|")
     local id = "k:a:" .. (c.hash and c.hash(seed) or tostring(os.time()) .. math.random(1000, 9999))
-    self.data.notes[id] = { b = trim(title), k = "a", t = tostring(text or ""), src = "kindle", ts = ts }
+    local n = { b = trim(title), k = "a", t = tostring(text or ""), src = "kindle", ts = ts }
+    if type(task) == "table" and task.tid then n.tid, n.tk, n.hb, n.ph = task.tid, task.tk, task.hb, task.ph end
+    self.data.notes[id] = n
     if not self:save_data() then return nil, c.Errors.new("RR-STACK-07", "stack_data.json") end
     return id
 end
+
+-- ---- notes by task (the app's Project > Phase > Habit > Task), with Markdown and [[links]] ---------------------------
+-- Groups for the notes screen: one per task (notes from the app carry tid/tk/hb/ph), then "Notes not on a task"
+-- (your notes without a task), then one per book (highlights). Each: { key, name, sub, count, task = {...} | nil }.
+Stack.LOOSE = "Notes not on a task"
+
+local function group_key(n)
+    if n.k == "a" then
+        if n.tid and n.tid ~= "" then return "t:" .. n.tid end
+        return "loose"
+    end
+    return "b:" .. (trim(n.b) ~= "" and trim(n.b) or "Kindle")
+end
+
+function Stack:note_groups()
+    local groups, order = {}, {}
+    for _id, n in pairs(self.data.notes) do
+        if not n.x and n.k ~= "b" then
+            local key = group_key(n)
+            local g = groups[key]
+            if not g then
+                g = { key = key, count = 0 }
+                if key == "loose" then g.name, g.rank = Stack.LOOSE, 2
+                elseif key:sub(1, 2) == "t:" then g.rank = 1
+                else g.name, g.rank = key:sub(3), 3 end
+                groups[key] = g
+                order[#order + 1] = g
+            end
+            g.count = g.count + 1
+            if g.rank == 1 and (not g.ts or tostring(n.ts or "") > g.ts) then
+                -- the newest note names the task (it was renamed in the app if the names differ)
+                g.ts = tostring(n.ts or "")
+                g.name = trim(n.tk) ~= "" and trim(n.tk) or "Task"
+                g.task = { tid = n.tid, tk = n.tk, hb = n.hb, ph = n.ph }
+                local where = {}
+                if trim(n.ph) ~= "" then where[#where + 1] = trim(n.ph) end
+                if trim(n.hb) ~= "" then where[#where + 1] = trim(n.hb) end
+                g.sub = table.concat(where, " · ")
+            end
+        end
+    end
+    table.sort(order, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if (a.sub or "") ~= (b.sub or "") then return (a.sub or ""):lower() < (b.sub or ""):lower() end
+        return (a.name or ""):lower() < (b.name or ""):lower()
+    end)
+    for _i, g in ipairs(order) do g.rank, g.ts = nil, nil end
+    return order
+end
+
+local function note_row(id, n)
+    return { id = id, title = Stack.note_title(n), text = n.t or "", kind = n.k, ts = n.ts or "", loc = n.l and n.l[1] or 0 }
+end
+
+-- Notes of one group (see note_groups): newest first; a book in reading order.
+function Stack:notes_in_group(key)
+    local out = {}
+    for id, n in pairs(self.data.notes) do
+        if not n.x and n.k ~= "b" and group_key(n) == key then out[#out + 1] = note_row(id, n) end
+    end
+    if key:sub(1, 2) == "b:" then
+        table.sort(out, function(a, b) if a.loc ~= b.loc then return (a.loc or 0) < (b.loc or 0) end return a.id < b.id end)
+    else
+        table.sort(out, function(a, b) if a.ts ~= b.ts then return a.ts > b.ts end return a.id < b.id end)
+    end
+    return out
+end
+
+-- One note as a row, or nil
+function Stack:note(id)
+    local n = self.data.notes[id]
+    if not n or n.x then return nil end
+    return note_row(id, n)
+end
+
+-- The id of your note with this title (as written in [[Title]]), ignoring case; nil when there is none
+function Stack:find_note(title)
+    local want = trim(title):lower()
+    if want == "" then return nil end
+    local best, best_ts
+    for id, n in pairs(self.data.notes) do
+        if not n.x and n.k == "a" and Stack.note_title(n):lower() == want and (not best_ts or tostring(n.ts or "") > best_ts) then
+            best, best_ts = id, tostring(n.ts or "")
+        end
+    end
+    return best
+end
+
+-- Notes whose title or text has every word of the query; title matches first
+function Stack:search_notes(query)
+    local words = {}
+    for w in tostring(query or ""):lower():gmatch("%S+") do words[#words + 1] = w end
+    if #words == 0 then return {} end
+    local out = {}
+    for id, n in pairs(self.data.notes) do
+        if not n.x and n.k ~= "b" then
+            local title, text = Stack.note_title(n):lower(), tostring(n.t or ""):lower()
+            local all, in_title = true, true
+            for _i, w in ipairs(words) do
+                local t = title:find(w, 1, true) ~= nil
+                if not t and not text:find(w, 1, true) then all = false break end
+                in_title = in_title and t
+            end
+            if all then local r = note_row(id, n); r.rank = in_title and 0 or 1; out[#out + 1] = r end
+        end
+    end
+    table.sort(out, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.ts > b.ts end)
+    return out
+end
+
+-- Markdown as simple HTML for KOReader's HTML viewer. Headings, bold, italic, strike, ==highlight==, `code`,
+-- code blocks, quotes, lists and to-dos, rules, links (shown, not followed), #tags, and [[note links]]:
+-- link(title) returns a note id when that note exists, and the link then points to "note:<id>".
+local function esc(s) return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;")) end
+
+local function inline(s, link)
+    s = esc(s)
+    local codes = {}
+    s = s:gsub("`([^`]+)`", function(c) codes[#codes + 1] = c; return "\1" .. #codes .. "\1" end)
+    s = s:gsub("!%[([^%]]*)%]%(([^%)]*)%)", function(alt) return "<i>[picture" .. (alt ~= "" and alt ~= "picture" and (": " .. alt) or "") .. "]</i>" end)
+    s = s:gsub("%[%[([^%]]+)%]%]", function(inner)
+        local target, shown = inner:match("^(.-)|(.+)$")
+        target = target or inner
+        shown = shown or inner
+        local id = link and link(target:gsub("&amp;", "&"):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'))
+        if id then return '<a href="note:' .. esc(id) .. '">' .. shown .. "</a>" end
+        return '<span class="missing">' .. shown .. "</span>"
+    end)
+    s = s:gsub("%[([^%]]+)%]%(([^%)]+)%)", "<u>%1</u>")
+    s = s:gsub("%*%*(.-)%*%*", "<b>%1</b>")
+    s = s:gsub("__(.-)__", "<b>%1</b>")
+    s = s:gsub("~~(.-)~~", "<s>%1</s>")
+    s = s:gsub("==(.-)==", '<span class="mark">%1</span>')
+    s = s:gsub("%*([^%*%s][^%*]-)%*", "<i>%1</i>")
+    s = (" " .. s):gsub("([%s%(])#(%a[%w_%-]*)", '%1<span class="tag">#%2</span>'):sub(2)
+    s = s:gsub("\1(%d+)\1", function(i) return "<code>" .. codes[tonumber(i)] .. "</code>" end)
+    return s
+end
+Stack.inline_html = inline
+
+function Stack.md_to_html(text, link)
+    local out, para, list = {}, {}, nil
+    local function flush()
+        if #para > 0 then out[#out + 1] = "<p>" .. table.concat(para, "<br/>") .. "</p>"; para = {} end
+        if list then out[#out + 1] = "</" .. list .. ">"; list = nil end
+    end
+    local function open_list(kind)
+        if #para > 0 then out[#out + 1] = "<p>" .. table.concat(para, "<br/>") .. "</p>"; para = {} end
+        if list ~= kind then if list then out[#out + 1] = "</" .. list .. ">" end; out[#out + 1] = "<" .. kind .. ">"; list = kind end
+    end
+    local code = nil
+    for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+        line = line:gsub("\r$", "")
+        if code then
+            if line:match("^%s*```") then out[#out + 1] = "<pre>" .. table.concat(code, "\n") .. "</pre>"; code = nil
+            else code[#code + 1] = esc(line) end
+        elseif line:match("^%s*```") then flush(); code = {}
+        elseif line:match("^%s*$") then flush()
+        else
+            local hashes, h = line:match("^(#+)%s+(.*)$")
+            local box, done_text = line:match("^%s*[-*+]%s+%[([ xX])%]%s*(.*)$")
+            local bullet = line:match("^%s*[-*+]%s+(.*)$")
+            local num = line:match("^%s*%d+[.)]%s+(.*)$")
+            local quote = line:match("^%s*>%s?(.*)$")
+            if hashes and #hashes <= 6 then flush(); out[#out + 1] = "<h" .. #hashes .. ">" .. inline(h, link) .. "</h" .. #hashes .. ">"
+            elseif line:match("^%s*([-*_])%s*%1%s*%1[%s%-%*_]*$") then flush(); out[#out + 1] = "<hr/>"
+            elseif box then
+                open_list("ul")
+                local checked = box ~= " "
+                out[#out + 1] = '<li class="todo">' .. (checked and "[x] <s>" or "[ ] ") .. inline(done_text, link) .. (checked and "</s>" or "") .. "</li>"
+            elseif bullet then open_list("ul"); out[#out + 1] = "<li>" .. inline(bullet, link) .. "</li>"
+            elseif num then open_list("ol"); out[#out + 1] = "<li>" .. inline(num, link) .. "</li>"
+            elseif quote then flush(); out[#out + 1] = "<blockquote>" .. inline(quote, link) .. "</blockquote>"
+            else
+                if list then out[#out + 1] = "</" .. list .. ">"; list = nil end
+                para[#para + 1] = inline(line, link)
+            end
+        end
+    end
+    if code then out[#out + 1] = "<pre>" .. table.concat(code, "\n") .. "</pre>" end
+    flush()
+    return table.concat(out, "\n")
+end
+
+Stack.NOTE_CSS = [[
+body { line-height: 1.4; }
+h1 { font-size: 1.5em; margin: 0.6em 0 0.3em 0; }
+h2 { font-size: 1.3em; margin: 0.6em 0 0.3em 0; }
+h3, h4, h5, h6 { font-size: 1.1em; margin: 0.5em 0 0.2em 0; }
+p { margin: 0.4em 0; }
+li { margin: 0.15em 0; }
+blockquote { margin: 0.4em 0 0.4em 1em; padding-left: 0.6em; border-left: 3px solid #888; font-style: italic; }
+pre, code { font-family: monospace; }
+pre { margin: 0.4em 0; padding: 0.4em; border: 1px solid #aaa; white-space: pre-wrap; }
+a { font-weight: bold; text-decoration: underline; }
+.missing { text-decoration: underline; color: #666; }
+.mark { background-color: #ddd; }
+.tag { color: #444; font-style: italic; }
+]]
 
 -- Deletes a note everywhere (a tombstone), and the card made from it
 function Stack:delete_note(id)

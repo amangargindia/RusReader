@@ -48,6 +48,12 @@ unlocked with the PIN; the function checks it belongs to the owner). No other lo
 }
 ```
 
+* **The task of a note** (Android app, since plugin 0.13.0): a note of kind `"a"` that belongs to a task in the app carries
+  `"tid"` (the app's task id), `"tk"` (task title), `"hb"` (habit name) and `"ph"` (phase name). The Kindle lists notes by
+  task with these. A note written on the Kindle inside a task's list copies `tid`/`tk`/`hb`/`ph`; the app then files it under
+  that task (only if the task id exists there). When a note moves to another task, or the task is renamed, the app writes
+  the new fields with a newer `ts` and keeps the cloud's `b`/`t` if those are newer than its own copy. Older clients
+  ignore these fields and keep them, since they never drop fields they do not know.
 * **Notes written on the Kindle** (the notes browser, handbook 18.21.3) are ordinary notes: id `k:a:<hash>`, kind `"a"`,
   title in `b`, body in `t`, `src: "kindle"`. Editing any note on the Kindle changes `t` (and `b` for kind `"a"`) and `ts`;
   deleting writes the tombstone, and also one for the card `c:<note id>` if there is one.

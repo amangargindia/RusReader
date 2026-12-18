@@ -1370,10 +1370,14 @@ The key idea that made Route 1 work: **render each story as an HTML book in whic
 
 The plugin inserts its own tab (a Я icon, `rr_icon.svg`) before KOReader's main tab in both the reader and file-manager menus. KOReader shows icons from `koreader/icons/` only if that folder existed when it started, so the icon is copied there and the built-in book icon is used until the next start. If the menu order tables are missing (another KOReader), everything appears as one **RusReader** entry in the Tools tab instead.
 
-Items, top to bottom:
+Items, top to bottom (KindleStack first since 0.13.0, as it is used most; the story items follow):
 
 | Item | Does |
 |---|---|
+| **Notes (read, edit, write)** | The KindleStack notes, by task (18.21.3). |
+| **Kindle flashcards (N due)** | Reviews the due KindleStack cards full screen (18.21). |
+| **Newsletters** | The saved newsletters, newest first; tap to read, hold to delete (18.21.2). |
+| **KindleStack: sync and settings** | Sync notes and flashcards · Review flashcards · Save the deck as a book · Fetch newsletters · Sync everything · Mail account · Fetch when Wi-Fi connects · Remove the mail account · Folders (18.21). |
 | **Continue reading** | Opens the story you were reading, else the oldest unread one; syncs first if Wi-Fi is on and the last sync is more than 10 minutes old; asks for the PIN if locked; offers "Make a story" if none is ready. |
 | **Stories** | The story library (18.11). |
 | **Flashcards (N due)** | All cards due today · Test my learning words · Review known words · How flashcards work (18.12). |
@@ -1382,10 +1386,6 @@ Items, top to bottom:
 | **Story settings** | New words per story, story length, topic, AI effort, proofread, proofread effort. |
 | **Reader settings** | Stories kept ready, known words a story needs (%), turning the page makes untapped new words known. |
 | **More settings** | Story fine-tuning (known words sent, new-word share, which known words, prompt caching) · Learning rules (words learning at once, reviews before known, word list size) · Story folder · Story folder: back to the standard one. |
-| **Notes (read, edit, write)** | The KindleStack notes browser (18.21.3). |
-| **Kindle flashcards (N due)** | Reviews the due KindleStack cards full screen (18.21). |
-| **Newsletters** | The saved newsletters, newest first; tap to read, hold to delete (18.21.2). |
-| **KindleStack: sync and settings** | Sync notes and flashcards · Review flashcards · Save the deck as a book · Fetch newsletters · Sync everything · Mail account · Fetch when Wi-Fi connects · Remove the mail account · Folders (18.21). |
 | **Unlock with your PIN** / **Lock (forget the sync key)** | The vault (17.3). |
 | **Updates and help** | Check for updates · Go back to the previous version · Show log · Send log to the cloud · Version X. |
 | **About Rus Reader** | Opens this document (18.19). |
@@ -1546,7 +1546,7 @@ Notes, Kindle flashcards and Newsletters are also entries of their own at the to
 | **Mail account** | Email address, app password, mail server (guessed from the address; just tap Next), optional sender filter. |
 | **Fetch newsletters when Wi-Fi connects: on/off** | When KOReader reports a network connection and the last check is over 3 hours old, the Kindle checks the mailbox and shares notes/cards by itself (quiet unless there is something new). On by default once a mail account is set. |
 | **Remove the mail account** | Forgets the address and password. |
-| **Folders** | Where newsletters, the deck book and the notes book are saved (a folder chooser; hold an entry to go back to the standard folder). Stored in `stack.json` as `news_dir`, `deck_dir`, `notes_dir`. |
+| **Folders** | Where newsletters and the deck book are saved (a folder chooser; hold an entry to go back to the standard folder). Stored in `stack.json` as `news_dir`, `deck_dir`. Notes are not a book since 0.13.0 (18.21.3). |
 
 **Flashcards.** A **highlight** becomes a fill-in-the-blank card: the longest content word (at least 4 letters, not an English stop word; works for any language) is replaced by `_____`; the back shows the word and the sentence, plus a note written at the same location. A **note** written `question :: answer` becomes a question/answer card. Card ids are `c:` plus the note id, so the Kindle and the app make the same card for the same note. SM-2: ease starts at 2.5; a failed answer (Again) resets the interval to 1 day and lowers the ease by 0.2 (minimum 1.3); good answers give 1 day, then 6 days, then interval × ease.
 
@@ -1562,7 +1562,26 @@ Known limits and risks: TLS is used **without certificate checking** (like KORea
 
 #### 18.21.3 Notes on the Kindle
 
-**Notes (read, edit, write)** opens a full-screen list of notebooks: **Your notes** first (notes written in the Android app or on the Kindle, kind `a`), then one notebook per book (its highlights and notes in reading order; bookmarks are left out). A note opens full screen with **Edit** (a full-screen text box), **Rename** (your own notes), **Delete** (asks first; leaves a tombstone, also for the card made from it) and **Close**. **+ Write a new note** asks for a title and the text; the note gets the id `k:a:<hash>`, kind `a`, and appears in the app as an ordinary note. Every change sets the item's `ts`, rebuilds the notes book and is shared at once when unlocked and online (otherwise on the next sync). **Open all notes as a book** writes `Notes.epub` (one chapter per notebook) into the notes folder and opens it; **Sync everything** rebuilds it too. Code: `Stack:notebooks`, `notes_in`, `edit_note`, `new_note`, `delete_note`, `save_notes_book` in `rr_stack.lua`; `stackNotesBrowser`, `stackNotebook`, `stackOpenNote` in `rr_main.lua`.
+**Notes (read, edit, write)** opens a full-screen list, **by task** (the app's Project > Phase > Habit > Task):
+
+| Entry | What it is |
+|---|---|
+| **+ Write a new note** | Asks for a title, then the text (a full-screen text box). Id `k:a:<hash>`, kind `a`; it reaches the app as an ordinary note. |
+| **Search notes** | Notes whose title or text holds every word typed; title matches first. |
+| **<Task>  ·  <Phase> · <Habit>** | One entry per task that has notes in the app, with the number of notes. The app sends each note's task (`tid`, `tk`, `hb`, `ph`, see `docs/kindlestack-sync.md`). Sorted by phase and habit, then task. |
+| **Notes not on a task** | Your notes (kind `a`) with no task: written on the Kindle, or not attached to a task in the app. |
+| **Highlights: <book>** | One per book: its highlights and notes from `My Clippings.txt`, in reading order (bookmarks are left out). |
+| **Sync notes now** | Syncs, then shows the list again. |
+
+A task's entry lists its notes, newest first, with **+ Write a note here**: a note written there carries the task's `tid`, so the app files it under that task.
+
+A note opens full screen as **formatted Markdown** in KOReader's HTML viewer (`ScrollHtmlWidget`): headings, **bold**, *italic*, ~~strike~~, ==highlight==, `code` and code blocks, quotes, bulleted and numbered lists, to-dos (`[ ]` / `[x]`, done ones struck through), rules, links (shown, not followed) and #tags. **`[[Note title]]` links** (also `[[Title|shown text]]`) point to your note with that title (ignoring case); tapping one opens it, and **Back** returns to the note you came from. A link to a note that does not exist is shown underlined in grey. Pictures from the app are shown as "[picture]" (they are not synced). If the HTML viewer is missing (another KOReader), the note is shown as plain text instead.
+
+Buttons: **Edit** (the Markdown text, full screen), **Rename** (your own notes), **Delete** (asks first; leaves a tombstone, also for the card made from it) and **Back**. Every change sets the item's `ts` and is shared at once when unlocked and online (otherwise on the next sync).
+
+Notes are no longer written into a `Notes.epub` book (0.13.0): a book cannot be edited and showed old text until KOReader reloaded it. `Stack:notes_epub` / `save_notes_book` remain in `rr_stack.lua` but nothing calls them.
+
+Code: `Stack:note_groups`, `notes_in_group`, `note`, `find_note`, `search_notes`, `Stack.md_to_html`, `Stack.NOTE_CSS`, `edit_note`, `new_note(title, text, task)`, `delete_note` in `rr_stack.lua`; `stackNotesBrowser`, `stackNoteGroup`, `stackSearchNotes`, `stackOpenNote` and `html_screen` in `rr_main.lua`. Tests: `tests/kindle/stack_test.lua` (groups, search, links, Markdown) and `tests/kindle/main_smoke.lua` (the screens, link tapping with stand-in widgets).
 
 ## 19. Kindle email delivery (hidden)
 
@@ -1846,5 +1865,6 @@ Not commitments: a parking place for ideas, with the thinking behind them, so th
 | Date | Plugin | Change |
 |---|---|---|
 | 2026-12-12 | 0.9.0 | First version: the whole project in 26 parts, shipped in the plugin as About Rus Reader. |
+| 2026-12-18 | 0.13.0 | 18.21.3 rewritten: notes by task (the app now sends each note's task, habit and phase: `tid`, `tk`, `hb`, `ph`), formatted Markdown with tappable `[[note links]]`, search, write a note inside a task; no more `Notes.epub`. 18.6: Notes, Kindle flashcards, Newsletters and KindleStack moved to the top of the tab. `docs/kindlestack-sync.md` updated. |
 | 2026-12-18 | 0.12.0 | 18.21: notes browser and editor on the Kindle (18.21.3; notes written there sync to the app as ordinary notes, kind `a`, ids `k:a:`), newsletter browser, full-screen flashcards, folders for newsletters / deck / notes, a notes book (`Notes.epub`), Notes / Kindle flashcards / Newsletters at the top of the tab and as gesture actions (18.6). `docs/kindlestack-sync.md` updated. |
 | 2026-12-17 | 0.11.0 | New 18.21 KindleStack, all on the Kindle: My Clippings notes, flashcards with spaced repetition, newsletters fetched from your own mailbox (IMAP) as EPUB files, automatic when Wi-Fi connects, and notes/cards shared with the Android app through the new cloud document `stack` (edge function version 14; `docs/kindlestack-sync.md`). `rr_stack.lua`, `rr_mail.lua`, `rr_epub.lua`, error codes RR-STACK-01..07, `tests/kindle/stack_test.lua`. |

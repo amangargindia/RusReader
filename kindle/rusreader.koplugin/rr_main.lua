@@ -481,12 +481,13 @@ end
 
 -- ---- top menu tab with its own icon ---------------------------------------------------------------------------
 local ICON_FALLBACK = "book.opened"
+-- KindleStack (notes, flashcards, newsletters) first: they are used most; the Rus Reader story items follow.
 local TAB_ITEMS = {
+    "rusreader_stack_notes", "rusreader_stack_review", "rusreader_stack_news", "rusreader_stack",
+    "----------------------------",
     "rusreader_continue", "rusreader_stories", "rusreader_review", "rusreader_sync", "rusreader_make",
     "----------------------------",
     "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
-    "----------------------------",
-    "rusreader_stack_notes", "rusreader_stack_review", "rusreader_stack_news", "rusreader_stack",
     "----------------------------",
     "rusreader_account", "rusreader_help", "rusreader_about",
 }
@@ -1872,7 +1873,6 @@ end
 function RusReader:stackSyncAll()
     self:stackNotes(function()
         guarded("kindlestack deck", function() self:stackDeck() end)()
-        pcall(function() stack():save_notes_book() end)
         if stack():mail_configured() then self:stackNewsletters(nil, true) end
     end)
 end
@@ -1942,14 +1942,62 @@ end
 
 local function share_quietly()
     local st = stack()
-    pcall(function() st:save_notes_book() end)
     if S.token and online() then pcall(function() st:sync_cloud() end) end
 end
 
-function RusReader:stackOpenNote(note, reopen)
+-- A note shown full screen as formatted Markdown (KOReader's HTML viewer), with buttons along the bottom.
+-- Tapping a [[note link]] calls on_link(id). Falls back to plain text when the HTML viewer is not available.
+local function html_screen(title, html, css, buttons, on_link)
+    local ok, w = pcall(function()
+        local Device = require("device")
+        local Screen = Device.screen
+        local Geom = require("ui/geometry")
+        local InputContainer = require("ui/widget/container/inputcontainer")
+        local FrameContainer = require("ui/widget/container/framecontainer")
+        local VerticalGroup = require("ui/widget/verticalgroup")
+        local ScrollHtmlWidget = require("ui/widget/scrollhtmlwidget")
+        local ButtonTable = require("ui/widget/buttontable")
+        local TitleBar = require("ui/widget/titlebar")
+        local Blitbuffer = require("ffi/blitbuffer")
+        local W = InputContainer:extend{ covers_fullscreen = true, modal = true }
+        local sw, sh = Screen:getWidth(), Screen:getHeight()
+        local widget = W:new{ dimen = Geom:new{ x = 0, y = 0, w = sw, h = sh } }
+        if Device.hasKeys and Device:hasKeys() then widget.key_events = { Close = { { Device.input.group.Back } } } end
+        function widget:onClose() UIManager:close(self) return true end
+        local bar = TitleBar:new{ width = sw, title = title, with_bottom_line = true, show_parent = widget,
+            close_callback = function() UIManager:close(widget) end }
+        local table_ = ButtonTable:new{ width = sw - Screen:scaleBySize(20), buttons = buttons, zero_sep = true, show_parent = widget }
+        local body_h = sh - bar:getHeight() - table_:getSize().h - Screen:scaleBySize(16)
+        local view = ScrollHtmlWidget:new{
+            html_body = html, css = css, default_font_size = Screen:scaleBySize(22),
+            width = sw - Screen:scaleBySize(30), height = body_h, dialog = widget,
+            html_link_tapped_callback = function(link)
+                local uri = type(link) == "table" and link.uri or link
+                local id = type(uri) == "string" and uri:match("^note:(.+)$")
+                if id and on_link then on_link(id) end
+            end,
+        }
+        widget[1] = FrameContainer:new{
+            width = sw, height = sh, background = Blitbuffer.COLOR_WHITE, bordersize = 0, padding = 0,
+            VerticalGroup:new{ align = "center", bar,
+                FrameContainer:new{ bordersize = 0, padding = Screen:scaleBySize(8), view },
+                table_ },
+        }
+        UIManager:show(widget)
+        return widget
+    end)
+    if ok and w then return w end
+    warn("note viewer: plain text instead:", tostring(w))
+    return nil
+end
+
+-- Opens one note. back() returns to where it was opened from (the list, or the note that linked to it).
+function RusReader:stackOpenNote(note, back)
     local st = stack()
+    note = st:note(note.id) or note
     local viewer
     local function close() if viewer then UIManager:close(viewer) end end
+    local function reopen() self:stackOpenNote(note, back) end
     local rows = { {
         { text = _("Edit"), callback = guarded("kindlestack note", function()
             close()
@@ -1957,8 +2005,7 @@ function RusReader:stackOpenNote(note, reopen)
                 local ok, err = st:edit_note(note.id, nil, text)
                 if not ok then return show_error(err) end
                 share_quietly()
-                note.text = text
-                self:stackOpenNote(note, reopen)
+                reopen()
             end)
         end) },
         { text = _("Delete"), callback = guarded("kindlestack note", function()
@@ -1968,11 +2015,11 @@ function RusReader:stackOpenNote(note, reopen)
                     local ok, err = st:delete_note(note.id)
                     if not ok then return show_error(err) end
                     close(); share_quietly()
-                    if reopen then reopen() end
+                    if back then back() end
                 end),
             })
         end) },
-        { text = _("Close"), callback = function() close(); if reopen then reopen() end end },
+        { text = _("Back"), callback = function() close(); if back then back() end end },
     } }
     if note.kind == "a" then
         table.insert(rows[1], 2, { text = _("Rename"), callback = guarded("kindlestack note", function()
@@ -1981,55 +2028,88 @@ function RusReader:stackOpenNote(note, reopen)
                 local ok, err = st:edit_note(note.id, title, note.text)
                 if not ok then return show_error(err) end
                 share_quietly()
-                note.title = title
-                self:stackOpenNote(note, reopen)
+                reopen()
             end)
         end) })
     end
-    viewer = card_screen(note.title, note.text ~= "" and note.text or _("(empty)"), rows)
+    local html = st.md_to_html(note.text ~= "" and note.text or _("(empty)"), function(t) return st:find_note(t) end)
+    viewer = html_screen(note.title, html, st.NOTE_CSS, rows, guarded("kindlestack link", function(id)
+        local target = st:note(id)
+        if not target then return say(_("That note is not on this Kindle yet."), 2) end
+        close()
+        self:stackOpenNote(target, reopen)   -- Back returns to this note
+    end))
+    if not viewer then viewer = card_screen(note.title, note.text ~= "" and note.text or _("(empty)"), rows) end
 end
 
-function RusReader:stackNotebook(name)
+-- Writes a new note; in a task's notebook it belongs to that task (and lands there in the app)
+local function write_note(task, after)
+    local st = stack()
+    input_dialog(_("Title of the new note"), "", "", false, function(title)
+        edit_text(title ~= "" and title or _("New note"), "", function(text)
+            local id, err = st:new_note(title, text, task)
+            if not id then return show_error(err) end
+            share_quietly()
+            if after then after() end
+        end)
+    end)
+end
+
+-- The notes of one task (or of "not on a task", or of a book), newest first
+function RusReader:stackNoteGroup(group)
     local st = stack()
     local menu
-    local function reopen() if menu then UIManager:close(menu) end self:stackNotebook(name) end
+    local function reopen() if menu then UIManager:close(menu) end self:stackNoteGroup(group) end
     local items = {}
-    if name == st.MY_NOTES then
-        items[#items + 1] = { text = _("+ Write a new note"), callback = guarded("kindlestack note", function()
-            input_dialog(_("Title of the new note"), "", "", false, function(title)
-                edit_text(title ~= "" and title or _("New note"), "", function(text)
-                    local id, err = st:new_note(title, text)
-                    if not id then return show_error(err) end
-                    share_quietly()
-                    reopen()
-                end)
-            end)
-        end) }
+    if group.key:sub(1, 2) ~= "b:" then
+        items[#items + 1] = { text = _("+ Write a note here"), callback = guarded("kindlestack note", function() write_note(group.task, reopen) end) }
     end
-    for _i, n in ipairs(st:notes_in(name)) do
-        items[#items + 1] = { text = n.title, callback = guarded("kindlestack note", function() self:stackOpenNote(n, reopen) end) }
+    for _i, n in ipairs(st:notes_in_group(group.key)) do
+        items[#items + 1] = { text = n.title, mandatory = (n.ts or ""):sub(6, 10),
+            callback = guarded("kindlestack note", function() self:stackOpenNote(n, reopen) end) }
     end
-    menu = list_screen(name, items)
+    menu = list_screen(group.name .. ((group.sub and group.sub ~= "") and ("  ·  " .. group.sub) or ""), items)
 end
 
+function RusReader:stackSearchNotes()
+    local st = stack()
+    input_dialog(_("Search notes"), "", _("words to find"), false, function(q)
+        local found = st:search_notes(q)
+        if #found == 0 then return say(_("No note has those words."), 2) end
+        local menu
+        local function reopen() if menu then UIManager:close(menu) end end
+        local items = {}
+        for _i, n in ipairs(found) do
+            items[#items + 1] = { text = n.title, callback = guarded("kindlestack note", function() self:stackOpenNote(n, function() end) end) }
+        end
+        menu = list_screen(string.format(_("%d notes with \"%s\""), #found, q), items)
+        return reopen
+    end)
+end
+
+-- Notes, by task: each task of the app that has notes, then notes not on a task, then highlights per book
 function RusReader:stackNotesBrowser()
     ensure()
     local st = stack()
-    local items = {}
-    for _i, nb in ipairs(st:notebooks()) do
-        items[#items + 1] = { text = nb.name, mandatory = tostring(nb.count),
-            callback = guarded("kindlestack notes", function() self:stackNotebook(nb.name) end) }
+    local menu
+    local function reopen() if menu then UIManager:close(menu) end self:stackNotesBrowser() end
+    local items = {
+        { text = _("+ Write a new note"), callback = guarded("kindlestack note", function() write_note(nil, reopen) end) },
+        { text = _("Search notes"), callback = guarded("kindlestack notes", function() self:stackSearchNotes() end) },
+    }
+    local groups = st:note_groups()
+    for _i, g in ipairs(groups) do
+        local label = g.name
+        if g.key:sub(1, 2) == "t:" and g.sub and g.sub ~= "" then label = g.name .. "  ·  " .. g.sub
+        elseif g.key:sub(1, 2) == "b:" then label = _("Highlights: ") .. g.name end
+        items[#items + 1] = { text = label, mandatory = tostring(g.count),
+            callback = guarded("kindlestack notes", function() self:stackNoteGroup(g) end) }
     end
-    if #items == 0 or items[1].text ~= st.MY_NOTES then
-        table.insert(items, 1, { text = st.MY_NOTES, mandatory = "0", callback = guarded("kindlestack notes", function() self:stackNotebook(st.MY_NOTES) end) })
-    end
-    items[#items + 1] = { text = _("Sync notes now"), callback = guarded("kindlestack", function() self:stackNotes() end) }
-    items[#items + 1] = { text = _("Open all notes as a book"), callback = guarded("kindlestack notes", function()
-        local path, err = st:save_notes_book()
-        if not path then return show_error(err) end
-        require("apps/reader/readerui"):showReader(path)
+    if #groups == 0 then items[#items + 1] = { text = _("No notes yet: sync to get the notes from your phone"), callback = function() end } end
+    items[#items + 1] = { text = _("Sync notes now"), callback = guarded("kindlestack", function()
+        self:stackNotes(function() reopen() end)
     end) }
-    list_screen(_("KindleStack notes"), items)
+    menu = list_screen(_("Notes by task"), items)
 end
 
 function RusReader:stackNewsletterBrowser()
@@ -2078,7 +2158,6 @@ function RusReader:stackFolderMenu()
     return {
         item("news", _("Newsletters"), function() return st:news_dir() end),
         item("deck", _("Flashcard deck book"), function() return st:deck_dir() end),
-        item("notes", _("Notes book"), function() return st:notes_dir() end),
     }
 end
 
