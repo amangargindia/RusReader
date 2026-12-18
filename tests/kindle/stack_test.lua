@@ -122,6 +122,12 @@ local function new()
         json_encode = json.encode, json_decode = json.decode, rename = os.rename, remove = os.remove,
         exists = function(p) return read(p) ~= nil end,
         mkdir = function(p) os.execute("mkdir -p '" .. p .. "'"); return true end,
+        list_dir = function(p)
+            local out, pipe = {}, io.popen("ls -A '" .. p .. "' 2>/dev/null")
+            for name in pipe:lines() do out[#out + 1] = { name = name, mtime = 0 } end
+            pipe:close()
+            return out
+        end,
         Errors = Errors, Epub = Epub, Mail = Mail, hash = function(s) return string.format("%08x", Epub.crc32(s)) end,
         now = function() return clock end, connect = fake_connect, cloud = cloud, info = function() end, warn = function() end,
     })
@@ -219,6 +225,52 @@ clock = clock + 4 * 3600
 ok(st:auto_due() == true, "3 hours later: due when Wi-Fi connects")
 st:set_auto(false); ok(st:auto_due() == false, "automatic fetching can be switched off")
 ok(new():mail_configured() and new().cfg.mail.last_uid == 3, "the mail setup and its progress are saved")
+
+
+-- ---- notes on the Kindle: browse, edit, write, delete; folders; the newsletter list ------------------------------------
+signed_in = true
+cloud_doc.notes["a:note1"] = { b = "Exam plan", k = "a", t = "Revise chapter 3\nThen chapter 4", src = "android", ts = "2026-12-01T09:00:00Z" }
+st:sync_cloud()
+local books = st:notebooks()
+ok(books[1].name == Stack.MY_NOTES and books[1].count >= 1, "notebooks: the app's notes come first as Your notes", books[1].name)
+local names = {}
+for _i, b in ipairs(books) do names[#names + 1] = b.name end
+ok(table.concat(names, "|"):find("Deep Work", 1, true), "and each book's highlights are a notebook", table.concat(names, "|"))
+local mine = st:notes_in(Stack.MY_NOTES)
+ok(mine[1].id == "a:note1" and mine[1].title == "Exam plan", "a phone note shows with its title", mine[1].title)
+local deep = st:notes_in("Deep Work")
+ok(#deep >= 1 and deep[1].title:find("^loc 183"), "highlights show their place in the book", deep[1] and deep[1].title)
+clock = clock + 60
+ok(st:edit_note("a:note1", "Exam plan v2", "Revise chapter 3 and 5"), "a note can be edited on the Kindle")
+st:sync_cloud()
+ok(cloud_doc.notes["a:note1"].t == "Revise chapter 3 and 5" and cloud_doc.notes["a:note1"].b == "Exam plan v2" and cloud_doc.notes["a:note1"].src == "kindle",
+    "the edit (text and title) goes to the cloud for the phone")
+local nid = st:new_note("Kindle idea", "Read more slowly")
+ok(nid and nid:find("^k:a:") and st.data.notes[nid].k == "a", "a note written on the Kindle is an ordinary note (kind a)", nid)
+st:sync_cloud()
+ok(cloud_doc.notes[nid] and cloud_doc.notes[nid].b == "Kindle idea", "and it is shared")
+ok(st:generate_cards() == 0, "no flashcard is made from an ordinary note")
+local hid = deep[1].id
+clock = clock + 60
+ok(st:delete_note(hid) and st.data.notes[hid].x and st.data.cards["c:" .. hid].x, "deleting a highlight leaves tombstones for it and its card")
+st:sync_cloud()
+ok(cloud_doc.notes[hid].x == true, "the delete reaches the cloud")
+ok(#st:notes_in("Deep Work") == #deep - 1, "the deleted note is gone from the list")
+local book = st:save_notes_book()
+ok(book == tmp .. "/docs/KindleStack/Notes.epub" and read(book):sub(1, 2) == "PK", "all notes as a book in the notes folder", book)
+local nb = io.popen("cd '" .. tmp .. "/docs/KindleStack' && python3 -c \"import zipfile;z=zipfile.ZipFile('Notes.epub');print(z.testzip());print(z.read('OEBPS/ch1.xhtml').decode())\" 2>&1"):read("*a")
+ok(nb:find("^None") and nb:find("Exam plan v2", 1, true) and nb:find("Revise chapter 3 and 5", 1, true), "the notes book opens and starts with your notes", nb:sub(1, 200))
+os.execute("mkdir -p '" .. tmp .. "/elsewhere'")
+st:set_folder("notes", tmp .. "/elsewhere/")
+ok(st:notes_dir() == tmp .. "/elsewhere" and new():notes_dir() == tmp .. "/elsewhere", "the notes folder can be chosen and is remembered")
+st:set_folder("deck", tmp .. "/elsewhere"); st:set_folder("news", tmp .. "/docs/Newsletters")
+ok(st:deck_dir() == tmp .. "/elsewhere" and st:save_deck() == tmp .. "/elsewhere/Flashcards.epub", "the deck goes to its chosen folder")
+st:set_folder("deck", nil)
+ok(st:deck_dir() == tmp .. "/docs/KindleStack", "back to the standard folder")
+local _x, ferr = st:set_folder("bogus", "/x")
+ok(ferr ~= nil, "an unknown folder kind is refused")
+local letters = st:newsletters()
+ok(#letters == 2 and letters[1].path:find("%.epub$") and not letters[1].title:find("%.epub"), "the newsletter list shows the saved EPUBs by title", #letters)
 
 for _, code in ipairs({ "RR-STACK-01", "RR-STACK-02", "RR-STACK-03", "RR-STACK-04", "RR-STACK-05", "RR-STACK-06", "RR-STACK-07" }) do
     ok(Errors.CATALOGUE[code] ~= nil, code .. " is in the error list")

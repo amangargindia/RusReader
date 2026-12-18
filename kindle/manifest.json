@@ -1,20 +1,20 @@
 {
   "name": "rusreader",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "dir": "rusreader.koplugin",
-  "notes": "New: KindleStack in the RusReader tab, all on the Kindle, no server. Sync your Kindle notes (My Clippings) into flashcards, review them with spaced repetition, and share notes and cards with your Android app. Sign in to your mail account once (email + app password) and your newsletters are saved as EPUB books, automatically whenever the Kindle connects to Wi-Fi.",
+  "notes": "New in KindleStack: read, edit and write your notes on the Kindle (they sync with your Android app), a newsletter list, flashcards on the whole screen in large type, and your own folders for newsletters, the flashcard deck and the notes book. Notes, Kindle flashcards and Newsletters now sit at the top of the RusReader tab and can be put on a gesture (Settings, Taps and gestures).",
   "files": [
     {
       "path": "_meta.lua",
       "size": 297,
-      "sha256": "67208e1349a731de1a47df5e0db875183e0535d1bf35b5a361f4cb3207e5e946",
-      "md5": "e7a76e29905452b535bacd65e7083c09"
+      "sha256": "629163d8133a907b44f876a1a0f285aee01c2c4bf8cdeddb6a8c2dd30350c0e8",
+      "md5": "d6dc5e924fb4dd6ed3c5bd8e6bea36c3"
     },
     {
       "path": "about_rus_reader.html",
-      "size": 212256,
-      "sha256": "2e88fb67325c941aa264e4f6cad0c872c73745e0d2084d73a63b42131e356819",
-      "md5": "1bb7d8164203e975c8fcdd90a712cd77"
+      "size": 215201,
+      "sha256": "014580a897a02c0c45aea131d924d1a5f45a8fa05774131f89199f48b78b3d72",
+      "md5": "a1c64dbfe1e56cb7ca78874bbe9f3017"
     },
     {
       "path": "main.lua",
@@ -60,15 +60,15 @@
     },
     {
       "path": "rr_main.lua",
-      "size": 92859,
-      "sha256": "793555a8ec874787ab154840e8e2ec75b001fffa86291a1f1d386326ef139390",
-      "md5": "44238267c3c9433623a0011bff804661"
+      "size": 104416,
+      "sha256": "687a235d4480e521852967a724584c9946cb32005875dec51d671c99c7d1a5a2",
+      "md5": "6d98c5e7a9601b544d217e2f43e695e6"
     },
     {
       "path": "rr_stack.lua",
-      "size": 23720,
-      "sha256": "9a01851799bdcb040ab953a2d5767aa3a852255171bc726e38ae2c006697241a",
-      "md5": "9cf0df758bfa57c6e0a9f0999e4b8c50"
+      "size": 30023,
+      "sha256": "63fa04ed531869f3dea7d17c22021992f0a539cff3889702b926ac5a49be6dab",
+      "md5": "4dd6e72f323c2459f41186ba36055f4c"
     },
     {
       "path": "rr_updater.lua",

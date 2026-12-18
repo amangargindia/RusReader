@@ -486,7 +486,7 @@ local TAB_ITEMS = {
     "----------------------------",
     "rusreader_set_story", "rusreader_set_reader", "rusreader_set_more",
     "----------------------------",
-    "rusreader_stack",
+    "rusreader_stack_notes", "rusreader_stack_review", "rusreader_stack_news", "rusreader_stack",
     "----------------------------",
     "rusreader_account", "rusreader_help", "rusreader_about",
 }
@@ -545,6 +545,16 @@ function RusReader:init()
     Dispatcher:registerAction("rusreader_stack_sync", {
         category = "none", event = "RusReaderStackSync", title = _("RusReader: KindleStack sync (notes, flashcards, newsletters)"), general = true,
     })
+    -- one gesture away (Settings > Taps and gestures): notes, Kindle flashcards, newsletters
+    Dispatcher:registerAction("rusreader_stack_notes", {
+        category = "none", event = "RusReaderStackNotes", title = _("RusReader: KindleStack notes"), general = true,
+    })
+    Dispatcher:registerAction("rusreader_stack_review", {
+        category = "none", event = "RusReaderStackReview", title = _("RusReader: KindleStack flashcards"), general = true,
+    })
+    Dispatcher:registerAction("rusreader_stack_news", {
+        category = "none", event = "RusReaderStackNews", title = _("RusReader: newsletters"), general = true,
+    })
     self.ui.menu:registerToMainMenu(self)
     local doc = self.ui.document
     if doc and is_story_file(doc.file) then   -- ordinary books: nothing is loaded, no cost
@@ -564,6 +574,9 @@ end
 function RusReader:onRusReaderContinue() guarded("continue", function() self:continueReading() end)(); return true end
 function RusReader:onRusReaderReview() guarded("flashcards", function() self:reviewDue() end)(); return true end
 function RusReader:onRusReaderStackSync() guarded("kindlestack", function() self:stackSyncAll() end)(); return true end
+function RusReader:onRusReaderStackNotes() guarded("kindlestack", function() self:stackNotesBrowser() end)(); return true end
+function RusReader:onRusReaderStackReview() guarded("kindlestack", function() self:stackReview() end)(); return true end
+function RusReader:onRusReaderStackNews() guarded("kindlestack", function() self:stackNewsletterBrowser() end)(); return true end
 function RusReader:onRusReaderSync() guarded("sync", function() self:syncNow(false) end)(); return true end
 
 -- Leaving a story: send what changed now if Wi-Fi is on (quietly; it waits on the Kindle otherwise)
@@ -1685,6 +1698,17 @@ local function stack()
             json_encode = Deps.json_encode, json_decode = Deps.json_decode, rename = os.rename, remove = os.remove,
             exists = function(p) return lfs.attributes(p, "mode") ~= nil end,
             mkdir = function(p) return lfs.mkdir(p) end,
+            list_dir = function(p)
+                local out = {}
+                if lfs.attributes(p, "mode") ~= "directory" then return out end
+                for name in lfs.dir(p) do
+                    if name ~= "." and name ~= ".." then
+                        local a = lfs.attributes(p .. "/" .. name)
+                        if a and a.mode == "file" then out[#out + 1] = { name = name, mtime = a.modification } end
+                    end
+                end
+                return out
+            end,
             Errors = Errors, Epub = Epub, Mail = Mail, hash = Deps.hasher("md5"),
             connect = imap_connect, info = info, warn = warn,
             -- the shared cloud document: only when signed in (PIN) and online
@@ -1782,6 +1806,22 @@ function RusReader:stackDeck()
     end)
 end
 
+-- A flashcard on the whole screen in large type, with its buttons at the bottom (KOReader's text viewer).
+-- Falls back to a pop-up on a KOReader whose viewer has no buttons.
+local function card_screen(title, text, buttons)
+    local okF, Font = pcall(require, "ui/font")
+    local face = okF and Font and Font.getFace and Font:getFace("cfont", 26) or nil
+    local ok, w = pcall(function()
+        return TextViewer:new{ title = title, text = text, text_face = face, justified = false, buttons_table = buttons,
+            add_default_buttons = false }
+    end)
+    if not ok or not w then
+        w = ButtonDialog:new{ title = title .. "\n\n" .. text, title_align = "center", buttons = buttons }
+    end
+    UIManager:show(w)
+    return w
+end
+
 -- Reviews the due cards: front, "Show the answer", then Again / Hard / Good / Easy (shared with the cloud afterwards)
 function RusReader:stackReview()
     ensure()
@@ -1808,30 +1848,22 @@ function RusReader:stackReview()
                 show_front()
             end)
         end
-        dlg = ButtonDialog:new{
-            title = tostring(c.f or "") .. "\n\n— — —\n\n" .. tostring(c.k or ""), title_align = "center",
-            buttons = {
+        dlg = card_screen(string.format("%s · %d / %d", tostring(c.b or "KindleStack"), i, #cards),
+            tostring(c.f or "") .. "\n\n— — —\n\n" .. tostring(c.k or ""), {
                 { { text = _("Again"), callback = grade("again") }, { text = _("Hard"), callback = grade("hard") },
                   { text = _("Good"), callback = grade("good") }, { text = _("Easy"), callback = grade("easy") } },
                 { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
-            },
-        }
-        UIManager:show(dlg)
+            })
     end
     show_front = function()
         i = i + 1
         local c = cards[i]
         if not c then return finish(false) end
         local dlg
-        dlg = ButtonDialog:new{
-            title = string.format("%s · %d / %d", tostring(c.b or "KindleStack"), i, #cards) .. "\n\n" .. tostring(c.f or ""),
-            title_align = "center",
-            buttons = {
-                { { text = _("Show the answer"), callback = guarded("kindlestack card", function() UIManager:close(dlg); answer(c) end) } },
-                { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
-            },
-        }
-        UIManager:show(dlg)
+        dlg = card_screen(string.format("%s · %d / %d", tostring(c.b or "KindleStack"), i, #cards), tostring(c.f or ""), {
+            { { text = _("Show the answer"), callback = guarded("kindlestack card", function() UIManager:close(dlg); answer(c) end) } },
+            { { text = _("Stop"), callback = function() UIManager:close(dlg); finish(true) end } },
+        })
     end
     show_front()
 end
@@ -1840,6 +1872,7 @@ end
 function RusReader:stackSyncAll()
     self:stackNotes(function()
         guarded("kindlestack deck", function() self:stackDeck() end)()
+        pcall(function() stack():save_notes_book() end)
         if stack():mail_configured() then self:stackNewsletters(nil, true) end
     end)
 end
@@ -1859,6 +1892,194 @@ function RusReader:onNetworkConnected()
         end))
     end)
     if not ok then warn("auto KindleStack:", tostring(err)) end
+end
+
+
+-- ---- browsing on the Kindle: notes (read, edit, write), newsletters, folders ----------------------------------------
+-- A full-screen list (KOReader's Menu); falls back to buttons on a KOReader without it
+local function list_screen(title, items, on_hold)
+    local ok, Menu = pcall(require, "ui/widget/menu")
+    if ok and type(Menu) == "table" and Menu.new then
+        local okm, menu = pcall(function()
+            local m
+            m = Menu:new{
+                title = title, item_table = items, covers_fullscreen = true, is_borderless = true, is_popout = false,
+                onMenuHold = function(_m, item) if item and item.hold_callback then item.hold_callback() end return true end,
+                close_callback = function() UIManager:close(m) end,
+            }
+            UIManager:show(m)
+            return m
+        end)
+        if okm then return menu end
+        warn("list could not use KOReader's Menu:", tostring(menu))
+    end
+    local rows, dlg = {}, nil
+    for _i, it in ipairs(items) do
+        rows[#rows + 1] = { { text = it.text, callback = function() UIManager:close(dlg); it.callback() end } }
+    end
+    rows[#rows + 1] = { { text = _("Close"), callback = function() UIManager:close(dlg) end } }
+    dlg = ButtonDialog:new{ title = title, title_align = "center", buttons = rows }
+    UIManager:show(dlg)
+    return dlg
+end
+
+local function edit_text(title, value, on_ok)
+    local dlg
+    dlg = InputDialog:new{
+        title = title, input = value or "", fullscreen = true, allow_newline = true, condensed = true,
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dlg) end },
+            { text = _("Save"), is_enter_default = false, callback = function()
+                local v = dlg:getInputText()
+                UIManager:close(dlg)
+                guarded("kindlestack note", function() on_ok(v) end)()
+            end },
+        } },
+    }
+    UIManager:show(dlg)
+    pcall(function() dlg:onShowKeyboard() end)
+end
+
+local function share_quietly()
+    local st = stack()
+    pcall(function() st:save_notes_book() end)
+    if S.token and online() then pcall(function() st:sync_cloud() end) end
+end
+
+function RusReader:stackOpenNote(note, reopen)
+    local st = stack()
+    local viewer
+    local function close() if viewer then UIManager:close(viewer) end end
+    local rows = { {
+        { text = _("Edit"), callback = guarded("kindlestack note", function()
+            close()
+            edit_text(note.title, note.text, function(text)
+                local ok, err = st:edit_note(note.id, nil, text)
+                if not ok then return show_error(err) end
+                share_quietly()
+                note.text = text
+                self:stackOpenNote(note, reopen)
+            end)
+        end) },
+        { text = _("Delete"), callback = guarded("kindlestack note", function()
+            UIManager:show(ConfirmBox:new{
+                text = _("Delete this note here and in your other apps?"), ok_text = _("Delete"),
+                ok_callback = guarded("kindlestack note", function()
+                    local ok, err = st:delete_note(note.id)
+                    if not ok then return show_error(err) end
+                    close(); share_quietly()
+                    if reopen then reopen() end
+                end),
+            })
+        end) },
+        { text = _("Close"), callback = function() close(); if reopen then reopen() end end },
+    } }
+    if note.kind == "a" then
+        table.insert(rows[1], 2, { text = _("Rename"), callback = guarded("kindlestack note", function()
+            close()
+            input_dialog(_("Title"), note.title, "", false, function(title)
+                local ok, err = st:edit_note(note.id, title, note.text)
+                if not ok then return show_error(err) end
+                share_quietly()
+                note.title = title
+                self:stackOpenNote(note, reopen)
+            end)
+        end) })
+    end
+    viewer = card_screen(note.title, note.text ~= "" and note.text or _("(empty)"), rows)
+end
+
+function RusReader:stackNotebook(name)
+    local st = stack()
+    local menu
+    local function reopen() if menu then UIManager:close(menu) end self:stackNotebook(name) end
+    local items = {}
+    if name == st.MY_NOTES then
+        items[#items + 1] = { text = _("+ Write a new note"), callback = guarded("kindlestack note", function()
+            input_dialog(_("Title of the new note"), "", "", false, function(title)
+                edit_text(title ~= "" and title or _("New note"), "", function(text)
+                    local id, err = st:new_note(title, text)
+                    if not id then return show_error(err) end
+                    share_quietly()
+                    reopen()
+                end)
+            end)
+        end) }
+    end
+    for _i, n in ipairs(st:notes_in(name)) do
+        items[#items + 1] = { text = n.title, callback = guarded("kindlestack note", function() self:stackOpenNote(n, reopen) end) }
+    end
+    menu = list_screen(name, items)
+end
+
+function RusReader:stackNotesBrowser()
+    ensure()
+    local st = stack()
+    local items = {}
+    for _i, nb in ipairs(st:notebooks()) do
+        items[#items + 1] = { text = nb.name, mandatory = tostring(nb.count),
+            callback = guarded("kindlestack notes", function() self:stackNotebook(nb.name) end) }
+    end
+    if #items == 0 or items[1].text ~= st.MY_NOTES then
+        table.insert(items, 1, { text = st.MY_NOTES, mandatory = "0", callback = guarded("kindlestack notes", function() self:stackNotebook(st.MY_NOTES) end) })
+    end
+    items[#items + 1] = { text = _("Sync notes now"), callback = guarded("kindlestack", function() self:stackNotes() end) }
+    items[#items + 1] = { text = _("Open all notes as a book"), callback = guarded("kindlestack notes", function()
+        local path, err = st:save_notes_book()
+        if not path then return show_error(err) end
+        require("apps/reader/readerui"):showReader(path)
+    end) }
+    list_screen(_("KindleStack notes"), items)
+end
+
+function RusReader:stackNewsletterBrowser()
+    ensure()
+    local st = stack()
+    local items = {}
+    for _i, f in ipairs(st:newsletters()) do
+        items[#items + 1] = {
+            text = f.title, mandatory = os.date("%d %b", f.at),
+            callback = guarded("kindlestack newsletter", function() require("apps/reader/readerui"):showReader(f.path) end),
+            hold_callback = guarded("kindlestack newsletter", function()
+                UIManager:show(ConfirmBox:new{ text = _("Delete this newsletter?") .. "\n" .. f.title, ok_text = _("Delete"),
+                    ok_callback = function() os.remove(f.path); say(_("Deleted."), 2) end })
+            end),
+        }
+    end
+    if #items == 0 then items[1] = { text = _("No newsletters yet: fetch them"), callback = guarded("kindlestack", function() self:stackNewsletters() end) }
+    else items[#items + 1] = { text = _("Fetch new newsletters"), callback = guarded("kindlestack", function() self:stackNewsletters() end) } end
+    list_screen(_("Newsletters (hold one to delete it)"), items)
+end
+
+function RusReader:stackChooseFolder(kind)
+    local st = stack()
+    local ok, PathChooser = pcall(require, "ui/widget/pathchooser")
+    if not ok or type(PathChooser) ~= "table" then return say(_("This KOReader cannot show a folder chooser.")) end
+    local current = ({ news = st:news_dir(), deck = st:deck_dir(), notes = st:notes_dir() })[kind]
+    UIManager:show(PathChooser:new{
+        select_directory = true, select_file = false, show_files = false,
+        path = current:match("^(.*)/[^/]+$") or current,
+        onConfirm = guarded("kindlestack folder", function(dir)
+            st:set_folder(kind, dir)
+            say(_("Folder set:") .. "\n" .. dir, 3)
+        end),
+    })
+end
+
+function RusReader:stackFolderMenu()
+    local st = stack()
+    local function item(kind, label, get)
+        return {
+            text_func = function() return label .. ": " .. get() end, keep_menu_open = true,
+            callback = guarded("kindlestack folder", function() self:stackChooseFolder(kind) end),
+            hold_callback = guarded("kindlestack folder", function() st:set_folder(kind, nil); say(_("Back to the standard folder."), 2) end),
+        }
+    end
+    return {
+        item("news", _("Newsletters"), function() return st:news_dir() end),
+        item("deck", _("Flashcard deck book"), function() return st:deck_dir() end),
+        item("notes", _("Notes book"), function() return st:notes_dir() end),
+    }
 end
 
 function RusReader:stackMenu()
@@ -1883,6 +2104,7 @@ function RusReader:stackMenu()
           end) },
         { text = _("Remove the mail account"), enabled_func = function() return stack():mail_configured() end,
           callback = guarded("kindlestack", function() stack():clear_mail(); say(_("Mail account removed from this Kindle.")) end) },
+        { text = _("Folders for newsletters, the deck and notes (hold one: standard folder)"), sub_item_table_func = function() return self:stackFolderMenu() end },
     }
 end
 
@@ -1915,7 +2137,13 @@ function RusReader:menuItems()
                   callback = guarded("story folder", function() self:setStoryFolder(nil) end) },
             },
         },
-        rusreader_stack = { text = _("KindleStack: notes, flashcards, newsletters"), sub_item_table_func = function() return self:stackMenu() end },
+        rusreader_stack_notes = { text = _("Notes (read, edit, write)"), callback = guarded("kindlestack", function() self:stackNotesBrowser() end) },
+        rusreader_stack_review = {
+            text_func = function() if not S.loaded then return _("Kindle flashcards") end return string.format(_("Kindle flashcards (%d due)"), stack():counts().due) end,
+            callback = guarded("kindlestack", function() self:stackReview() end),
+        },
+        rusreader_stack_news = { text = _("Newsletters"), callback = guarded("kindlestack", function() self:stackNewsletterBrowser() end) },
+        rusreader_stack = { text = _("KindleStack: sync and settings"), sub_item_table_func = function() return self:stackMenu() end },
         rusreader_account = {
             text_func = function() ensure(); return S.token and _("Lock (forget the sync key)") or _("Unlock with your PIN") end,
             keep_menu_open = true,

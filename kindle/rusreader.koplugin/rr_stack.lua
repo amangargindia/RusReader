@@ -74,7 +74,17 @@ function Stack:save_data() return write_json(self, "stack_data.json", { v = 1, n
 
 function Stack:documents_dir() return self.ctx.documents_dir end
 function Stack:news_dir() return self.cfg.news_dir or (self.ctx.documents_dir .. "/Newsletters") end
-function Stack:deck_dir() return self.ctx.documents_dir .. "/KindleStack" end
+function Stack:deck_dir() return self.cfg.deck_dir or (self.ctx.documents_dir .. "/KindleStack") end
+function Stack:notes_dir() return self.cfg.notes_dir or (self.ctx.documents_dir .. "/KindleStack") end
+
+-- kind: "news" | "deck" | "notes"; dir nil = back to the standard folder
+function Stack:set_folder(kind, dir)
+    local key = ({ news = "news_dir", deck = "deck_dir", notes = "notes_dir" })[kind]
+    if not key then return nil, self.ctx.Errors.new("RR-BUG-01", "folder kind " .. tostring(kind)) end
+    dir = dir and trim(dir):gsub("/+$", "") or nil
+    self.cfg[key] = (dir and dir ~= "") and dir or nil
+    return self:save()
+end
 function Stack:clippings_path() return self.cfg.clippings or (self.ctx.documents_dir .. "/My Clippings.txt") end
 
 function Stack:remember(what, text)
@@ -373,6 +383,135 @@ function Stack:save_deck()
     end
     self:remember("deck", "deck saved (" .. math.floor(#data / 1024) .. " KB)")
     return final
+end
+
+
+-- ---- browsing and editing notes on the Kindle ----------------------------------------------------------------------
+-- Notebooks: "Your notes" (written in the app or here, kind "a"), then one per book (highlights and notes).
+local MY_NOTES = "Your notes"
+Stack.MY_NOTES = MY_NOTES
+
+local function first_line(s) return (tostring(s or ""):match("^%s*([^\n]*)") or ""):sub(1, 80) end
+
+function Stack.note_title(n)
+    if n.k == "a" then
+        local b = trim(n.b)
+        return b ~= "" and b or (first_line(n.t) ~= "" and first_line(n.t) or "Untitled")
+    end
+    local where = (n.l and n.l[1]) and ("loc " .. n.l[1]) or ((n.p or "") ~= "" and ("p. " .. n.p)) or nil
+    local words = first_line(n.t):sub(1, 60)
+    return (where and (where .. "  ") or "") .. words
+end
+
+function Stack:notebook_of(n) return n.k == "a" and MY_NOTES or (trim(n.b) ~= "" and trim(n.b) or "Kindle") end
+
+-- { { name, count } } with "Your notes" first, books after in order; bookmarks are left out
+function Stack:notebooks()
+    local count = {}
+    for _id, n in pairs(self.data.notes) do
+        if not n.x and n.k ~= "b" then
+            local nb = self:notebook_of(n)
+            count[nb] = (count[nb] or 0) + 1
+        end
+    end
+    local list = {}
+    for name, c in pairs(count) do list[#list + 1] = { name = name, count = c } end
+    table.sort(list, function(a, b)
+        if (a.name == MY_NOTES) ~= (b.name == MY_NOTES) then return a.name == MY_NOTES end
+        return a.name:lower() < b.name:lower()
+    end)
+    return list
+end
+
+-- Notes of one notebook: { id, title, text, kind, ts }. Your notes newest first; a book in reading order.
+function Stack:notes_in(name)
+    local out = {}
+    for id, n in pairs(self.data.notes) do
+        if not n.x and n.k ~= "b" and self:notebook_of(n) == name then
+            out[#out + 1] = { id = id, title = Stack.note_title(n), text = n.t or "", kind = n.k, ts = n.ts or "", loc = n.l and n.l[1] or 0 }
+        end
+    end
+    if name == MY_NOTES then
+        table.sort(out, function(a, b) if a.ts ~= b.ts then return a.ts > b.ts end return a.id < b.id end)
+    else
+        table.sort(out, function(a, b) if a.loc ~= b.loc then return (a.loc or 0) < (b.loc or 0) end return a.id < b.id end)
+    end
+    return out
+end
+
+-- Changes a note's text (and, for your own notes, its title). The cloud copy follows on the next sync.
+function Stack:edit_note(id, title, text)
+    local n = self.data.notes[id]
+    if not n or n.x then return nil, self.ctx.Errors.new("RR-BUG-01", "no note " .. tostring(id)) end
+    n.t = tostring(text or "")
+    if n.k == "a" and title ~= nil then n.b = trim(title) end
+    n.ts, n.src = iso(self:now()), "kindle"
+    if not self:save_data() then return nil, self.ctx.Errors.new("RR-STACK-07", "stack_data.json") end
+    return true
+end
+
+-- A new note written on the Kindle; it shows up in the app as a normal note. Returns its id.
+function Stack:new_note(title, text)
+    local c = self.ctx
+    local ts = iso(self:now())
+    local seed = table.concat({ tostring(title), tostring(text), ts, tostring(math.random(1, 1e9)) }, "|")
+    local id = "k:a:" .. (c.hash and c.hash(seed) or tostring(os.time()) .. math.random(1000, 9999))
+    self.data.notes[id] = { b = trim(title), k = "a", t = tostring(text or ""), src = "kindle", ts = ts }
+    if not self:save_data() then return nil, c.Errors.new("RR-STACK-07", "stack_data.json") end
+    return id
+end
+
+-- Deletes a note everywhere (a tombstone), and the card made from it
+function Stack:delete_note(id)
+    local n = self.data.notes[id]
+    if not n then return nil, self.ctx.Errors.new("RR-BUG-01", "no note " .. tostring(id)) end
+    local ts = iso(self:now())
+    n.x, n.ts, n.src = true, ts, "kindle"
+    local card = self.data.cards["c:" .. id]
+    if card and not card.x then card.x, card.ts, card.src = true, ts, "kindle" end
+    if not self:save_data() then return nil, self.ctx.Errors.new("RR-STACK-07", "stack_data.json") end
+    return true
+end
+
+-- All notes as one book: a chapter per notebook
+function Stack:notes_epub()
+    local c = self.ctx
+    local chapters = {}
+    for _i, nb in ipairs(self:notebooks()) do
+        local parts = {}
+        for _j, n in ipairs(self:notes_in(nb.name)) do
+            local head = nb.name == MY_NOTES and ("<h3>" .. c.Epub.text_to_xhtml(n.title):gsub("</?p>", "") .. "</h3>") or ""
+            parts[#parts + 1] = head .. c.Epub.text_to_xhtml(n.text) .. "<hr/>"
+        end
+        chapters[#chapters + 1] = { nb.name, table.concat(parts) }
+    end
+    if #chapters == 0 then chapters = { { "No notes yet", "<p>Sync your notes first.</p>" } } end
+    return c.Epub.build("KindleStack Notes", "KindleStack", chapters, "kindlestack-notes", iso(self:now()))
+end
+
+function Stack:save_notes_book()
+    local c = self.ctx
+    local data = self:notes_epub()
+    c.mkdir(self:notes_dir())
+    local final = self:notes_dir() .. "/Notes.epub"
+    if not (c.write_file(final .. ".tmp", data) and c.rename(final .. ".tmp", final)) then
+        return nil, c.Errors.new("RR-STACK-07", final)
+    end
+    return final
+end
+
+-- Newsletters already saved: { { name, path, title, at } } newest first (ctx.list_dir gives { name, mtime })
+function Stack:newsletters()
+    local c = self.ctx
+    local out = {}
+    for _i, f in ipairs(c.list_dir and c.list_dir(self:news_dir()) or {}) do
+        if f.name:lower():match("%.epub$") then
+            local title = f.name:gsub("%-%d+%.epub$", ""):gsub("%.epub$", ""):gsub("%-", " ")
+            out[#out + 1] = { name = f.name, path = self:news_dir() .. "/" .. f.name, title = title, at = f.mtime or 0 }
+        end
+    end
+    table.sort(out, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.name < b.name end)
+    return out
 end
 
 -- ---- newsletters ------------------------------------------------------------------------------------------------------

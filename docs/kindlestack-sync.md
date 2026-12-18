@@ -48,6 +48,9 @@ unlocked with the PIN; the function checks it belongs to the owner). No other lo
 }
 ```
 
+* **Notes written on the Kindle** (the notes browser, handbook 18.21.3) are ordinary notes: id `k:a:<hash>`, kind `"a"`,
+  title in `b`, body in `t`, `src: "kindle"`. Editing any note on the Kindle changes `t` (and `b` for kind `"a"`) and `ts`;
+  deleting writes the tombstone, and also one for the card `c:<note id>` if there is one.
 * **Ids are opaque strings.** The Kindle uses `k:` + a hash of the clipping for its notes and `c:` + the note id for
   the card of a note. The Android app should use its own prefix (`a:<uuid>`), and `c:<note id>` for the card of a note,
   so that a card is never made twice for the same note.
@@ -77,6 +80,7 @@ Newsletters are not part of this document: each Kindle fetches them from its own
 
 * Its cards are `a:<id>` and its notes `a:<id>` with kind `"a"` (title in `b`, body in `t`); the Kindle makes no cards
   from kind `"a"` notes. The app deck name is the card's `b`.
+* A kind `"a"` note from the Kindle becomes an ordinary note titled `b`; renaming it on either side updates `b`.
 * Kindle items it imports are kept under the Kindle's own id (stored on the phone as `kc:` / `kn:` + that id) in decks
   `Kindle · <book>`, and written back under the Kindle's id, so nothing is duplicated.
 * The app compares `ts` in whole seconds and adopts a newer Kindle review (`i`, `r`, `d`). It does not replay Kindle

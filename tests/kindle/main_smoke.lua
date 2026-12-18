@@ -529,7 +529,52 @@ os.rename(PLUGIN_DIR .. "/about_rus_reader.html.away", PLUGIN_DIR .. "/about_rus
 -- ---- KindleStack: notes, flashcards and newsletters, on the Kindle ----
 ok(items.rusreader_stack and items.rusreader_stack.text:find("KindleStack", 1, true), "the tab has a KindleStack entry")
 local ks = items.rusreader_stack.sub_item_table_func()
-ok(#ks == 8 and ks[1].text_func():find("Sync notes and flashcards", 1, true) and ks[2].text_func():find("Review flashcards (0 due)", 1, true), "KindleStack menu: sync notes, review, deck, newsletters, sync everything, mail account, auto, remove", #ks)
+ok(#ks == 9 and ks[1].text_func():find("Sync notes and flashcards", 1, true) and ks[2].text_func():find("Review flashcards (0 due)", 1, true), "KindleStack menu: sync notes, review, deck, newsletters, sync everything, mail account, auto, remove, folders", #ks)
+local folders = ks[9].sub_item_table_func()
+ok(#folders == 3 and folders[1].text_func():find("Newsletters", 1, true) and folders[3].text_func():find("Notes book", 1, true), "folders for newsletters, the deck and notes are shown")
+folders[3].callback()
+ok(chooser and chooser.select_directory, "choosing the notes folder opens a folder chooser")
+sh("mkdir -p '" .. tmp .. "/books/Notes'")
+chooser.onConfirm(tmp .. "/books/Notes")
+ok(folders[3].text_func():find(tmp .. "/books/Notes", 1, true), "the chosen notes folder is used", folders[3].text_func())
+folders[3].hold_callback()
+ok(not folders[3].text_func():find("/books/Notes", 1, true), "holding it goes back to the standard folder")
+-- one tap from the tab: notes, Kindle flashcards, newsletters; and gestures for each
+ok(items.rusreader_stack_notes and items.rusreader_stack_review and items.rusreader_stack_news, "the tab has Notes, Kindle flashcards and Newsletters at the top level")
+ok(registered_actions.rusreader_stack_notes and registered_actions.rusreader_stack_review and registered_actions.rusreader_stack_news, "each can be put on a gesture")
+items.rusreader_stack_notes.callback()
+local nl = last()
+ok(nl._class == "menu" and nl.item_table[1].text == "Your notes", "the notes browser opens full screen with Your notes first", nl.item_table and nl.item_table[1] and nl.item_table[1].text)
+nl.item_table[1].callback()
+local book = last()
+ok(book._class == "menu" and book.item_table[1].text:find("Write a new note", 1, true), "Your notes offers to write a new note")
+pin_typed = "Shopping"
+book.item_table[1].callback()          -- title
+last().buttons[1][2].callback()
+pin_typed = "Milk and eggs"
+last().buttons[1][2].callback()        -- text
+local data = json.decode(read(DATA .. "/stack_data.json"))
+local wrote
+for id, n in pairs(data.notes) do if n.b == "Shopping" and n.t == "Milk and eggs" and n.k == "a" then wrote = id end end
+ok(wrote, "a note written on the Kindle is saved", wrote)
+local again = last()
+ok(again._class == "menu" and again.item_table[2] and again.item_table[2].text == "Shopping", "the notebook shows it again", again.item_table[2] and again.item_table[2].text)
+again.item_table[2].callback()
+local view = last()
+ok(view.title == "Shopping" and view.text == "Milk and eggs" and view.buttons_table, "a note opens full screen with Edit, Rename, Delete", view.title)
+pin_typed = "Milk, eggs, bread"
+view.buttons_table[1][1].callback()   -- Edit
+last().buttons[1][2].callback()
+data = json.decode(read(DATA .. "/stack_data.json"))
+ok(data.notes[wrote].t == "Milk, eggs, bread", "editing it saves the new text")
+local v2 = last()
+v2.buttons_table[1][3].callback()     -- Delete
+last().ok_callback()
+data = json.decode(read(DATA .. "/stack_data.json"))
+ok(data.notes[wrote].x == true, "deleting it leaves a tombstone for the other apps")
+pin_typed = "1234"
+items.rusreader_stack_news.callback()
+ok(last()._class == "menu" and last().item_table[1].text:find("No newsletters yet", 1, true), "the newsletter browser opens (empty for now)")
 ok(ks[6].text_func():find("not set", 1, true) and ks[7].text_func():find("on", 1, true) and ks[8].enabled_func() == false, "no mail account yet: it says so, and Remove is greyed out")
 local shown_before = #shown
 ks[4].callback()
