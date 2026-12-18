@@ -302,6 +302,13 @@ ok(#st:search_notes("units") >= 2 and st:search_notes("units")[1].id == "a:t2", 
 local html = Stack.md_to_html(st.data.notes["a:t1"].t, function(t) return st:find_note(t) end)
 ok(html:find("<h1>Speed</h1>", 1, true) and html:find("<b>d / t</b>", 1, true) and html:find('<a href="note:a:t2">Units</a>', 1, true), "Markdown becomes HTML with a working note link", html)
 ok(Stack.md_to_html("[[Nowhere]] <x> & `a*b*`", function() return nil end):find('<span class="missing">Nowhere</span> &lt;x&gt; &amp; <code>a*b*</code>', 1, true), "a missing link is shown plainly; HTML is escaped; code is left alone")
+do
+    local tbl = Stack.md_to_html("Words\n\n| Word | **Meaning** | n |\n|:---|:---:|--:|\n| дом | house | 1 |\n| кот | cat |\n\nafter")
+    ok(tbl:find("<table>", 1, true) and tbl:find('<th style="text-align: left">Word</th><th style="text-align: center"><b>Meaning</b></th><th style="text-align: right">n</th>', 1, true), "a table gets a header row with alignment", tbl)
+    ok(tbl:find("<td style=\"text-align: left\">кот</td><td style=\"text-align: center\">cat</td><td style=\"text-align: right\"></td></tr>", 1, true), "a short row is filled to the column count", tbl)
+    ok(tbl:find("</table>\n<p>after</p>", 1, true) and tbl:find("<p>Words</p>", 1, true), "text around a table stays", tbl)
+    ok(not Stack.md_to_html("a | b\nplain"):find("<table>", 1, true), "a pipe without a rule line is not a table")
+end
 ok(Stack.md_to_html("- [ ] buy\n- [x] sold\n1. one\n> said"):find('<li class="todo">[ ] buy</li>', 1, true) and Stack.md_to_html("- [x] sold"):find("<s>sold</s>", 1, true), "to-dos, numbered lists and quotes", Stack.md_to_html("- [ ] buy"))
 local nid = st:new_note("In task", "written here", groups[1].task)
 ok(st.data.notes[nid].tid == "task1" and st.data.notes[nid].tk == "Chapter 3" and st:note_groups()[1].count == 3, "a note written in a task's list belongs to that task (the app files it there)")

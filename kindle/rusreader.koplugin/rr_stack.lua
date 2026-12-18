@@ -651,6 +651,38 @@ local function inline(s, link)
 end
 Stack.inline_html = inline
 
+-- Pipe tables: "| a | b |" rows, the second line "|---|:-:|" gives the columns and their alignment.
+local function cells(line)
+    line = line:gsub("^%s*|", ""):gsub("|%s*$", "")
+    local out = {}
+    for c in (line .. "|"):gmatch("(.-)|") do out[#out + 1] = c:match("^%s*(.-)%s*$") end
+    return out
+end
+local function table_rule(line)
+    if not line or not line:find("-", 1, true) then return nil end
+    local aligns = {}
+    for _i, c in ipairs(cells(line)) do
+        if not c:match("^:?%-%-+:?$") then return nil end
+        aligns[#aligns + 1] = (c:match("^:.*:$") and "center") or (c:match(":$") and "right") or (c:match("^:") and "left") or nil
+    end
+    return #aligns > 0 and aligns or nil
+end
+local function table_html(head, aligns, rows, link)
+    local n = #aligns
+    local function row(cs, tag)
+        local o = {}
+        for i = 1, n do
+            local a = aligns[i] and (' style="text-align: ' .. aligns[i] .. '"') or ""
+            o[#o + 1] = "<" .. tag .. a .. ">" .. inline(cs[i] or "", link) .. "</" .. tag .. ">"
+        end
+        return "<tr>" .. table.concat(o) .. "</tr>"
+    end
+    local out = { "<table>", row(head, "th") }
+    for _i, r in ipairs(rows) do out[#out + 1] = row(r, "td") end
+    out[#out + 1] = "</table>"
+    return table.concat(out, "\n")
+end
+
 function Stack.md_to_html(text, link)
     local out, para, list = {}, {}, nil
     local function flush()
@@ -662,9 +694,22 @@ function Stack.md_to_html(text, link)
         if list ~= kind then if list then out[#out + 1] = "</" .. list .. ">" end; out[#out + 1] = "<" .. kind .. ">"; list = kind end
     end
     local code = nil
-    for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
-        line = line:gsub("\r$", "")
-        if code then
+    local lines = {}
+    for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = (line:gsub("\r$", "")) end
+    local i = 0
+    while i < #lines do
+        i = i + 1
+        local line = lines[i]
+        local aligns = not code and line:find("|", 1, true) and table_rule(lines[i + 1])
+        if aligns then
+            flush()
+            local head, rows = cells(line), {}
+            i = i + 1
+            while lines[i + 1] and lines[i + 1]:find("|", 1, true) and not lines[i + 1]:match("^%s*$") do
+                i = i + 1; rows[#rows + 1] = cells(lines[i])
+            end
+            out[#out + 1] = table_html(head, aligns, rows, link)
+        elseif code then
             if line:match("^%s*```") then out[#out + 1] = "<pre>" .. table.concat(code, "\n") .. "</pre>"; code = nil
             else code[#code + 1] = esc(line) end
         elseif line:match("^%s*```") then flush(); code = {}
@@ -705,6 +750,9 @@ li { margin: 0.15em 0; }
 blockquote { margin: 0.4em 0 0.4em 1em; padding-left: 0.6em; border-left: 3px solid #888; font-style: italic; }
 pre, code { font-family: monospace; }
 pre { margin: 0.4em 0; padding: 0.4em; border: 1px solid #aaa; white-space: pre-wrap; }
+table { border-collapse: collapse; margin: 0.5em 0; }
+th, td { border: 1px solid #666; padding: 0.2em 0.5em; vertical-align: top; }
+th { font-weight: bold; background-color: #ddd; }
 a { font-weight: bold; text-decoration: underline; }
 .missing { text-decoration: underline; color: #666; }
 .mark { background-color: #ddd; }
