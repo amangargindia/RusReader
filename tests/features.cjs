@@ -489,7 +489,7 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   const kb = await p.evaluate(() => {
     words = window.__savedWords;
     invalidateLexIndex();
-    const fresh = words.find(w => !w.deleted && w.status === 'new' && w.word);
+    const fresh = words.find(w => !w.deleted && w.status === 'new' && w.word && !w.statusAt);   // not touched by the checks above
     const later = words.find(w => !w.deleted && w.status === 'known' && w.word && w !== fresh);
     const lemma = normForm(fresh.word);
     later.statusAt = '2099-01-01';
@@ -564,6 +564,24 @@ const ok = (cond, label, extra) => { console.log(`${cond ? '✓' : '✗'} ${labe
   ok(kv.r1.count === 4 && kv.r1.reviews === 1 && kv.r2.count === 0 && kv.lReps === 1 && kv.lNext === '2026-12-13' && kv.lLast === '2026-12-12' &&
      kv.kStatus === 'known' && kv.kIv === 3 && kv.nStatus === 'new' && kv.applied,
     'Kindle flashcards: a review is graded once with the same rules; a later review here wins; new words and bad grades are skipped', JSON.stringify(kv));
+
+  // Events applied days after they were made: each counts on its own day, so a later one is not taken for old news
+  const kd = await p.evaluate(() => {
+    const fresh = words.filter(w => !w.deleted && w.status === 'new' && w.word).slice(0, 2);
+    fresh.forEach(w => { w.statusAt = ''; });   // as if last changed before the events (the checks above did it today)
+    const la = normForm(fresh[0].word), lb = normForm(fresh[1].word);
+    const r = applyKindleBox([
+      { id: 'kd1', k: 's', at: '2026-12-10T09:00:00.000Z', l: la, to: 'learning', m: '' },
+      { id: 'kd2', k: 's', at: '2026-12-10T09:05:00.000Z', l: la, to: 'known', m: '' },
+      { id: 'kd3', k: 's', at: '2026-12-10T09:06:00.000Z', l: lb, to: 'known', m: '' },
+      { id: 'kd4', k: 'v', at: '2026-12-11T09:00:00.000Z', day: '2026-12-11', l: lb, g: 'good' }
+    ]);
+    const r2 = applyKindleBox([{ id: 'kd5', k: 's', at: '2026-12-11T10:00:00.000Z', l: la, to: 'ignored', m: '' }]);
+    const b = wordForLemma(lb);
+    return { words: r.words, reviews: r.reviews, r2: r2.words, a: wordForLemma(la).status, bLast: b.lastReviewed, bReps: b.reps, need: cfg.gradReps, since: b.statusAt };
+  });
+  ok(kd.words === 3 && kd.reviews === 1 && kd.r2 === 1 && kd.a === 'ignored' && kd.bLast === '2026-12-11' && kd.bReps === kd.need + 1 && kd.since === '2026-12-10',
+    'Kindle events applied days later count on the day they were made: two changes of one word, and an answer after Known, are all kept', JSON.stringify(kd));
 
   // Kindle story tags ('t' events): kept in the reader doc, the newest change wins, merged across devices
   const kt = await p.evaluate(() => {

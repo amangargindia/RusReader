@@ -363,15 +363,22 @@ function applyKindleBox(events) {
   const applied = kindleApplied();
   const list = (events || []).filter(e => e && typeof e === 'object' && e.id && e.at && !applied[e.id])
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  // The status date of a word changed by an event is the event's own day, not today. With today, a second event of
+  // the same days would look older than the first and be dropped.
+  const dateStatus = (w, before, day) => {
+    if (w && w.status !== before && w.statusAt > day) w.statusAt = day;
+  };
   list.forEach(e => {
     const at = String(e.at);
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(e.day || '')) ? String(e.day) : at.slice(0, 10);
     if (e.k === 's' && e.l && ['new', 'learning', 'known', 'ignored'].indexOf(e.to) >= 0) {
       const w = wordForLemma(e.l);
       // A status you changed on another device on a later day, after the Kindle event, wins over it
       const laterHere = w && w.statusAt && w.statusAt > at.slice(0, 10) && (Date.parse(w.updatedAt || '') || 0) > (Date.parse(at) || 0);
       if (!laterHere) {
         const before = w ? readerStatusOfWord(w) : 'new';
-        setLemmaStatus(e.l, e.to, String(e.m || ''), 'kindle');
+        const stored = w ? w.status : '';
+        dateStatus(setLemmaStatus(e.l, e.to, String(e.m || ''), 'kindle', day), stored, day);
         if (before !== e.to) res.words++;
       }
     } else if (e.k === 'f' && e.f && e.l && typeof readerDoc !== 'undefined') {
@@ -387,12 +394,12 @@ function applyKindleBox(events) {
     } else if (e.k === 'v' && e.l && ['again', 'good', 'graduate'].indexOf(e.g) >= 0) {
       // A flashcard answered on the Kindle: graded here with the same rules as the Flashcards page
       const w = wordForLemma(e.l);
-      const day = /^\d{4}-\d{2}-\d{2}$/.test(String(e.day || '')) ? String(e.day) : at.slice(0, 10);
       // a review here on a later day wins (the Kindle's answer is older news)
       if (w && (w.status === 'learning' || w.status === 'known') && !(w.lastReviewed && w.lastReviewed > day)) {
         withEventVia('kindle', () => {
           const before = { status: w.status, interval: w.interval || 0 };
           const outcome = applyCardRating(w, e.g, day, !!e.p);
+          dateStatus(w, before.status, day);
           logWordEvent(w, 'review', {
             grade: e.g, outcome, from: before.status, to: w.status, intervalBefore: before.interval, interval: w.interval || 0,
             ease: Number(w.easeFactor) || 2.5, lapses: w.lapses || 0, reps: w.reps || 0, practice: e.p ? 1 : 0

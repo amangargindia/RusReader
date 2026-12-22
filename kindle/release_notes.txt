@@ -1,1 +1,1 @@
-New in KindleStack: your notes are listed by task (as in your Android app), open formatted (headings, bold, lists, to-dos) with [[note links]] you can tap, can be searched, and a note written inside a task goes to that task in the app. Notes are no longer a book. Notes, Kindle flashcards, Newsletters and KindleStack are now at the top of the RusReader tab.
+Fix on the website: changes and card answers made on the Kindle while it was offline for a day or more are all kept. Before, a second change of the same word could be skipped.

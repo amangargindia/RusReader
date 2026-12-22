@@ -1,20 +1,20 @@
 {
   "name": "rusreader",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "dir": "rusreader.koplugin",
-  "notes": "New in KindleStack: your notes are listed by task (as in your Android app), open formatted (headings, bold, lists, to-dos) with [[note links]] you can tap, can be searched, and a note written inside a task goes to that task in the app. Notes are no longer a book. Notes, Kindle flashcards, Newsletters and KindleStack are now at the top of the RusReader tab.",
+  "notes": "Fix on the website: changes and card answers made on the Kindle while it was offline for a day or more are all kept. Before, a second change of the same word could be skipped.",
   "files": [
     {
       "path": "_meta.lua",
       "size": 297,
-      "sha256": "293a661ebf25a7c272a5c77c3caef40193a7e308f08d7ea3e7cc9c7c6150b7fe",
-      "md5": "31b1cc941be7b91ffc7ba26dccd9ab65"
+      "sha256": "98c54e80b07d291a5169f0959a601838a9e99e2567fffff4832bf34b6e8fd6be",
+      "md5": "216178c81358966f82e04e9022f30b78"
     },
     {
       "path": "about_rus_reader.html",
-      "size": 218819,
-      "sha256": "5551771a7748c5aa4a8392bb7ad6d30eb8b0ce7b707b50ded342794a2d70b893",
-      "md5": "5786cf6c9a98ccbc7da336697538be85"
+      "size": 219419,
+      "sha256": "f7660c1e57c7faf8ff9e89227d75c94ce1838414ec8b9bc56afce7b9e7c41a1d",
+      "md5": "802f150043a7c917b21b9c48ad7181dd"
     },
     {
       "path": "main.lua",

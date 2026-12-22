@@ -69,10 +69,11 @@ function frontOfQueueIso() {
 
 // Sets a dictionary word to a reader status (new | learning | known | ignored). A word that is not in your list
 // yet is added as a custom word (with the story's meaning). Logged like any other status change (via 'reader').
-function setLemmaStatus(lemma, target, meaningHint, via) {
+// day: the day it was changed, when that was earlier than today (a Kindle or phone event applied later).
+function setLemmaStatus(lemma, target, meaningHint, via, day) {
   return withEventVia(via || 'reader', () => {
     let w = wordForLemma(lemma);
-    const today = todayStr();
+    const today = day && day < todayStr() ? day : todayStr();
     if (!w) {
       if (target === 'new') return null;   // not in your list already means new
       w = normalizeWord({ id: genWordId(), word: normForm(lemma), meaning: meaningHint || '', source: 'custom', status: 'new', createdAt: today, updatedAt: nowIso() });

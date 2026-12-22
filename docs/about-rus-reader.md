@@ -1155,7 +1155,7 @@ Each synced setting carries its own change time (`cfg.rulesTs`). `cfg.rulesSeen`
 
 ### 13.8 Applying the Kindle's outbox
 
-The plugin never rewrites the word list; it appends events to `kobox`: `{ v: 1, ev: [{ id, at, k, ... }] }`. Every website sync (and every job run) applies the events no device has applied yet (`applyKindleBox`), oldest first, and records their ids in the data document's `kindleApplied` (kept 120 days locally), so each event is applied exactly once, by whichever device syncs first.
+The plugin never rewrites the word list; it appends events to `kobox`: `{ v: 1, ev: [{ id, at, k, ... }] }`. Every website sync (and every job run) applies the events no device has applied yet (`applyKindleBox`), oldest first, and records their ids in the data document's `kindleApplied` (kept 120 days locally), so each event is applied exactly once, by whichever device syncs first. An event counts on the day it was made, even when it is applied days later: the word's status date, Known date and first interval start from that day. (Before 0.14.2 they started from the day of applying, so a second change of the same word, or an answer given after marking it Known, looked older than the first and was skipped.)
 
 | `k` | Meaning | Applied as |
 |---|---|---|
@@ -1865,6 +1865,7 @@ Not commitments: a parking place for ideas, with the thinking behind them, so th
 | Date | Plugin | Change |
 |---|---|---|
 | 2026-12-12 | 0.9.0 | First version: the whole project in 26 parts, shipped in the plugin as About Rus Reader. |
+| 2026-12-22 | 0.14.2 | Outbox events count on the day they were made, so changes applied days later are no longer skipped (`applyKindleBox`, `setLemmaStatus` with a day; a new check in `tests/features.cjs`). |
 | 2026-12-18 | 0.14.1 | 18.21.3: notes show Markdown tables (header row, borders, column alignment), the same syntax as the Android app. |
 | 2026-12-18 | 0.14.0 | 18.21.1: cards keep an answer log `h` (newest 40, merged on sync); the Android app replays Kindle answers through FSRS and sends its schedule back. `docs/kindlestack-sync.md` updated. |
 | 2026-12-18 | 0.13.0 | 18.21.3 rewritten: notes by task (the app now sends each note's task, habit and phase: `tid`, `tk`, `hb`, `ph`), formatted Markdown with tappable `[[note links]]`, search, write a note inside a task; no more `Notes.epub`. 18.6: Notes, Kindle flashcards, Newsletters and KindleStack moved to the top of the tab. `docs/kindlestack-sync.md` updated. |
