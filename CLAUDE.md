@@ -1,5 +1,6 @@
 # Instructions for Claude
 
+- Looking for Fluency Bridge (the language app and its admin app)? It is in another repository (amangargindia/RusReader-professional, branch `claude/charming-cori-yualw0`). Add that repository and read its `docs/HANDOFF.md`.
 - Looking for the Focus Android app or its HANDOFF.md? It is in another repository (amangargindia/Test, branch `claude/vibrant-newton-eni1lp`). See `docs/HANDOFF.md` here.
 
 - Always commit and push changes directly to `main` (GitHub Pages serves from it), so updates go live immediately. The owner has given standing permission for this. If you work on another branch, merge it into `main` and push when done.
